@@ -150,7 +150,8 @@ struct MessageArea: View {
                     onShiftPageUp: { bridge.jumpToUnread() },
                     onAttach: { link.composer = $0 },
                     autoFocus: autoFocus, focusNow: focusNow, onFocused: onFocused,
-                    onReplyJump: { bridge.jump(to: $0) }
+                    onReplyJump: { bridge.jump(to: $0) },
+                    onEditLast: { messages.editNewest() }
                 )
                 .id(messages.channelId)
             }
@@ -172,7 +173,7 @@ struct MessageArea: View {
             hiddenDownloads: messages.channelsHidingDownloads,
             newMessages: messages.newMessagesLine,
             unreadJumps: messages.unreadJumps, messageJump: messages.messageJump,
-            replyingTo: messages.replyingTo,
+            replyingTo: messages.replyingTo, editing: messages.editor.editing,
             startRoom: messages.composer.locked ? LockedBanner.room : 0,
             images: ImageCacheRef(images, placeholders: placeholders), motion: motion,
             focused: focused)
@@ -296,9 +297,11 @@ final class MessageListBridge: MessageListActions {
         if let escapeAll {
             escapeAll()
         } else {
-            // A pending reply takes the key: nothing is marked and nothing scrolls. Decided here,
-            // so a deletion before the model's turn can't turn it into a mark.
-            if messages.composer.reply != nil {
+            // An edit or a pending reply takes the key: nothing is marked and nothing scrolls.
+            // Decided here, so a deletion before the model's turn can't turn it into a mark.
+            if messages.editor.editing != nil {
+                messages.editor.cancel()
+            } else if messages.composer.reply != nil {
                 messages.composer.cancelReply()
             } else {
                 Task { await messages.escape() }
@@ -442,5 +445,25 @@ final class MessageListBridge: MessageListActions {
 
     func viewReactions(of row: MessageListModel.Row) {
         messageActions?.perform(.viewReactions, on: row)
+    }
+
+    func editText() -> String {
+        messages.editor.text
+    }
+
+    func editChanged(_ text: String) {
+        messages.editor.text = text
+    }
+
+    func editRemaining() -> Int? {
+        messages.editor.remaining
+    }
+
+    func saveEdit() {
+        messages.editor.save()
+    }
+
+    func cancelEdit() {
+        messages.editor.cancel()
     }
 }
