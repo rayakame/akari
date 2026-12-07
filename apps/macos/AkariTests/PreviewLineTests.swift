@@ -164,6 +164,30 @@ final class PreviewLineTests {
         #expect(view.textWidth > width)
     }
 
+    // The reply line brightens under the pointer: the name stays and nothing is asked again.
+    @Test
+    func aFailedImagesNameStaysWhenOnlyTheColorChanges() async throws {
+        let source = FakeImageSource.failing()
+        let view = shown("look <:pog:5> there", source: source)
+        try await eventually {
+            view.layoutSubtreeIfNeeded()
+            return view.shown.string == "look :pog: there"
+        }
+        let asked = source.count
+
+        let lit = NSMutableAttributedString(attributedString: view.text)
+        lit.addAttribute(.foregroundColor, value: Palette.textStrong, range: NSRange(location: 0, length: lit.length))
+        view.text = lit
+        view.layoutSubtreeIfNeeded()
+
+        #expect(view.shown.string == "look :pog: there")
+        #expect(view.shown.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor === Palette.textStrong)
+        #expect(source.count == asked)
+
+        view.text = line("again <:pog:5>")
+        #expect(view.shown.string == "again \u{FFFC}", "new content asks again")
+    }
+
     // Without a cache nothing loads and nothing fails: the box stays.
     @Test
     func withoutACacheTheBoxStays() {
