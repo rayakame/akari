@@ -422,6 +422,15 @@ struct ReplyLineViewTests {
         #expect(deleted.accessibilityHelp() == nil)
     }
 
+    @Test
+    func voiceOverReadsAHiddenSpoilerAsSpoiler() throws {
+        let list = list { [replyRow(5, at: $0.noon, content: "an answer", target("it was ||the butler|| again"))] }
+
+        let label = try cell(5, in: list).replyLine.content.accessibilityLabel()
+
+        #expect(label == "Replying to Ray: it was Spoiler again")
+    }
+
     // The New Thread form shows its source as the list does; its line isn't a button there.
     @Test
     func theThreadFormsPreviewShowsTheLineWithoutAJump() throws {

@@ -232,7 +232,14 @@ final class ReplyContentButton: NSButton {
         }
         Self.set(leading, reply.leadingSymbol)
         Self.set(trailing, reply.trailingSymbol)
-        setAccessibilityLabel(reply.accessibilityLabel)
+        // The drawn text: a hidden spoiler reads "Spoiler", not what it hides.
+        let words =
+            if case .placeholder(let placeholder) = reply.content {
+                placeholder
+            } else {
+                MessageText.accessible(text)
+            }
+        setAccessibilityLabel(reply.authorName.map { "Replying to \($0): \(words)" } ?? words)
         setAccessibilityHelp(jumps ? "Jump To Reply" : nil)
         show()
     }
