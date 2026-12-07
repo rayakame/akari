@@ -1113,6 +1113,25 @@ fn a_sent_message_stays_when_a_refresh_that_lacks_it_has_a_newer_one() {
 }
 
 #[test]
+fn a_refresh_with_a_sent_message_keeps_the_pages_newer_copy_of_it() {
+    let mut harness = Harness::viewing(LOADS);
+    harness.live(wire(10));
+    harness.live(wire(11));
+    harness.windows.mark_stale(&mut Vec::new());
+    harness.queue(pending(500, "hi"));
+    let ticket = harness.begin(LoadKind::Refresh).unwrap();
+    harness.confirm(500, echo(12, 500));
+
+    let page = vec![wire(11), edited_wire(12), wire(13)];
+    harness
+        .windows
+        .finish_load(ticket, page, &no_users(), true, &mut Vec::new());
+
+    assert_eq!(harness.ids(), [10, 11, 12, 13]);
+    assert_eq!(&*harness.window().messages[2].content, "edited 12");
+}
+
+#[test]
 fn another_users_held_message_older_than_the_pages_newest_is_left_to_the_page() {
     let mut harness = Harness::detached(LOADS, &[19, 20, 21]);
     let ticket = harness.begin(LoadKind::Latest).unwrap();

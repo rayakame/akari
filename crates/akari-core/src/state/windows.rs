@@ -243,7 +243,10 @@ impl Window {
         let held: Vec<_> = std::mem::take(&mut self.held)
             .into_iter()
             .filter(|message| {
-                newest.is_none_or(|newest| message.id > newest) || sent.contains(&message.id)
+                newest.is_none_or(|newest| message.id > newest)
+                    // A page's copy of it is the newer one.
+                    || sent.contains(&message.id)
+                        && Window::position(&self.messages, message.id).is_err()
             })
             .collect();
         let dropped = self
