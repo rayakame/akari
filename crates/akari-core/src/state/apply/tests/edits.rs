@@ -1401,3 +1401,52 @@ fn a_page_loaded_while_a_save_waits_shows_the_saved_text_in_its_rows_and_reply_l
     answer(&mut state, GENERAL, 10, Ok(Some(answered)));
     assert_eq!(text(&state, GENERAL, 10), "saved");
 }
+
+#[test]
+fn a_reply_heard_while_a_save_of_its_target_waits_shows_the_saved_text_in_its_reply_line() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "saved");
+    asked(&mut state, GENERAL, 10);
+    let mut reply = reply_to_ten(11);
+    reply["referenced_message"] = mine(10, GENERAL);
+
+    apply(&mut state, "MESSAGE_CREATE", reply);
+
+    match state.reply_target(id(GENERAL), id(10)) {
+        ReplyTarget::Loaded(preview) => assert_eq!(&*preview.content, "saved"),
+        other => panic!("expected a loaded target, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_sent_reply_confirmed_while_a_save_of_its_target_waits_shows_the_saved_text_in_its_reply_line()
+{
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "saved");
+    asked(&mut state, GENERAL, 10);
+    let pending = Message::pending(
+        id(78),
+        id(GENERAL),
+        Arc::new(state.entities.current_user.clone().unwrap().user.clone()),
+        "an answer".into(),
+        0,
+    );
+    let reply = ReplyTo {
+        message: id(10),
+        mention: true,
+    };
+    let now = state.now_millis();
+    assert!(state.queue(id(GENERAL), pending, Some(reply), now, &mut Vec::new()));
+    let mut sent = mine(11, GENERAL);
+    sent["type"] = 19.into();
+    sent["nonce"] = "78".into();
+    sent["message_reference"] = json!({"message_id": "10", "channel_id": GENERAL.to_string()});
+    sent["referenced_message"] = mine(10, GENERAL);
+
+    state.confirm(id(GENERAL), id(78), wire(&sent), &mut Vec::new());
+
+    match state.reply_target(id(GENERAL), id(10)) {
+        ReplyTarget::Loaded(preview) => assert_eq!(&*preview.content, "saved"),
+        other => panic!("expected a loaded target, got {other:?}"),
+    }
+}

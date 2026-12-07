@@ -856,7 +856,10 @@ impl State {
                 self.channel_delete(delete, events);
             }
             E::UserUpdate(update) => self.user_update(*update, events),
-            E::MessageCreate(message) => {
+            E::MessageCreate(mut message) => {
+                if !self.edits.is_empty() {
+                    self.show_saved_text(&mut message);
+                }
                 let (channel, id, author) = (message.channel_id, message.id, message.author.id);
                 let nonce = message
                     .nonce
@@ -1838,9 +1841,12 @@ impl State {
         &mut self,
         channel: ChannelId,
         pending: MessageId,
-        message: model::Message,
+        mut message: model::Message,
         events: &mut Vec<StoreEvent>,
     ) {
+        if !self.edits.is_empty() {
+            self.show_saved_text(&mut message);
+        }
         self.windows
             .confirm(channel, pending, message, &self.entities.users, events);
     }
