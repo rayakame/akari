@@ -686,11 +686,14 @@ impl Windows {
         }
         self.order.push_front(channel);
         while self.order.len() > self.limits.channels {
-            // Windows with our own unsent messages stay, so those messages aren't lost.
+            // Windows with our own unsent messages stay, so those messages aren't lost; the
+            // viewed one stays for the send that may follow.
             let Some(index) = self.order.iter().rposition(|viewed| {
-                self.windows
-                    .get(viewed)
-                    .is_none_or(|window| window.outbox.is_empty())
+                *viewed != channel
+                    && self
+                        .windows
+                        .get(viewed)
+                        .is_none_or(|window| window.outbox.is_empty())
             }) else {
                 break;
             };
@@ -1063,14 +1066,14 @@ impl Windows {
         message: Arc<Message>,
         answers: Option<Answered>,
         events: &mut Vec<StoreEvent>,
-    ) {
+    ) -> bool {
         let Some(window) = self.windows.get_mut(&channel) else {
-            return;
+            return false;
         };
         let Some(answered) = answers else {
             window.outbox.push(message.clone());
             events.push(StoreEvent::MessageInserted(message));
-            return;
+            return true;
         };
         if !answered.mention {
             window.quiet.push(message.id);
@@ -1082,6 +1085,7 @@ impl Windows {
         // The row names the target from here on.
         self.holds.remove(&channel);
         self.trim_targets(channel);
+        true
     }
 
     fn set_delivery(

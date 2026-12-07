@@ -1478,6 +1478,30 @@ fn a_dropped_channel_keeps_its_unsent_messages() {
 }
 
 #[test]
+fn the_viewed_channel_keeps_its_window_when_every_other_holds_unsent_messages() {
+    let mut harness = Harness::viewing(LIMITS);
+    harness.queue(pending(500, "unsent"));
+    harness.view(2);
+    let mut events = Vec::new();
+    harness
+        .windows
+        .queue(channel(2), pending(501, "unsent"), None, &mut events);
+
+    let viewed = harness.view(3);
+    let queued = harness
+        .windows
+        .queue(channel(3), pending(502, "hi"), None, &mut events);
+
+    assert!(viewed.is_empty(), "{viewed:?}");
+    assert!(queued);
+    assert_eq!(
+        harness.windows.snapshot(channel(3)).unwrap().pending.len(),
+        1
+    );
+    assert_eq!(harness.outbox(), [(500, Delivery::Pending)]);
+}
+
+#[test]
 fn only_fresh_windows_at_the_present_are_written() {
     let mut fresh = Harness::viewing(LOADS);
     let ticket = fresh.begin(LoadKind::Latest).unwrap();

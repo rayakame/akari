@@ -1400,6 +1400,28 @@ fn queueing_or_retrying_a_send_starts_its_cooldown_in_the_same_write() {
     assert!(store.slowmode(general).unwrap().until.is_some());
 }
 
+#[test]
+fn a_send_into_a_channel_without_a_window_is_refused_and_starts_no_cooldown() {
+    let store = slowmode_store(json!([]), &[]);
+    let general = Snowflake::new(GENERAL);
+    let me = store.current_user().unwrap();
+
+    let queued = store.queue_message(
+        general,
+        Message::pending(
+            Snowflake::new(500),
+            general,
+            Arc::new(me.user.clone()),
+            "hi".to_owned(),
+            0,
+        ),
+        None,
+    );
+
+    assert!(!queued);
+    assert_eq!(store.slowmode(general).unwrap().until, None);
+}
+
 fn ready_of(guilds: &[u64], edit: impl FnOnce(&mut Value)) -> DispatchEvent {
     let mut data = fixture(include_str!("../../../tests/fixtures/ready.json"))["d"].clone();
     let member = data["merged_members"][0][0].clone();

@@ -1780,9 +1780,15 @@ impl State {
                     preview,
                     mention,
                 });
-                self.windows.queue(channel, message, answers, events);
+                if !self.windows.queue(channel, message, answers, events) {
+                    return false;
+                }
             }
-            None => self.windows.queue(channel, Arc::new(message), None, events),
+            None => {
+                if !self.windows.queue(channel, Arc::new(message), None, events) {
+                    return false;
+                }
+            }
         }
         self.start_cooldown(channel, send, now_millis);
         true
