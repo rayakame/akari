@@ -365,3 +365,41 @@ fn a_target_discord_refused_as_deleted_takes_no_new_reply_and_no_hold() {
         ReplyTarget::Deleted
     );
 }
+
+// A page asked before Discord refused the reply lands after it, with the message's old copy.
+#[test]
+fn a_page_read_before_the_refusal_doesnt_make_the_target_answerable_again() {
+    let mut state = viewing(GENERAL);
+    load(
+        &mut state,
+        GENERAL,
+        LoadKind::Latest,
+        &[original(GENERAL, "the original")],
+    );
+    assert!(queue_reply(&mut state, 9000, TARGET, true).0);
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(
+            general(),
+            LoadKind::Around(Snowflake::new(TARGET)),
+            2,
+            &mut events,
+        )
+        .unwrap();
+    state.target_gone(general(), Snowflake::new(TARGET), &mut events);
+
+    state.finish_load(
+        ticket,
+        page(&[original(GENERAL, "the original")]),
+        false,
+        &mut events,
+    );
+
+    assert!(state.message(general(), Snowflake::new(TARGET)).is_some());
+    assert_eq!(
+        state.reply_target(general(), Snowflake::new(TARGET)),
+        ReplyTarget::Deleted
+    );
+    assert!(!hold(&mut state, TARGET).0);
+    assert!(!queue_reply(&mut state, 9001, TARGET, true).0);
+}

@@ -197,7 +197,12 @@ impl ReplyTargets {
         target: ReplyTarget,
         events: &mut Vec<StoreEvent>,
     ) {
-        if self.get(channel, id) != target {
+        let known = self.get(channel, id);
+        // A deleted message never comes back; a page or reply read before its deletion still has it.
+        if known == ReplyTarget::Deleted {
+            return;
+        }
+        if known != target {
             events.push(StoreEvent::ReplyTargetChanged {
                 channel_id: channel,
                 target_id: id,
