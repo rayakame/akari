@@ -925,6 +925,25 @@ fn a_pinned_message_outside_the_window_takes_a_reply() {
 }
 
 #[test]
+fn a_pinned_message_outside_the_window_takes_a_reply_sent_without_holding_it() {
+    let mut state = three_pins();
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    let me = state.current_user().unwrap().user.clone();
+    let pending = Message::pending(id(78), id(GENERAL), Arc::new(me), "an answer".into(), 0);
+    let reply = crate::state::ReplyTo {
+        message: id(2),
+        mention: false,
+    };
+    let now = state.now_millis();
+
+    assert!(state.queue(id(GENERAL), pending, Some(reply), now, &mut Vec::new()));
+    assert!(matches!(
+        state.reply_target(id(GENERAL), id(2)),
+        ReplyTarget::Loaded(_)
+    ));
+}
+
+#[test]
 fn acking_pins_takes_the_dot_only_while_it_shows() {
     let mut state = ready_state();
     assert!(!state.ack_pins(id(GENERAL), &mut Vec::new()), "no pin");

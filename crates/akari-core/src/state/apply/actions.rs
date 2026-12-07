@@ -73,7 +73,10 @@ impl State {
         target: MessageId,
         now_millis: i64,
     ) -> Option<Arc<ReplyPreview>> {
-        if let Some(message) = self.message(channel, target) {
+        let known = self
+            .message(channel, target)
+            .or_else(|| self.windows.pinned(channel, target));
+        if let Some(message) = known {
             let allowed = self.message_actions_of(&message, now_millis).reply
                 && !self.refused_as_deleted(channel, target);
             return allowed.then(|| Arc::new(ReplyPreview::of(&message)));
