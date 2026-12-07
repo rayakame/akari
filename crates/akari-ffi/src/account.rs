@@ -439,7 +439,8 @@ impl Account {
     /// once it leaves the loaded messages, and its `reply_target` stays loaded. One message per
     /// channel; another call replaces it. Held until a reply is queued in the channel,
     /// `release_reply`, the channel's removal or `close`. False, with nothing held for the
-    /// channel, where `message_actions` has no `reply` for the message.
+    /// channel, where `message_actions` has no `reply` for the message or Discord refused a
+    /// reply to it as deleted.
     pub fn hold_reply(&self, channel_id: ChannelId, message_id: MessageId) -> bool {
         self.core.hold_reply(channel_id, message_id)
     }
@@ -474,8 +475,9 @@ impl Account {
     /// With `reply` the message answers that message of the channel: the pending row is a
     /// reply with its `replied_to`, its target reads as `Loaded` at once, and a retry keeps the
     /// target and the ping. A message whose `message_actions` has no `reply`, one of another
-    /// channel, or one that is neither loaded nor held by `hold_reply` is refused with
-    /// `InvalidRequest`. A reply to the user's own message never pings.
+    /// channel, one that is neither loaded nor held by `hold_reply`, or one Discord refused a
+    /// reply to as deleted is refused with `InvalidRequest`. A reply to the user's own message
+    /// never pings.
     #[uniffi::method(default(reply = None))]
     pub fn queue_message(
         &self,

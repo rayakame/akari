@@ -2012,7 +2012,8 @@ impl Account {
     /// [`Store::reply_target`] stays loaded. One message per channel: another call replaces
     /// it. Queueing a reply in the channel releases it, as do the channel's removal and
     /// [`Account::close`]. False, with nothing held for the channel, where
-    /// [`Store::message_actions`] allows no reply to the message.
+    /// [`Store::message_actions`] allows no reply to the message, or Discord refused a reply to
+    /// it as deleted.
     pub fn hold_reply(&self, channel: ChannelId, message: MessageId) -> bool {
         self.shared.store.hold_reply(channel, message)
     }
@@ -2029,7 +2030,7 @@ impl Account {
     /// at once. A message [`Store::message_actions`] allows no reply to, one of another
     /// channel, or one that is neither loaded nor held by [`Account::hold_reply`] is refused
     /// with [`RequestError::InvalidRequest`]; a target Discord says is gone fails the reply
-    /// with [`RequestError::ReplyTargetDeleted`].
+    /// with [`RequestError::ReplyTargetDeleted`], and a later reply to it is refused.
     pub async fn send_message(
         &self,
         channel: ChannelId,

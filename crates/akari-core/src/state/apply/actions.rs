@@ -5,7 +5,7 @@ use super::creating::{EPHEMERAL, STARTS_THREADS as USER_MESSAGE};
 use crate::model::{ChannelId, ChannelType, MessageId, MessageReferenceType, Permissions};
 use crate::state::events::StoreEvent;
 use crate::state::permissions::{PRIVATE, silenced};
-use crate::state::replies::ReplyPreview;
+use crate::state::replies::{ReplyPreview, ReplyTarget};
 use crate::state::types::{Channel, Delivery, Message, MessageActions};
 
 // The type sets of Discord's client (module 448761, canary 671549).
@@ -56,6 +56,12 @@ impl State {
     ) -> Option<Arc<Message>> {
         self.message(channel, target)
             .filter(|message| self.message_actions_of(message, now_millis).reply)
+            .filter(|_| !self.refused_as_deleted(channel, target))
+    }
+
+    // Discord said so before the gateway's delete removed its copy.
+    fn refused_as_deleted(&self, channel: ChannelId, target: MessageId) -> bool {
+        self.windows.reply_target(channel, target) == ReplyTarget::Deleted
     }
 
     // A held target has no message to ask: its kind and flags are the preview's, the
@@ -67,7 +73,8 @@ impl State {
         now_millis: i64,
     ) -> Option<Arc<ReplyPreview>> {
         if let Some(message) = self.message(channel, target) {
-            let allowed = self.message_actions_of(&message, now_millis).reply;
+            let allowed = self.message_actions_of(&message, now_millis).reply
+                && !self.refused_as_deleted(channel, target);
             return allowed.then(|| Arc::new(ReplyPreview::of(&message)));
         }
         let preview = self.windows.held_preview(channel, target)?;

@@ -338,3 +338,30 @@ fn a_reply_to_the_users_own_message_never_pings() {
     assert!(outgoing.message.mentions.is_empty());
     assert!(!state.reply_mentions_author(&outgoing.message));
 }
+
+// Discord said the message is gone; its copy stays until the gateway deletes it.
+#[test]
+fn a_target_discord_refused_as_deleted_takes_no_new_reply_and_no_hold() {
+    let mut state = viewing(GENERAL);
+    load(
+        &mut state,
+        GENERAL,
+        LoadKind::Latest,
+        &[original(GENERAL, "the original")],
+    );
+    assert!(queue_reply(&mut state, 9000, TARGET, true).0);
+    state.target_gone(general(), Snowflake::new(TARGET), &mut Vec::new());
+    assert!(state.message(general(), Snowflake::new(TARGET)).is_some());
+
+    let (held_it, _) = hold(&mut state, TARGET);
+    let (queued, events) = queue_reply(&mut state, 9001, TARGET, true);
+
+    assert!(!held_it);
+    assert_eq!(held(&state), None);
+    assert!(!queued);
+    assert!(events.is_empty(), "{events:?}");
+    assert_eq!(
+        state.reply_target(general(), Snowflake::new(TARGET)),
+        ReplyTarget::Deleted
+    );
+}
