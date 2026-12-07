@@ -571,6 +571,39 @@ struct ReplyJumpTests {
         #expect(model.messageJump == .init(messageId: id(6), number: 1))
     }
 
+    // Rows 5 and 8 answer 2, which isn't loaded; the second click shares the first one's load.
+    func clickWhileTheFirstLoads(_ then: (MessageListModel) async -> Void) async throws -> MessageListModel {
+        store.update { $0.show(reply(5, to: 2)) }
+        account.holdLoads.withLock { $0 = true }
+        let model = makeModel()
+        let first = Task { await model.jumpToTarget(of: row(5, in: model)) }
+        try await eventually { loads.count == 1 }
+        await then(model)
+        account.loadReplies.send(nil)
+        await first.value
+        #expect(loads == [.load(here, .around(messageId: id(2), limit: 50))])
+        #expect(model.messageJump?.messageId == id(2))
+        return model
+    }
+
+    @Test
+    func theLastReplyClickedIsTheWayBackWhenBothShareALoad() async throws {
+        let model = try await clickWhileTheFirstLoads { model in
+            await model.jumpToTarget(of: row(8, in: model))
+        }
+
+        #expect(model.replyReturn == id(8))
+    }
+
+    @Test
+    func aPlainJumpToTheSameMessageMeanwhileLeavesNoWayBack() async throws {
+        let model = try await clickWhileTheFirstLoads { model in
+            await model.jump(to: id(2))
+        }
+
+        #expect(model.replyReturn == nil)
+    }
+
     @Test
     func aDeletedTargetIsNotJumpedTo() async {
         store.update { $0.answer(.deleted, message: 6, in: 10) }

@@ -298,6 +298,8 @@ public final class MessageListModel {
     @ObservationIgnored var jumpElsewhere: ((ChannelId, MessageId) -> Void)?
     // The message a channel opened for a jump goes to.
     @ObservationIgnored var jumpOnOpen: MessageId?
+    // The reply whose line asked for the jump still loading, and the message it answers.
+    @ObservationIgnored private var wayBack: (reply: MessageId, target: MessageId)?
 
     init(
         channelId: ChannelId, userId: UserId, account: Account, store: Store,
@@ -466,12 +468,18 @@ public final class MessageListModel {
             jumpElsewhere?(line.channelId, line.messageId)
             return
         }
+        endReplyReturn()
+        if row.message.delivery == .sent, row.message.channelId == channelId {
+            wayBack = (reply: row.message.id, target: line.messageId)
+        }
         let jumps = messageJumps
-        await jump(to: line.messageId)
-        if messageJumps == jumps + 1, messageJump?.messageId == line.messageId, !atPresent,
-            row.message.delivery == .sent, row.message.channelId == channelId
+        await land(on: line.messageId)
+        // A later click sharing this load owns the way back; any other jump since ended it.
+        if messageJumps > jumps, let owner = wayBack, messageJump?.messageId == owner.target,
+            !atPresent
         {
-            replyReturn = row.message.id
+            replyReturn = owner.reply
+            wayBack = nil
         }
     }
 
@@ -480,6 +488,7 @@ public final class MessageListModel {
         guard let reply = replyReturn else {
             return
         }
+        wayBack = nil
         let jumps = messageJumps
         await land(on: reply)
         // A load that failed leaves the way back to try again.
@@ -489,6 +498,7 @@ public final class MessageListModel {
     }
 
     private func endReplyReturn() {
+        wayBack = nil
         if replyReturn != nil {
             replyReturn = nil
         }
