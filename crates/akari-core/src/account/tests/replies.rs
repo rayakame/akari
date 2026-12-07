@@ -888,3 +888,95 @@ async fn a_reply_to_the_users_own_message_asks_for_no_ping() {
         json!({"parse": ["users", "roles", "everyone"], "replied_user": false})
     );
 }
+
+const FORUM: u64 = 300_000_000_000_000_050;
+const POST: u64 = 300_000_000_000_000_100;
+
+// An active post of a forum whose first message post-data brought; no window for the post.
+async fn post_with_first_message(
+    connection: &mut FakeConnection,
+    server: &MockServer,
+    account: &Account,
+) {
+    Mock::given(method("POST"))
+        .and(path(format!("/api/v9/channels/{FORUM}/post-data")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"threads": {
+            POST.to_string(): {"first_message": {
+                "id": POST.to_string(), "channel_id": POST.to_string(), "type": 0,
+                "content": "a question",
+                "author": {"id": MIRA.to_string(), "username": "mira", "discriminator": "0"},
+                "timestamp": "2024-03-01T08:33:00.000000+00:00", "edited_timestamp": null,
+                "tts": false, "mention_everyone": false, "mentions": [], "mention_roles": [],
+                "attachments": [], "embeds": [], "pinned": false, "flags": 0,
+            }, "owner": null}
+        }})))
+        .mount(server)
+        .await;
+    connection
+        .send(json!({"op": 0, "s": 2, "t": "CHANNEL_CREATE", "d": {
+            "id": FORUM.to_string(), "type": 15, "guild_id": GUILD, "name": "help",
+            "position": 3, "flags": 0, "permission_overwrites": [], "available_tags": [],
+        }}))
+        .await;
+    connection
+        .send(json!({"op": 0, "s": 3, "t": "THREAD_CREATE", "d": {
+            "id": POST.to_string(), "type": 11, "name": "a question", "guild_id": GUILD,
+            "parent_id": FORUM.to_string(), "owner_id": MIRA.to_string(),
+            "last_message_id": POST.to_string(), "message_count": 1, "member_count": 1,
+            "rate_limit_per_user": 0, "flags": 0, "applied_tags": [],
+            "thread_metadata": {
+                "archived": false, "auto_archive_duration": 1440,
+                "archive_timestamp": "2024-03-02T08:30:00.250000+00:00", "locked": false
+            }
+        }}))
+        .await;
+    let post = Snowflake::new(POST);
+    timeout(WAIT, async {
+        while account.store().channel(post).is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        account.request_post_previews(Snowflake::new(FORUM), &[post]);
+        while account.store().post_preview(post).is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the post's first message arrived");
+}
+
+#[tokio::test]
+async fn a_post_whose_first_message_post_data_brought_takes_a_reply_to_it_without_a_hold() {
+    let mut fake = FakeGateway::start().await;
+    let server = MockServer::start().await;
+    let (account, _subscription, mut connection) = sending(&mut fake, &server).await;
+    post_with_first_message(&mut connection, &server, &account).await;
+    let post = Snowflake::new(POST);
+    let first = Snowflake::new(POST);
+    assert!(account.store().message_actions(post, first).reply);
+    assert!(account.store().messages(post).is_none());
+
+    let unknown = account.queue_message(
+        post,
+        "hi",
+        Some(ReplyTo {
+            message: target(),
+            mention: false,
+        }),
+    );
+    assert!(matches!(unknown, Err(RequestError::InvalidRequest)));
+    assert!(account.store().messages(post).is_none());
+
+    let queued = account.queue_message(
+        post,
+        "hi",
+        Some(ReplyTo {
+            message: first,
+            mention: false,
+        }),
+    );
+
+    let pending = queued.unwrap();
+    let row = pending_row(&account, post);
+    assert_eq!(row.id, pending);
+    assert_eq!(row.replied_to(), Some((post, first)));
+}

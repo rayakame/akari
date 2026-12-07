@@ -105,6 +105,7 @@ impl State {
         self.windows.release_replies();
     }
 
+    #[cfg(test)]
     pub(crate) fn held_reply(&self, channel: ChannelId) -> Option<MessageId> {
         self.windows.held_reply(channel)
     }

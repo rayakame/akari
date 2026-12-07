@@ -1210,10 +1210,9 @@ impl Shared {
         }
         let detached = match self.store.messages(channel) {
             Some(window) => !window.latest,
-            // A channel without a window has no message to answer but a held one.
-            None if reply
-                .is_some_and(|reply| self.store.held_reply(channel) != Some(reply.message)) =>
-            {
+            // A channel without a window has no message to answer but a held one or a post's
+            // first; an unknown one opens no window.
+            None if reply.is_some_and(|reply| !self.store.answers(channel, reply.message)) => {
                 return Err(RequestError::InvalidRequest);
             }
             None => {

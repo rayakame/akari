@@ -880,8 +880,14 @@ impl Store {
         self.write("reply", |inner, _| inner.state.release_replies());
     }
 
+    #[cfg(test)]
     pub(crate) fn held_reply(&self, channel: ChannelId) -> Option<MessageId> {
         self.read(|inner| inner.state.held_reply(channel))
+    }
+
+    pub(crate) fn answers(&self, channel: ChannelId, target: MessageId) -> bool {
+        let now = self.now_millis();
+        self.read(|inner| inner.state.answered(channel, target, now).is_some())
     }
 
     pub(crate) fn reply_target_gone(&self, channel: ChannelId, target: MessageId) {
