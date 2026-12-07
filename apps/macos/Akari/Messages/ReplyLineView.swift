@@ -9,8 +9,15 @@ final class ReplyLineView: NSView {
     static let gapBelow: CGFloat = 4
     static let avatarSize: CGFloat = 16
     static let gap: CGFloat = 4
+    /// What a long name leaves the text, unless the text needs less.
+    static let textRoom: CGFloat = 100
     static let font = NSFont.systemFont(ofSize: TypeScale.size(14))
     static let nameFont = NSFont.systemFont(ofSize: TypeScale.size(14), weight: .medium)
+    private static let cut: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        return style
+    }()
     static let placeholderFont: NSFont = {
         let italic = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
         return italic
@@ -77,7 +84,11 @@ final class ReplyLineView: NSView {
         badge.isHidden = line.author != nil
         name = line.name.map {
             NSAttributedString(
-                string: $0, attributes: [.font: Self.nameFont, .foregroundColor: Palette.replyName])
+                string: $0,
+                attributes: [
+                    .font: Self.nameFont, .foregroundColor: Palette.replyName,
+                    .paragraphStyle: Self.cut,
+                ])
         }
         content.configure(line, text: text, jumps: jumps && line.jumps)
         needsLayout = true
@@ -101,7 +112,8 @@ final class ReplyLineView: NSView {
             return nil
         }
         let start = Self.avatarSize + Self.gap
-        let width = min(ceil(name.size().width), max(0, bounds.width - start))
+        let reserved = min(content.fittingWidth, Self.textRoom)
+        let width = min(ceil(name.size().width), max(0, bounds.width - start - Self.gap - reserved))
         return NSRect(x: start, y: 0, width: width, height: Self.height)
     }
 

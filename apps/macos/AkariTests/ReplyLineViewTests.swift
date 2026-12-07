@@ -431,6 +431,29 @@ struct ReplyLineViewTests {
         #expect(label == "Replying to Ray: it was Spoiler again")
     }
 
+    // In a narrow split a long name is cut so the text keeps a place beside it.
+    @Test
+    func aLongNameLeavesTheTextItsRoom() throws {
+        let list = BarList()
+        list.window.setContentSize(NSSize(width: 340, height: 400))
+        list.window.layoutIfNeeded()
+        let long = author(2, String(repeating: "Raymond ", count: 8))
+        list.show([
+            replyRow(5, at: list.noon, target(by: long, "the original message, long enough to be cut")),
+            replyRow(6, at: list.noon + 600, to: 2, target(by: long, "hi")),
+        ])
+        let cut = try cell(5, in: list).replyLine
+        let short = try cell(6, in: list).replyLine
+        let name = try #require(cut.nameFrame)
+
+        #expect(name.width < ceil(try #require(cut.nameText).size().width))
+        #expect(cut.content.frame.minX == name.maxX + ReplyLineView.gap)
+        #expect(cut.content.frame.width >= ReplyLineView.textRoom)
+        #expect(cut.content.frame.maxX <= cut.bounds.width)
+        #expect(short.content.frame.width == short.content.fittingWidth)
+        #expect(short.content.frame.maxX <= short.bounds.width)
+    }
+
     // The New Thread form shows its source as the list does; its line isn't a button there.
     @Test
     func theThreadFormsPreviewShowsTheLineWithoutAJump() throws {

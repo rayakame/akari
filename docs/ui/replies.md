@@ -161,6 +161,8 @@ line opens the message's menu.
   ends 2 lower; Akari's header starts at the avatar's top.*
 - *The name has no role color, and the name and the small avatar aren't links yet: no user
   popout, no user menu, no Shift+click to mention. The name isn't underlined on hover.*
+- *A name too long for the line is cut with an ellipsis where the text would have less than 100
+  (or less than it needs); the official client's name never shrinks.*
 - *A context-menu command's result (type 23) shows its line as a reply does, with the spine and
   the avatar; the official client draws a chat-bubble badge and no spine there.*
 - *Spoilers in the line stay covered whatever the user's "show spoiler content" setting says,

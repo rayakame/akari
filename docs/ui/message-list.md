@@ -451,7 +451,8 @@ box at once.*
   "You're reading older messages" and "Jump to present".
 - After a jump from a reply's line that left the present, the bar reads "You Are Viewing a
   Reply." with "Jump To Original Message", which goes back to the reply
-  ([replies.md](replies.md#the-jump)).
+  ([replies.md](replies.md#the-jump)). In a list a new session made stale it keeps "Some
+  messages may be missing" with that button.
 
 ## Catching up
 
