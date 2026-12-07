@@ -682,18 +682,67 @@ fn delete(seq: u64, id: u64) -> Value {
     }})
 }
 
+// Answers the one send once the test releases it, so the test acts while it is on its way.
+struct HeldSend {
+    arrived: std::sync::mpsc::Sender<()>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    answer: fn(&Value) -> ResponseTemplate,
+}
+
+impl wiremock::Respond for HeldSend {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        let _ = self.arrived.send(());
+        // Blocks wiremock's server thread, which no other request needs meanwhile.
+        let _ = self
+            .release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10));
+        (self.answer)(&body)
+    }
+}
+
+async fn hold_send(
+    server: &MockServer,
+    answer: fn(&Value) -> ResponseTemplate,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (arrived, on_arrival) = std::sync::mpsc::channel();
+    let (release, on_release) = std::sync::mpsc::channel();
+    Mock::given(method("POST"))
+        .and(path(MESSAGES))
+        .respond_with(HeldSend {
+            arrived,
+            release: std::sync::Mutex::new(on_release),
+            answer,
+        })
+        .up_to_n_times(1)
+        .mount(server)
+        .await;
+    (on_arrival, release)
+}
+
+async fn arrived(on_arrival: std::sync::mpsc::Receiver<()>) {
+    tokio::task::spawn_blocking(move || on_arrival.recv_timeout(WAIT))
+        .await
+        .unwrap()
+        .expect("the send never arrived");
+}
+
 #[tokio::test]
 async fn a_target_deleted_while_the_reply_is_sent_leaves_a_reply_to_a_deleted_message() {
     let mut fake = FakeGateway::start().await;
     let server = MockServer::start().await;
-    let sends = Sends::new(&[200]).delayed(Duration::from_millis(300));
-    sends.mount(&server).await;
+    let (on_arrival, release) = hold_send(&server, |body| {
+        ResponseTemplate::new(200).set_body_json(created(400_000_000_000_000_050, body))
+    })
+    .await;
     let (account, subscription, mut connection) = replying(&mut fake, &server).await;
 
     let (sent, ()) = tokio::join!(
         account.send_message(general(), "hello".to_owned(), reply(true)),
         async {
-            sends.first_nonce().await;
+            arrived(on_arrival).await;
             connection.send(delete(3, TARGET)).await;
             events_until(&subscription, &format!("MessageDeleted({TARGET})")).await;
             let pending = pending_row(&account, general());
@@ -703,6 +752,7 @@ async fn a_target_deleted_while_the_reply_is_sent_leaves_a_reply_to_a_deleted_me
                 account.store().reply_target(general(), target()),
                 ReplyTarget::Deleted
             );
+            release.send(()).unwrap();
         }
     );
 
@@ -721,23 +771,21 @@ async fn a_target_deleted_while_the_reply_is_sent_leaves_a_reply_to_a_deleted_me
 async fn a_target_deleted_while_the_reply_is_refused_leaves_a_failed_reply() {
     let mut fake = FakeGateway::start().await;
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path(MESSAGES))
-        .respond_with(
-            ResponseTemplate::new(400)
-                .set_body_json(unknown_reference())
-                .set_delay(Duration::from_millis(300)),
-        )
-        .mount(&server)
-        .await;
+    let (on_arrival, release) = hold_send(&server, |_| {
+        ResponseTemplate::new(400).set_body_json(unknown_reference())
+    })
+    .await;
     let (account, subscription, mut connection) = replying(&mut fake, &server).await;
 
     let (sent, ()) = tokio::join!(
         account.send_message(general(), "hello".to_owned(), reply(false)),
         async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            arrived(on_arrival).await;
             connection.send(delete(3, TARGET)).await;
             events_until(&subscription, &format!("MessageDeleted({TARGET})")).await;
+            let pending = pending_row(&account, general());
+            assert_eq!(pending.delivery, Delivery::Pending);
+            release.send(()).unwrap();
         }
     );
 
