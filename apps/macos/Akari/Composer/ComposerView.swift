@@ -142,7 +142,7 @@ struct ComposerField: NSViewRepresentable {
         context.coordinator.focusIfAsked()
         if context.coordinator.focusRequests != focusRequests {
             context.coordinator.focusRequests = focusRequests
-            DispatchQueue.main.async { [weak textView] in textView?.takeFocus() }
+            DispatchQueue.main.async { [weak textView] in textView?.takeFocus(overSelection: true) }
         }
     }
 

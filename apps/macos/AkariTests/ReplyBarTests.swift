@@ -536,6 +536,27 @@ struct ReplyBarScreenTests {
         try await screens.waitUntil(host) { window.firstResponder === composer }
     }
 
+    // Reply is asked for: the selection in a message doesn't keep the focus as it does otherwise.
+    @Test
+    func startingAReplyFocusesTheComposerOverSelectedMessageText() async throws {
+        let session = screens.formattedSession(account)
+        let host = NSHostingView(rootView: SessionScreen(session: session))
+        let window = screens.shownWindow(host)
+        defer { window.orderOut(nil) }
+        _ = try await screens.shown(account.formattedStore.newest(of: channel), in: host)
+        let composer = try #require(screens.views(ComposerTextView.self, in: host).first)
+        try #require(composer.isEditable)
+        let text = try #require(screens.views(MessageTextView.self, in: host).first { $0.string.count > 2 })
+        window.makeFirstResponder(text)
+        text.setSelectedRange(NSRange(location: 0, length: 2))
+        try #require(window.firstResponder === text)
+        let list = try #require(session.messages)
+
+        list.composer.startReply(to: try row(38, in: list), shift: false)
+
+        try await screens.waitUntil(host) { window.firstResponder === composer }
+    }
+
     // Escape's order: the pending reply first; only the next one marks read.
     @Test
     func escapeCancelsTheReplyBeforeItMarksRead() async throws {
