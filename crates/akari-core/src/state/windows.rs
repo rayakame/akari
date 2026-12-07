@@ -1442,9 +1442,12 @@ impl Windows {
                 window.present_through = through.max(held_deleted).filter(|_| at_present);
                 if at_present {
                     let newest = window.messages.last().map(|message| message.id);
+                    // Past the page's oldest, a sent message would hide the history between.
+                    let oldest = window.messages.first().map(|message| message.id);
+                    let covered = |id| window.oldest || oldest.is_some_and(|oldest| id > oldest);
                     let joining = held.into_iter().filter(|message| {
                         newest.is_none_or(|newest| message.id > newest)
-                            || sent.contains(&message.id)
+                            || sent.contains(&message.id) && covered(message.id)
                     });
                     for message in joining {
                         if let Err(index) = Window::position(&window.messages, message.id) {

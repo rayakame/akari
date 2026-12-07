@@ -1039,6 +1039,29 @@ fn a_sent_message_stays_whichever_of_its_answer_and_the_jumps_page_comes_first()
     assert!(answer_first.outbox().is_empty());
 }
 
+// Messages 31 to 39 are missing: the next older page would ask before 30 and skip them.
+#[test]
+fn a_sent_message_older_than_a_full_page_that_lacks_it_is_left_to_older_pages() {
+    let (mut harness, ticket) = sending_detached();
+    harness.confirm(500, echo(30, 500));
+
+    harness.finish(ticket, &[40, 41, 42], 3);
+
+    assert_eq!(harness.ids(), [40, 41, 42]);
+    assert!(!harness.window().oldest);
+    assert!(harness.outbox().is_empty());
+}
+
+#[test]
+fn a_sent_message_older_than_the_whole_channels_page_joins_it() {
+    let (mut harness, ticket) = sending_detached();
+    harness.confirm(500, echo(30, 500));
+
+    harness.finish(ticket, &[40, 41], 3);
+
+    assert_eq!(harness.ids(), [30, 40, 41]);
+}
+
 #[test]
 fn a_sent_message_the_jumps_page_has_is_there_once() {
     let (mut harness, ticket) = sending_detached();
