@@ -684,6 +684,33 @@ struct ReplyEscapeBridgeTests {
     }
 }
 
+// Escape decides at the key: a reply ended before the model's turn marks nothing.
+@MainActor
+struct ReplyEscapeRaceTests {
+    let account = FormattedAccount(contents: ["test"])
+
+    @Test
+    func escapeCancelsTheReplyAtOnceAndADeletionAfterItMarksNothing() async throws {
+        account.formattedStore.answerable.withLock { $0 = true }
+        let session = SessionScreenTests().formattedSession(account)
+        let messages = try #require(session.messages)
+        let bridge = MessageListBridge(
+            messages: messages, link: MessageTableLink(),
+            links: LinkFollower(trusted: session.trustedLinks()), go: { _ in }, markServerRead: {})
+        let answered = try #require(messages.rows.last)
+        messages.composer.startReply(to: answered, shift: false)
+
+        bridge.escape()
+        #expect(messages.composer.reply == nil)
+        messages.composer.apply(
+            EventBatch([.messageDeleted(channelId: answered.message.channelId, messageId: answered.id)]))
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        await Task.yield()
+
+        #expect(account.markedRead.withLock { $0 }.isEmpty)
+    }
+}
+
 // The row a pending reply answers: the official client's tint, drawn by the cell from the
 // list's state.
 @MainActor

@@ -292,10 +292,12 @@ final class MessageListBridge: MessageListActions {
         if let escapeAll {
             escapeAll()
         } else {
-            // A pending reply takes the key: nothing is marked and nothing scrolls.
-            let replying = messages.composer.reply != nil
-            Task { await messages.escape() }
-            if !replying {
+            // A pending reply takes the key: nothing is marked and nothing scrolls. Decided here,
+            // so a deletion before the model's turn can't turn it into a mark.
+            if messages.composer.reply != nil {
+                messages.composer.cancelReply()
+            } else {
+                Task { await messages.escape() }
                 link.controller?.jumpToPresent(load: false)
             }
         }
