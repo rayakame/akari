@@ -318,6 +318,10 @@ public final class MessageListModel {
         readOwner()
         readHiddenDownloads()
         reload(rereading: [])
+        // A reply kept for the channel has the name from when it started.
+        if let target = composer.reply?.messageId {
+            nameReplyAuthor(of: target)
+        }
         if hasMessages {
             openedFrom = .window
         }

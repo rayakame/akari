@@ -530,6 +530,18 @@ struct ReplyHoldTests {
     }
 
     @Test
+    func aReplyKeptWhileItsAuthorWasRenamedShowsTheNewNameOnReturn() throws {
+        try answer(58, in: makeModel())
+        store.update { $0.show(message(58, by: user(2, name: "Renamed"))) }
+
+        let again = makeModel()
+
+        #expect(again.composer.reply?.authorName == "Renamed")
+        #expect(drafts.replies[here]?.authorName == "Renamed")
+        #expect(account.replyHolds.current == [hold(58)], "the same hold")
+    }
+
+    @Test
     func theBarsNameFollowsANewSession() throws {
         let model = makeModel()
         try answer(58, in: model)
