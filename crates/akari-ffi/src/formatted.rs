@@ -1,5 +1,4 @@
 use akari_core::model::{ChannelId, ChannelType, EmojiId, GuildId, MessageId, RoleId, UserId};
-use akari_core::state;
 use akari_markdown::utf16::Utf16Map;
 use akari_markdown::{
     BlockKind, Container, Document, HeadingLevel, InlineKind, Link, LinkKind, Navigation, Span,
@@ -7,7 +6,7 @@ use akari_markdown::{
 };
 
 use crate::images::ImageKey;
-use crate::names::Names;
+use crate::names::{Names, Speaker};
 
 /// A Unicode emoji's name as Discord's hover card and popout show it, without colons
 /// (`grinning`, `thumbsup_tone3`, `flag_de`); `None` for anything that isn't one emoji.
@@ -204,9 +203,9 @@ impl FormattedText {
         document: &Document,
         content: &str,
         names: &Names<'_>,
-        message: Option<&state::Message>,
+        speaker: Speaker<'_>,
     ) -> Self {
-        Self::numbered(document, content, names, message, 0)
+        Self::numbered(document, content, names, speaker, 0)
     }
 
     /// Spoilers numbered from `first`: a message's embeds continue its content's numbers, so one
@@ -215,7 +214,7 @@ impl FormattedText {
         document: &Document,
         content: &str,
         names: &Names<'_>,
-        message: Option<&state::Message>,
+        speaker: Speaker<'_>,
         first: u16,
     ) -> Self {
         let number = |id: SpoilerId| first.saturating_add(id.0);
@@ -265,7 +264,7 @@ impl FormattedText {
                         .map(|inline| {
                             let (start, end) = at(inline.source);
                             TextSpan {
-                                kind: span_kind(inline.kind, &at, &text, names, message),
+                                kind: span_kind(inline.kind, &at, &text, names, speaker),
                                 bold: inline.style.contains(Style::BOLD),
                                 italic: inline.style.contains(Style::ITALIC),
                                 underline: inline.style.contains(Style::UNDERLINE),
@@ -299,7 +298,7 @@ fn span_kind(
     at: &impl Fn(Span) -> (u32, u32),
     text: &impl Fn(Span) -> String,
     names: &Names<'_>,
-    message: Option<&state::Message>,
+    speaker: Speaker<'_>,
 ) -> SpanKind {
     match kind {
         InlineKind::Text(span) => {
@@ -314,9 +313,9 @@ fn span_kind(
             let id = UserId::new(id);
             SpanKind::User {
                 id,
-                name: match message {
-                    Some(message) => names.user(id, message),
-                    None => names.stored_user(id),
+                name: match speaker {
+                    Speaker::Message(message) => names.user(id, message),
+                    Speaker::Author(author) => names.stored_user(id, author),
                 },
             }
         }
@@ -410,6 +409,6 @@ pub fn formatted_text(content: String) -> FormattedText {
         &akari_markdown::parse(&content),
         &content,
         &Names::none(),
-        None,
+        Speaker::Author(None),
     )
 }

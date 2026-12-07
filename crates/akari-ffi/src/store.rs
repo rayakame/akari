@@ -6,7 +6,7 @@ use akari_core::state;
 use crate::contents::{Contents, Found};
 use crate::embeds::{self, RichText};
 use crate::formatted::FormattedText;
-use crate::names::Names;
+use crate::names::{Names, Speaker};
 use crate::records::{
     AgeGate, Badge, Channel, ChannelBadge, ConnectionState, ContentStats, DisplaySettings,
     ForumPosts, ForumView, Guild, GuildBadge, GuildSettings, Message, MessageActions,
@@ -47,8 +47,12 @@ impl Store {
                 let text = akari_markdown::line_text(&preview.content);
                 // The loaded message knows the users it mentions by name.
                 let message = self.core.message(channel, id);
+                let speaker = match &message {
+                    Some(message) => Speaker::Message(message),
+                    None => Speaker::Author((!preview.webhook).then_some(&*preview.author)),
+                };
                 Some(RichText {
-                    formatted: FormattedText::new(&document, &text, names, message.as_deref()),
+                    formatted: FormattedText::new(&document, &text, names, speaker),
                     text: text.into_owned(),
                 })
             }
@@ -62,7 +66,12 @@ impl Store {
         if found == Found::Miss {
             *misses += 1;
         }
-        let formatted = FormattedText::new(&document, &message.content, names, Some(message));
+        let formatted = FormattedText::new(
+            &document,
+            &message.content,
+            names,
+            Speaker::Message(message),
+        );
         let shown = self
             .core
             .shown_embeds(message, document.has_spoilered_link());

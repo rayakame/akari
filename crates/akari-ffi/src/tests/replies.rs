@@ -461,6 +461,41 @@ async fn a_line_without_its_message_names_the_users_the_store_has() {
     viewing.account.close();
 }
 
+// Discord sends a reply's target without the users it mentions; its author is known.
+#[tokio::test]
+async fn a_line_without_its_message_names_its_author_but_not_a_webhooks() {
+    let mut viewing = viewing(MockServer::start().await).await;
+    let mut by_nora = reply_with(&format!("<@{NORA}> here"));
+    by_nora["referenced_message"]["author"] =
+        json!({"id": NORA, "username": "nora", "global_name": "Nora"});
+    viewing.dispatch("MESSAGE_CREATE", by_nora).await;
+    viewing.until(inserted(REPLY)).await;
+    let hooked = MessageId::new(400_000_000_000_000_010);
+    let mut by_hook = reply_with(&format!("<@{NORA}> here"));
+    by_hook["id"] = "400000000000000011".into();
+    by_hook["message_reference"]["message_id"] = hooked.get().to_string().into();
+    by_hook["referenced_message"]["id"] = hooked.get().to_string().into();
+    by_hook["referenced_message"]["author"] =
+        json!({"id": NORA, "username": "nora", "global_name": "Nora"});
+    by_hook["referenced_message"]["webhook_id"] = NORA.into();
+    viewing.dispatch("MESSAGE_CREATE", by_hook).await;
+    viewing
+        .until(inserted(MessageId::new(400_000_000_000_000_011)))
+        .await;
+    let store = viewing.account.store();
+    assert!(store.messages(GENERAL, vec![TARGET, hooked]).is_empty());
+
+    assert_eq!(
+        mentioned(store.reply_target(GENERAL, TARGET)),
+        [known("Nora")]
+    );
+    assert_eq!(
+        mentioned(store.reply_target(GENERAL, hooked)),
+        [MentionName::NotLoaded]
+    );
+    viewing.account.close();
+}
+
 #[tokio::test]
 async fn many_targets_have_each_its_own_line() {
     let mut viewing = viewing(MockServer::start().await).await;
