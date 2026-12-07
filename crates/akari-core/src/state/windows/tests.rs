@@ -1131,6 +1131,26 @@ fn a_refresh_with_a_sent_message_keeps_the_pages_newer_copy_of_it() {
     assert_eq!(&*harness.window().messages[2].content, "edited 12");
 }
 
+// The first page shows the sent message while the second load still holds live ones.
+#[test]
+fn a_sent_message_deleted_between_two_refreshing_pages_stays_deleted() {
+    let mut harness = Harness::viewing(LOADS);
+    harness.live(wire(10));
+    harness.live(wire(11));
+    harness.windows.mark_stale(&mut Vec::new());
+    harness.queue(pending(500, "hi"));
+    let first = harness.begin(LoadKind::Latest).unwrap();
+    let second = harness.begin(LoadKind::Latest).unwrap();
+    harness.confirm(500, echo(12, 500));
+    harness.finish(first, &[11, 12, 13], 5);
+    assert_eq!(harness.ids(), [10, 11, 12, 13]);
+
+    harness.delete(12);
+    harness.finish(second, &[11, 13], 5);
+
+    assert_eq!(harness.ids(), [10, 11, 13]);
+}
+
 #[test]
 fn another_users_held_message_older_than_the_pages_newest_is_left_to_the_page() {
     let mut harness = Harness::detached(LOADS, &[19, 20, 21]);

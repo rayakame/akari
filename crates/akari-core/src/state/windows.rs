@@ -1647,10 +1647,13 @@ impl Windows {
                 channel_id,
                 message_id: id,
             });
-        } else if let Ok(index) = Window::position(&window.held, id) {
+        }
+        // A page shows a held message while another load still holds live ones: both copies go.
+        if let Ok(index) = Window::position(&window.held, id) {
             window.held.remove(index);
             window.held_deleted = window.held_deleted.max(Some(id));
         }
+        window.sent.retain(|sent| *sent != id);
     }
 
     pub(crate) fn drop_channel(&mut self, channel: ChannelId) {
