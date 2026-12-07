@@ -174,4 +174,33 @@ struct ReplyRenders {
                 ])
         }
     }
+
+    @Test(arguments: [NSAppearance.Name.darkAqua, .aqua])
+    func cuts(_ name: NSAppearance.Name) throws {
+        let theme = name == .darkAqua ? "dark" : "light"
+        let kind = try #require(JumpBar.kind(atPresent: false, isStale: true, hasRows: true, fromReply: true))
+        let window = ScaledWindow.make(scale: 2)
+        window.appearance = NSAppearance(named: name)
+        window.setContentSize(NSSize(width: 600, height: 50))
+        let host = NSHostingView(
+            rootView: JumpBar(kind) {}.frame(maxHeight: .infinity, alignment: .bottom)
+                .background(Color(nsColor: Palette.chat)))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        try write(host, "11-jump-bar-stale-reply", theme: theme)
+
+        let list = BarList(scale: 2, height: 200)
+        list.window.appearance = NSAppearance(named: name)
+        list.window.setContentSize(NSSize(width: 340, height: 200))
+        list.window.layoutIfNeeded()
+        let long = author(2, String(repeating: "Raymond ", count: 8))
+        list.show(
+            [
+                replyRow(5, at: list.noon, content: "A reply.", target(by: long, "the original message, long enough to be cut")),
+                replyRow(6, at: list.noon + 600, content: "Another.", to: 2, target(by: long, "hi")),
+            ], bars: false)
+        let view = try #require(list.window.contentView)
+        let cell = try #require(try list.cell(of: 5) as? MessageCell)
+        try write(view, "12-long-name-narrow", theme: theme, notes: ["content \(box(cell.replyLine.content, in: view))"])
+    }
 }

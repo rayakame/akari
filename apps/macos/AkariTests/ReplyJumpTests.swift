@@ -295,6 +295,20 @@ struct ReplyReturnBarTests {
         #expect(JumpBar.kind(atPresent: false, isStale: false, hasRows: false, fromReply: true) == nil)
     }
 
+    // A reply's jump in a list a new session made stale keeps both: the warning and the way back.
+    @Test
+    func aStaleListAfterAReplysJumpWarnsAndStillOffersTheWayBack() throws {
+        let kind = try #require(
+            JumpBar.kind(atPresent: false, isStale: true, hasRows: true, fromReply: true))
+
+        #expect(kind.text == "Some messages may be missing")
+        #expect(kind.button == JumpBar.toOriginal)
+        #expect(kind.symbol == "arrow.uturn.backward")
+        #expect(kind.returnsToReply)
+        #expect(JumpBar.Kind.reply.returnsToReply)
+        #expect(!JumpBar.Kind.present("x").returnsToReply)
+    }
+
     @Test
     func itsWordsAreTheOfficialClients() {
         #expect(JumpBar.Kind.reply.text == "You Are Viewing a Reply.")

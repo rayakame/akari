@@ -129,7 +129,7 @@ struct MessageArea: View {
                                 fromReply: messages.replyReturn != nil)
                             {
                                 JumpBar(kind) {
-                                    if kind == .reply {
+                                    if kind.returnsToReply {
                                         bridge.returnToReply()
                                     } else {
                                         bridge.jumpToPresent()
