@@ -549,6 +549,29 @@ struct ReplyJumpTests {
     }
 
     @Test
+    func aStaleChannelOpenedForAJumpLoadsAroundItsMessageEvenWhenItHasIt() async {
+        store.update { [here] in $0.windows[here] = window([5, 6, 7, 8], stale: true) }
+        let model = makeModel()
+        model.jumpOnOpen = id(6)
+
+        await model.open()
+
+        #expect(loads == [.load(here, .around(messageId: id(6), limit: 50))])
+        #expect(model.messageJump == .init(messageId: id(6), number: 1))
+    }
+
+    @Test
+    func aFreshChannelOpenedForAJumpToAMessageItHasLoadsNothing() async {
+        let model = makeModel()
+        model.jumpOnOpen = id(6)
+
+        await model.open()
+
+        #expect(loads.isEmpty)
+        #expect(model.messageJump == .init(messageId: id(6), number: 1))
+    }
+
+    @Test
     func aDeletedTargetIsNotJumpedTo() async {
         store.update { $0.answer(.deleted, message: 6, in: 10) }
         let model = makeModel()

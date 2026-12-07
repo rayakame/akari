@@ -330,13 +330,16 @@ public final class MessageListModel {
         }
     }
 
-    /// Views the channel; loads the latest page when it has no messages or is stale. A jump to
+    /// Views the channel; loads the latest page when it has no messages or is stale. Opened for
+    /// a jump (`jumpOnOpen`), it loads around the message unless fresh rows reach it. A jump to
     /// unread an earlier list of the channel started doesn't land.
     public func open() async {
         if let target = jumpOnOpen {
             jumpOnOpen = nil
             account.viewChannel(channelId: channelId)
-            await jump(to: target)
+            endReplyReturn()
+            // Stale rows around the message may be outdated; a load brings them anew.
+            await land(on: target, reload: isStale)
             // A jump that didn't land leaves a list without rows nothing else would fill.
             if !hasMessages, !retired, activeLoads[lastPlacing] == nil {
                 await load(.latest)
@@ -427,14 +430,14 @@ public final class MessageListModel {
         await land(on: messageId)
     }
 
-    private func land(on messageId: MessageId) async {
+    private func land(on messageId: MessageId, reload: Bool = false) async {
         let placing = activeLoads[lastPlacing]
         // The running load jumps once its messages are in.
         if placing == .aroundMessage, jumpingTo == messageId {
             return
         }
         // A load still placing the list would replace the rows the jump scrolls.
-        if placing != nil || !loadedRange(reaches: messageId) {
+        if placing != nil || reload || !loadedRange(reaches: messageId) {
             jumpingTo = messageId
             let (ticket, outcome) = await load(.aroundMessage, around: messageId)
             guard outcome == .applied, ticket == lastPlacing else {
