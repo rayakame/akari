@@ -198,6 +198,17 @@ struct ReplyBarTests {
         #expect(calls.jumps == 1)
     }
 
+    // VoiceOver's press on the band goes where a click does.
+    @Test
+    func voiceOverPressesTheBandToJump() {
+        let bar = bar(pending())
+
+        #expect(bar.isAccessibilitySelectorAllowed(#selector(NSView.accessibilityPerformPress)))
+        #expect(bar.accessibilityPerformPress())
+
+        #expect((calls.toggles, calls.cancels, calls.jumps) == (0, 0, 1))
+    }
+
     // A token as the window draws it.
     final class Fill: NSView {
         let token: NSColor

@@ -139,6 +139,11 @@ final class ReplyBarView: NSView {
 
     override func mouseDown(with event: NSEvent) {}
 
+    override func accessibilityPerformPress() -> Bool {
+        onJump()
+        return true
+    }
+
     override func mouseUp(with event: NSEvent) {
         if bounds.contains(convert(event.locationInWindow, from: nil)) {
             onJump()
