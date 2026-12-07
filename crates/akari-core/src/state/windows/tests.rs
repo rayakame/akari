@@ -1151,6 +1151,24 @@ fn a_sent_message_deleted_between_two_refreshing_pages_stays_deleted() {
     assert_eq!(harness.ids(), [10, 11, 13]);
 }
 
+// A retry Discord answered with the message its lost first try made, from before the window.
+#[test]
+fn a_sent_message_older_than_the_refreshed_window_is_left_to_older_pages() {
+    let mut harness = Harness::viewing(LOADS);
+    for id in [20, 21, 22] {
+        harness.live(wire(id));
+    }
+    harness.windows.mark_stale(&mut Vec::new());
+    harness.queue(pending(500, "hi"));
+    let ticket = harness.begin(LoadKind::Refresh).unwrap();
+    harness.confirm(500, echo(12, 500));
+
+    harness.finish(ticket, &[21, 22, 23], 3);
+
+    assert_eq!(harness.ids(), [20, 21, 22, 23]);
+    assert!(harness.outbox().is_empty());
+}
+
 #[test]
 fn another_users_held_message_older_than_the_pages_newest_is_left_to_the_page() {
     let mut harness = Harness::detached(LOADS, &[19, 20, 21]);

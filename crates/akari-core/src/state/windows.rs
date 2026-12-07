@@ -239,13 +239,15 @@ impl Window {
 
     fn release_held(&mut self, channel_id: ChannelId, limit: usize, events: &mut Vec<StoreEvent>) {
         let newest = self.messages.last().map(|message| message.id);
+        let oldest = self.messages.first().map(|message| message.id);
         let sent = std::mem::take(&mut self.sent);
         let held: Vec<_> = std::mem::take(&mut self.held)
             .into_iter()
             .filter(|message| {
                 newest.is_none_or(|newest| message.id > newest)
-                    // A page's copy of it is the newer one.
+                    // A page's copy of it is the newer one; before the oldest it would leave a gap.
                     || sent.contains(&message.id)
+                        && (self.oldest || oldest.is_some_and(|oldest| message.id > oldest))
                         && Window::position(&self.messages, message.id).is_err()
             })
             .collect();
