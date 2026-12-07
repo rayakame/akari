@@ -657,6 +657,27 @@ struct ReplyHoldTests {
     }
 
     @Test
+    func aRefusalOfASendStartedBeforeTheChannelWasLeftReachesTheListShownNow() async throws {
+        let first = makeModel()
+        try answer(58, in: first)
+        account.holdSends.withLock { $0 = true }
+        first.composer.draft = "hi"
+        let sending = Task { await first.composer.submit() }
+        try await eventually { first.composer.draft.isEmpty }
+        store.update { [here] state in
+            state.show(reply(900, to: 58, delivery: .failed))
+            state.windows[here] = window([57, 58, 59, 60], pending: [900])
+        }
+        let again = makeModel()
+        #expect(refused(again) == false)
+
+        account.sendReplies.send(.ReplyTargetDeleted)
+        await sending.value
+
+        #expect(refused(again) == true)
+    }
+
+    @Test
     func aMessageThatIsNeitherLoadedNorHeldIsStillRefused() async throws {
         let model = makeModel()
         try answer(58, in: model)

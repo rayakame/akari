@@ -324,8 +324,9 @@ public final class MessageListModel {
         composer.onSend = { [weak self] in
             self?.endNewMessagesLine()
         }
-        composer.onRefusalChanged = { [weak self] pending in
+        drafts.readRefusals(in: channelId) { [weak self] pending in
             self?.reread([pending])
+            return self != nil
         }
     }
 

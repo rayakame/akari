@@ -7,10 +7,20 @@ final class Drafts {
     var replies: [ChannelId: PendingReply] = [:]
     // Failed replies Discord refused because the message they answer was deleted.
     var refusedReplies: Set<MessageId> = []
+    // Each list of the channel still there, also one made after the send started; false once gone.
+    private var refusalReaders: [ChannelId: [(MessageId) -> Bool]] = [:]
 
     subscript(channel: ChannelId) -> String {
         get { texts[channel] ?? "" }
         set { texts[channel] = newValue.isEmpty ? nil : newValue }
+    }
+
+    func readRefusals(in channel: ChannelId, with reader: @escaping (MessageId) -> Bool) {
+        refusalReaders[channel, default: []].append(reader)
+    }
+
+    func refusalChanged(_ pending: MessageId, in channel: ChannelId) {
+        refusalReaders[channel] = refusalReaders[channel]?.filter { $0(pending) }
     }
 
     // After what's there, a line each.

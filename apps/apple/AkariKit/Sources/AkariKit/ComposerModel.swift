@@ -148,8 +148,6 @@ public final class ComposerModel {
     // The core let go of the message when it queued the reply.
     @ObservationIgnored private var queuedReply = false
     @ObservationIgnored var onSend: (() -> Void)?
-    // A failed reply's row says why it failed: the list reads it again.
-    @ObservationIgnored var onRefusalChanged: ((MessageId) -> Void)?
 
     init(channelId: ChannelId, account: Account, store: Store, drafts: Drafts) {
         self.channelId = channelId
@@ -243,7 +241,7 @@ public final class ComposerModel {
         } else {
             drafts.refusedReplies.remove(pending)
         }
-        onRefusalChanged?(pending)
+        drafts.refusalChanged(pending, in: channelId)
     }
 
     // The list names people; the bar follows it.
