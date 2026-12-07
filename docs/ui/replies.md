@@ -188,9 +188,10 @@ A click on the line's text or its spine, or on the reply bar, goes to the answer
   ([message-list.md](message-list.md#the-flash)).
 - **Not loaded:** Akari loads the messages around it (`around`), shows them and does the same.
   If the message turns out to be gone, the list lands beside its place and nothing flashes.
-- **The way back.** When the jump left the present, the bar over the list's bottom reads "You
-  Are Viewing a Reply." with the button "Jump To Original Message" instead of "You're reading
-  older messages" and "Jump to present". The button jumps back to the reply and flashes it. Any
+- **The way back.** When a line's jump left the present, the bar over the list's bottom reads
+  "You Are Viewing a Reply." with the button "Jump To Original Message" instead of "You're
+  reading older messages" and "Jump to present". The reply bar's jump has no reply to go back
+  to: it shows the plain bar. The button jumps back to the reply and flashes it. Any
   other jump, the jump to the present and Escape end it; a jump that stayed among the loaded
   messages at the present shows no bar. A way back whose load fails stays, to be tried again.
 - **A thread's first row** shows the message the thread started from with that message's line;
