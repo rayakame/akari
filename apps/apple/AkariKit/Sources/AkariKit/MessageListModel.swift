@@ -424,6 +424,10 @@ public final class MessageListModel {
 
     // Deleted, also where nothing said so: a window evicted meanwhile, a delete while offline.
     private func lost(_ message: MessageId) -> Bool {
+        // Stale rows, the disk's among them, may predate the message; their refresh tells.
+        guard !isStale else {
+            return false
+        }
         let sent = rows.filter { $0.message.delivery == .sent }
         guard let first = sent.first?.message.id, let last = sent.last?.message.id else {
             return false

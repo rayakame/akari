@@ -692,6 +692,26 @@ final class EditModelTests {
         #expect(back.composer.focusRequests == 0)
     }
 
+    // The disk's copy may be older than the message, which the page then brings.
+    @Test
+    func aKeptEditStaysWhileTheChannelShowsTheDisksCopyWithoutItsMessage() throws {
+        let first = list()
+        first.editor.start(try row(103, in: first))
+        first.editor.text = "half typed"
+        store.update { $0.windows[id(10)] = nil }
+        let back = list()
+
+        store.update { $0.windows[id(10)] = window([100, 101, 102], stale: true) }
+        back.apply(EventBatch([.messagesStale(channelId: here)]))
+        #expect(back.editor.editing?.messageId == id(103), "the disk's copy says nothing")
+        #expect(self.list().editor.editing?.messageId == id(103), "nor when the list opens on it")
+
+        store.update { $0.windows[id(10)] = window([100, 101, 102, 103]) }
+        back.apply(EventBatch([.messagesRefreshed(channelId: here)]))
+        #expect(back.editor.editing?.messageId == id(103))
+        #expect(back.editor.text == "half typed")
+    }
+
     @Test
     func anEditItsMessagesDeletionEndsAsksTheFocusOnlyWhenTheEditorHadIt() throws {
         let list = list()
