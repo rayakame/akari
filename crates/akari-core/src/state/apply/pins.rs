@@ -5,7 +5,7 @@ use crate::state::windows::{PinsAsk, PinsLoad, PinsPage};
 
 impl State {
     pub(crate) fn pins(&self, channel: ChannelId) -> PinsPage {
-        self.windows.pins(channel)
+        self.windows.pins(channel, self.last_pin(channel))
     }
 
     pub(crate) fn wants_pins(&self, channel: ChannelId, load: PinsLoad) -> bool {
@@ -65,12 +65,21 @@ impl State {
         true
     }
 
-    pub(super) fn name_pin(&mut self, channel: ChannelId, events: &mut Vec<StoreEvent>) {
-        let last_pin = self
-            .entities
+    // `was`: the channel's newest pin time before the change that called this.
+    pub(super) fn name_pin(
+        &mut self,
+        channel: ChannelId,
+        was: Option<Timestamp>,
+        events: &mut Vec<StoreEvent>,
+    ) {
+        let last_pin = self.last_pin(channel);
+        self.windows.name_pin(channel, was, last_pin, events);
+    }
+
+    pub(super) fn last_pin(&self, channel: ChannelId) -> Option<Timestamp> {
+        self.entities
             .channels
             .get(&channel)
-            .and_then(|stored| stored.last_pin_timestamp);
-        self.windows.name_pin(channel, last_pin, events);
+            .and_then(|stored| stored.last_pin_timestamp)
     }
 }

@@ -978,6 +978,7 @@ impl State {
             }
             E::MessageReactionAddMany(many) => self.reactions_added(*many, events),
             E::ChannelPinsUpdate(update) => {
+                let was = self.last_pin(update.channel_id);
                 self.changing_pins(update.channel_id, events, |state| {
                     if let Some(stored) = state.entities.channels.get_mut(&update.channel_id)
                         && stored.last_pin_timestamp != update.last_pin_timestamp
@@ -985,7 +986,7 @@ impl State {
                         Arc::make_mut(stored).last_pin_timestamp = update.last_pin_timestamp;
                     }
                 });
-                self.name_pin(update.channel_id, events);
+                self.name_pin(update.channel_id, was, events);
             }
             E::ChannelPinsAck(ack) => {
                 self.changing_pins(ack.channel_id, events, |state| {

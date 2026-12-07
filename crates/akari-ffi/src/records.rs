@@ -952,8 +952,8 @@ pub struct PinnedMessage {
 /// Where a channel's pins list stands in this connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum PinsState {
-    /// Not asked for in this connection: `Account::load_pins` asks. Items shown are an earlier
-    /// connection's, kept until the answer replaces them.
+    /// Not asked for in this connection, or Discord named a pin the list couldn't place:
+    /// `Account::load_pins` asks. Items shown are kept until the answer replaces them.
     NotLoaded,
     /// A page is on its way.
     Loading,

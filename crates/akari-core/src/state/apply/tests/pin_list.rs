@@ -1441,3 +1441,45 @@ fn a_page_of_pinned_replies_keeps_the_channels_bound_on_reply_targets() {
         ReplyTarget::Loaded(_)
     ));
 }
+
+// Without the dot's event, as in a muted channel, the open popout reads this to ask again.
+#[test]
+fn a_pin_the_gateway_couldnt_place_leaves_the_list_not_loaded_until_asked_again() {
+    let mut state = three_pins();
+
+    let events = last_pin(&mut state, 4);
+
+    assert!(events.contains(&changed(GENERAL)), "{events:?}");
+    assert_eq!(page(&state).state, PinsState::NotLoaded);
+    assert_eq!(listed(&state), [3, 2, 1], "shown until the reload");
+    let other = update(&mut state, 10, json!({"content": "hi"}));
+    assert!(!other.contains(&changed(GENERAL)), "{other:?}");
+    load(&mut state, PinsLoad::First, &[pin(4, 4), pin(3, 3)], true);
+    assert_eq!(page(&state).state, PinsState::Loaded);
+}
+
+#[test]
+fn a_pin_the_gateway_couldnt_place_while_a_page_loads_leaves_the_list_not_loaded() {
+    let mut state = three_pins();
+    let (ask, _) = begin(&mut state, PinsLoad::More);
+
+    last_pin(&mut state, 4);
+    assert_eq!(page(&state).state, PinsState::Loading);
+    let landed = finish(&mut state, ask.unwrap(), &[pin(0, 0)], false);
+
+    assert!(landed.contains(&changed(GENERAL)), "{landed:?}");
+    assert_eq!(page(&state).state, PinsState::NotLoaded);
+}
+
+// A failed list is asked again by its Retry, never by a pin, which would ask on every failure.
+#[test]
+fn a_pin_the_gateway_couldnt_place_leaves_a_failed_list_failed() {
+    let mut state = ready_state();
+    let (ask, _) = begin(&mut state, PinsLoad::First);
+    state.fail_pins(ask.unwrap(), &mut Vec::new());
+
+    last_pin(&mut state, 4);
+
+    assert_eq!(page(&state).state, PinsState::Failed);
+    assert!(begin(&mut state, PinsLoad::First).0.is_some());
+}

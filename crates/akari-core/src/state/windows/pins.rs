@@ -39,8 +39,9 @@ pub struct PinnedMessage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum PinsState {
-    /// Not asked for in this connection ([`Account::load_pins`](crate::Account::load_pins)
-    /// asks); items shown are an earlier connection's until the answer replaces them.
+    /// Not asked for in this connection, or Discord named a pin the list couldn't place
+    /// ([`Account::load_pins`](crate::Account::load_pins) asks); items shown stay until the
+    /// answer replaces them.
     #[default]
     NotLoaded,
     /// A page is on its way.
@@ -147,9 +148,14 @@ fn latest(times: impl IntoIterator<Item = Option<Timestamp>>) -> Option<Timestam
 }
 
 impl Windows {
-    pub(crate) fn pins(&self, channel: ChannelId) -> PinsPage {
+    // `last_pin`: the channel's newest pin time as Discord last said.
+    pub(crate) fn pins(&self, channel: ChannelId, last_pin: Option<Timestamp>) -> PinsPage {
         let Some(list) = self.pins.get(&channel) else {
             return PinsPage::default();
+        };
+        let state = match list.state {
+            PinsState::Loaded if list.behind(last_pin) => PinsState::NotLoaded,
+            state => state,
         };
         PinsPage {
             items: list
@@ -161,7 +167,7 @@ impl Windows {
                 })
                 .collect(),
             has_more: list.more,
-            state: list.state,
+            state,
         }
     }
 
@@ -347,9 +353,11 @@ impl Windows {
         }
     }
 
+    // `was`: the channel's newest pin time before the change that brought `last_pin`.
     pub(crate) fn name_pin(
         &mut self,
         channel: ChannelId,
+        was: Option<Timestamp>,
         last_pin: Option<Timestamp>,
         events: &mut Vec<StoreEvent>,
     ) {
@@ -368,6 +376,10 @@ impl Windows {
             pin.pinned_at = time;
             pin.named = true;
             list.newest = Some(time);
+            events.push(StoreEvent::PinsChanged {
+                channel_id: channel,
+            });
+        } else if list.state == PinsState::Loaded && !list.behind(was) {
             events.push(StoreEvent::PinsChanged {
                 channel_id: channel,
             });

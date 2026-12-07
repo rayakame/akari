@@ -589,7 +589,10 @@ kind of channel (`PIN_LIMIT`).
   state }`, each item a `PinnedMessage { message, pinned_at }`, the newest pin first.
   `PinsState` is `NotLoaded`, `Loading`, `Loaded` or `Failed`; `Failed` without items is a
   first page that failed, never an empty list. *Akari:* the official client shows its empty
-  state for both. `PinsChanged { channel_id }` says to read it again.
+  state for both. `PinsChanged { channel_id }` says to read it again. A loaded list reads
+  `NotLoaded` while the channel's `last_pin_timestamp` is newer than any pin time it placed,
+  with `PinsChanged` when CHANNEL_PINS_UPDATE makes it so: an open list asks again without the
+  dot's event, which a muted channel never sends.
 - **`load_pins`** asks for the first page when the list is `NotLoaded`, after its first page
   failed, or when the channel's `last_pin_timestamp` is newer than any pin time the list placed
   (a pin whose MESSAGE_UPDATE never came; an empty list has seen the time the channel had when

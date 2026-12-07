@@ -279,7 +279,7 @@ impl State {
         self.update_first_message(&update, events);
         let channel = update.channel_id;
         self.windows.update(update, &self.entities.users, events);
-        self.name_pin(channel, events);
+        self.name_pin(channel, self.last_pin(channel), events);
     }
 
     pub(super) fn remove_messages(
