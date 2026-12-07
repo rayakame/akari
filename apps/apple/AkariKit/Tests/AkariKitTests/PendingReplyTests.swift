@@ -644,6 +644,19 @@ struct ReplyHoldTests {
     }
 
     @Test
+    func aReplyWhoseMessageWasDeletedWhileItsChannelWasClosedEndsOnReturn() throws {
+        try answer(58, in: makeModel())
+        store.update { $0.answer(.deleted, message: 58, in: 10) }
+
+        let again = makeModel()
+
+        #expect(again.composer.reply == nil)
+        #expect(drafts.replies[here] == nil)
+        #expect(account.replyHolds.current == [hold(58), hold(nil)])
+        #expect(account.heldReplies.current.isEmpty)
+    }
+
+    @Test
     func aMessageThatIsNeitherLoadedNorHeldIsStillRefused() async throws {
         let model = makeModel()
         try answer(58, in: model)

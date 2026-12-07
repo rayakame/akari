@@ -158,6 +158,13 @@ public final class ComposerModel {
         self.drafts = drafts
         draft = drafts[channelId]
         length = Self.length(of: drafts[channelId])
+        // Deleted while no composer of the channel was there to hear it.
+        if let kept = drafts.replies[channelId],
+            store.replyTarget(channelId: channelId, targetId: kept.messageId) == .deleted
+        {
+            drafts.replies[channelId] = nil
+            account.releaseReply(channelId: channelId)
+        }
         reply = drafts.replies[channelId]
         lengthLimit = Int(store.messageLengthLimit())
         readCanSend()
