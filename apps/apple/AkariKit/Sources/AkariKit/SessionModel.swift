@@ -767,6 +767,11 @@ public final class SessionModel {
     // Each form follows its message's edits and lets go of it once deleted; a form whose
     // channel no longer allows its thread closes, keeping what's typed.
     private func followForms(_ batch: EventBatch) {
+        // The core names a line's mentions on each read.
+        let renamed =
+            batch.everythingChanged || batch.currentUserChanged || !batch.usersChanged.isEmpty
+            || !batch.guildsChanged.isEmpty || !batch.membersChanged.isEmpty
+            || !batch.channelsChanged.isEmpty
         for (channel, form) in formModels {
             guard let source = form.source?.id else {
                 continue
@@ -779,7 +784,7 @@ public final class SessionModel {
                 form.follow(edited)
             }
             if let line = form.sourceReply,
-                batch.replyTargetsChanged[line.channelId]?.contains(line.messageId) == true
+                renamed || batch.replyTargetsChanged[line.channelId]?.contains(line.messageId) == true
             {
                 form.readSourceReply()
             }

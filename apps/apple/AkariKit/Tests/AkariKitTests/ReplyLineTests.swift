@@ -711,6 +711,30 @@ final class SessionMessageJumpTests {
         session.close()
     }
 
+    // The core names mentions on each read: a rename reads the line again.
+    @Test(arguments: [
+        StoreEvent.channelUpdated(channelId: id(12), guildId: id(1)),
+        .userUpdated(userId: id(7)),
+        .currentUserUpdated,
+        .guildUpdated(guildId: id(1)),
+    ])
+    func aThreadFormsLineFollowsTheNamesInIt(change: StoreEvent) async throws {
+        store.update { state in
+            state.show(reply(2, to: 1, in: 11))
+            state.threadCreations[id(11)] = ThreadCreation(public: true, private: true)
+            state.startable = [id(2)]
+        }
+        let session = session()
+        session.openThreadForm(in: id(11), from: id(2), location: .message)
+        let form = try #require(session.threadForm)
+
+        store.update { $0.answer(preview(content: "see #renamed"), message: 1, in: 11) }
+        session.apply(EventBatch([change]))
+
+        #expect(form.sourceReply?.target == preview(content: "see #renamed"))
+        session.close()
+    }
+
     @Test
     func aMessageInAChannelThatIsNotOpenOpensItAndJumps() async throws {
         let session = session()
