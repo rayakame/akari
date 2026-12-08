@@ -465,11 +465,10 @@ pub(crate) struct Windows {
     targets: ReplyTargets,
     // The message each channel's pending reply answers: its target stays without the window.
     holds: HashMap<ChannelId, MessageId>,
-    // Deletes heard while pages load: a thread's page may have read its starter before.
-    deleted: VecDeque<(ChannelId, MessageId)>,
+    // Deletes heard while a page loads, which may have read the message before; let go once a
+    // delete comes with nothing loading.
+    deleted: Vec<(ChannelId, MessageId)>,
 }
-
-const DELETED_KEPT: usize = 64;
 
 // `Some(None)`: Discord sent it along as deleted.
 type Referenced = Option<Option<Box<model::Message>>>;
@@ -504,7 +503,7 @@ impl Windows {
             starters: HashMap::new(),
             targets: ReplyTargets::default(),
             holds: HashMap::new(),
-            deleted: VecDeque::new(),
+            deleted: Vec::new(),
         }
     }
 
@@ -1698,10 +1697,9 @@ impl Windows {
         self.targets.delete(channel_id, id, events);
         self.starters_gone(channel_id, id, events);
         if self.windows.values().any(|window| window.loading > 0) {
-            if self.deleted.len() == DELETED_KEPT {
-                self.deleted.pop_front();
-            }
-            self.deleted.push_back((channel_id, id));
+            self.deleted.push((channel_id, id));
+        } else {
+            self.deleted.clear();
         }
         let Some(window) = self.windows.get_mut(&channel_id) else {
             return;

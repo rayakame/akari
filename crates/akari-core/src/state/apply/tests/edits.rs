@@ -498,6 +498,32 @@ fn a_thread_page_read_before_a_settled_save_of_its_starter_keeps_the_saved_text(
     assert_eq!(starter_text(state), "saved");
 }
 
+// However many deletes come before it lands, the page's starter is one of them.
+#[test]
+fn a_thread_page_read_before_its_starters_delete_lands_after_many_deletes_unavailable() {
+    let mut state = viewing(THREAD);
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(id(THREAD), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    apply(
+        &mut state,
+        "MESSAGE_DELETE",
+        json!({"id": ORIGIN.to_string(), "channel_id": GENERAL.to_string()}),
+    );
+    let others: Vec<String> = (0..100).map(|n| (500 + n).to_string()).collect();
+    apply(
+        &mut state,
+        "MESSAGE_DELETE_BULK",
+        json!({"ids": others, "channel_id": GENERAL.to_string()}),
+    );
+
+    let page = starter_row(Some(mine(ORIGIN, GENERAL)));
+    state.finish_load(ticket, vec![wire(&page)], true, &mut events);
+
+    assert_eq!(starter_text(&state), "(unavailable)");
+}
+
 #[test]
 fn an_edit_from_the_gateway_reaches_a_fetched_starter_and_tells_its_row() {
     let mut copy = copies().remove(3);
