@@ -782,6 +782,8 @@ fn replay(
 fn edited_after(message: &Message, update: &MessageUpdate) -> bool {
     match (update.edited_timestamp, message.edited_timestamp) {
         (Some(Some(edit)), Some(shown)) => shown > edit,
+        // Edits only move forward: an update of an unedited message is older.
+        (Some(None), Some(_)) => true,
         _ => false,
     }
 }

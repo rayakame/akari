@@ -1831,3 +1831,22 @@ fn a_gateway_pin_a_first_page_lacks_shows_no_earlier_than_the_pages_newest() {
     assert_eq!(listed(&state), [10, 9, 3]);
     assert!(pinned_at(&state, 10) >= pinned_at(&state, 9));
 }
+
+// Edits only move forward: an update that says the message is unedited is older than an edit.
+#[test]
+fn an_edited_page_keeps_its_text_over_an_unedited_update_while_it_loaded() {
+    let mut state = ready_state();
+    let (ask, _) = begin(&mut state, PinsLoad::First);
+    update(
+        &mut state,
+        3,
+        json!({"content": "older", "edited_timestamp": null}),
+    );
+    let mut newer = pin(3, 3);
+    newer["message"]["content"] = "newer".into();
+    newer["message"]["edited_timestamp"] = iso(at(2)).into();
+
+    finish(&mut state, ask.unwrap(), &[newer], false);
+
+    assert_eq!(text_of(&state, 3), "newer");
+}
