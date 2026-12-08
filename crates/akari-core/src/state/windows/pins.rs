@@ -269,6 +269,10 @@ impl Windows {
         }
     }
 
+    pub(crate) fn pins_asked(&self, ask: &PinsAsk) -> bool {
+        self.asked(ask)
+    }
+
     fn asked(&self, ask: &PinsAsk) -> bool {
         self.pins
             .get(&ask.channel)

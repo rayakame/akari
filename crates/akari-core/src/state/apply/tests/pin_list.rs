@@ -1896,3 +1896,25 @@ fn a_guild_back_with_a_newer_pin_time_says_the_list_fell_behind() {
     assert!(events.contains(&changed(GENERAL)), "{events:?}");
     assert_eq!(page(&state).state, PinsState::NotLoaded);
 }
+
+#[test]
+fn a_pinned_message_that_started_a_thread_the_store_lacked_views_it() {
+    const STARTED: u64 = 400_000_000_000_000_777;
+    let mut state = ready_state();
+    let mut thread = fixture(include_str!(
+        "../../../../tests/fixtures/thread_create.json"
+    ));
+    thread.as_object_mut().unwrap().remove("member");
+    thread["id"] = STARTED.to_string().into();
+    let mut started = pin(STARTED, 3);
+    started["message"]["thread"] = thread;
+
+    load(&mut state, PinsLoad::First, &[started], false);
+
+    let now = state.now_millis();
+    assert!(
+        state
+            .message_actions(id(GENERAL), id(STARTED), now)
+            .view_thread
+    );
+}

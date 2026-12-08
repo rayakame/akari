@@ -31,6 +31,19 @@ impl State {
         mut page: model::MessagePins,
         events: &mut Vec<StoreEvent>,
     ) {
+        if !self.windows.pins_asked(&ask) {
+            return;
+        }
+        // As a history page does: a pinned message that started a thread brings it.
+        let threads: Vec<model::Channel> = page
+            .items
+            .iter()
+            .filter(|pin| pin.message.channel_id == ask.channel)
+            .filter_map(|pin| pin.message.thread.as_deref().cloned())
+            .collect();
+        for thread in threads {
+            self.put_thread(thread, events);
+        }
         if !self.edits.is_empty() {
             for pin in &mut page.items {
                 self.show_saved_text(&mut pin.message);
