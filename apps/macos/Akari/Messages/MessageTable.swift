@@ -168,6 +168,7 @@ struct MessageArea: View {
             openedAt: messages.openedAt, openedFrom: messages.openedFrom,
             revealedSpoilers: messages.revealedSpoilers, revealedMedia: messages.revealedMedia,
             shownSensitive: messages.shownSensitive, showsAltText: showsAltText,
+            showsReactions: messages.reactions.shows,
             hiddenDownloads: messages.channelsHidingDownloads,
             newMessages: messages.newMessagesLine,
             unreadJumps: messages.unreadJumps, messageJump: messages.messageJump,

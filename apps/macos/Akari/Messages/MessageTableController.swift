@@ -17,6 +17,8 @@ struct MessageTableState: Equatable {
     var revealedMedia: Set<MediaKey> = []
     var shownSensitive: Set<MediaKey> = []
     var showsAltText = false
+    // "Show emoji reactions": the hover bar follows it, a row without pills stays the same.
+    var showsReactions = true
     /// The rows' channels whose videos and audio offer no Download (Discord's channel option).
     var hiddenDownloads: Set<ChannelId> = []
     var newMessages: MessageId?
@@ -299,6 +301,10 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             noteApply(started, inserting: changes.inserted, of: next, held: held)
         }
         reload(revealedNow)
+        if previous.showsReactions != state.showsReactions {
+            barStale = true
+            updateBar()
+        }
         // A new table for a model that jumped before doesn't jump again.
         if wasFilled, state.unreadJumps != previous.unreadJumps {
             scroll(toRow: lineRow, below: state.startRoom)

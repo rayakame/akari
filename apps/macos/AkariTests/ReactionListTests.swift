@@ -872,6 +872,21 @@ struct ReactionBarTests {
         #expect(list.bar.quickButtons.map(\.reaction.mine) == [true])
     }
 
+    // A row without pills stays the same when "Show emoji reactions" turns off.
+    @Test
+    func theOpenBarLetsItsQuickReactionsGoWhenReactionsStopShowing() throws {
+        show()
+        try list.hover(2)
+        list.actions.quick[2] = nil
+        list.actions.bars[2] = ([.more], [.copyLink, .more])
+
+        list.controller.show(
+            MessageTableState(rows: list.controller.state.rows, reachedOldest: true, showsReactions: false))
+
+        #expect(list.bar.quickButtons.isEmpty)
+        #expect(list.bar.buttons.map(\.item.action) == [.more])
+    }
+
     @Test
     func addReactionInTheBarOpensTheQuickReactionsUnderItsButton() throws {
         show()
