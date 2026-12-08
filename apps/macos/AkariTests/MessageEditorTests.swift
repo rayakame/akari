@@ -708,6 +708,28 @@ struct MessageEditorTests {
         #expect(rect.minY >= list.clip.bounds.minY - 0.5)
     }
 
+    // A kept starter row's edit while its message's fetch failed: the reveal waits for the message.
+    @Test
+    func aKeptEditOfAStarterRowIsRevealedOnceItsMessageComes() {
+        let starter = row(100, at: list.noon - 600, kind: .threadStarterMessage, content: "")
+        let original = row(99, at: list.noon - 1200, content: "the start").message
+        let rest = list.many(40)
+        func rows(_ state: MessageListModel.Row.Starter) -> [MessageListModel.Row] {
+            [MessageListModel.Row(id: starter.id, message: starter.message, starter: state)] + rest
+        }
+        list.actions.editing = "the start"
+        list.editing = EditModel.Editing(messageId: MessageId(rawValue: 100), opening: 1)
+        list.show(rows(.failed))
+        scroll(to: list.table.frame.height)
+
+        list.show(rows(.loaded(original)))
+
+        #expect(list.window.firstResponder === editor.textView)
+        let rect = list.table.rect(ofRow: list.index(of: 100))
+        #expect(rect.minY >= list.clip.bounds.minY - 0.5)
+        #expect(rect.maxY <= list.clip.bounds.maxY + 0.5)
+    }
+
     @Test
     func anEditOpenedAwayFromItsRowScrollsItIntoViewWithRoomAround() {
         list.show(list.many(40))

@@ -1708,7 +1708,14 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             return nil
         }
         return timeline.items.firstIndex { item in
-            if case .message(let row, _) = item { row.message.id == editing.messageId } else { false }
+            guard case .message(let row, _) = item, row.message.id == editing.messageId else {
+                return false
+            }
+            // A starter row without its message draws a notice, not the editor.
+            switch row.starter {
+            case nil, .loaded?: return true
+            case .loading?, .unavailable?, .failed?: return false
+            }
         }
     }
 
