@@ -316,7 +316,9 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         reload(revealedNow)
         if previous.editing != state.editing {
             editingChanged(from: previous.editing)
-        } else if previous.editLimit != state.editLimit, state.editing != nil {
+        }
+        // Also when the same update asked the editor's focus, which leaves its counter as it was.
+        if previous.editLimit != state.editLimit, state.editing != nil {
             editor.limitChanged()
             editorResized()
         }

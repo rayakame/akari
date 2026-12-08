@@ -164,6 +164,21 @@ struct MessageEditorTests {
         #expect(editor.textView.string == "first", "the text stays")
     }
 
+    @Test
+    func theCounterFollowsALimitThatChangesTogetherWithAFocusRequest() {
+        threeMessages()
+        list.actions.left = 50
+        edit(1, text: "first")
+
+        list.actions.left = nil
+        list.editLimit = 4000
+        list.editing = EditModel.Editing(messageId: MessageId(rawValue: 1), opening: 1, focus: 1)
+        list.show(list.rows)
+
+        #expect(editor.counter.isHidden)
+        #expect(editor.textView.string == "first")
+    }
+
     // Held past the top, the table still shows the edit it had: what is done there is that edit's.
     @Test
     func typingReturnAndEscapeInAnEditorHeldPastTheTopAreForTheShownEdit() throws {
