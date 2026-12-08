@@ -628,7 +628,9 @@ kind of channel (`PIN_LIMIT`).
   pin too. Its time is this device's clock, never before the newest pin, until the channel's
   newest pin time names it: CHANNEL_PINS_UPDATE before or after the update, a newer time naming
   the oldest such pin first, as the pins came; the pins that came after it never show an
-  earlier time than the one it was named.
+  earlier time than the one it was named. Every pin time Discord names waits for a pin the
+  gateway places to take it; one still waiting may be a pin the list lacks, so the list stays
+  behind (`NotLoaded`) until a first page lands, also once a later pin is named.
 - **Changes while a page loads** are put over it, like a history page's: an update unless the
   page has a newer edit, a delete, an unpin, a reaction (a copy that was current, the list's or a
   window's, gives its counts; else the reaction is applied once). A pin placed by the gateway

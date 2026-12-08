@@ -94,6 +94,10 @@ pub(super) struct PinsList {
     previous: PinsState,
     // The newest pin time of the channel's that the list has placed.
     newest: Option<Timestamp>,
+    // The newest pin time Discord named since the last first page.
+    heard: Option<Timestamp>,
+    // Pin times heard that no pin the gateway placed took yet: each may be a pin the list lacks.
+    waiting: u32,
     // The page asked last: an answer to an earlier one is dropped.
     ticket: u64,
     // Changes while a page loads, which it may predate.
@@ -134,7 +138,7 @@ impl PinsList {
 
     // Discord named a pin time the list hasn't placed: a pin the gateway never brought.
     fn behind(&self, last_pin: Option<Timestamp>) -> bool {
-        last_pin.is_some_and(|pin| newer(pin, self.newest))
+        self.waiting > 0 || last_pin.is_some_and(|pin| newer(pin, self.newest))
     }
 }
 
@@ -415,7 +419,11 @@ impl Windows {
         let Some(list) = self.pins.get_mut(&channel) else {
             return;
         };
-        let Some(time) = last_pin.filter(|time| newer(*time, list.newest)) else {
+        if let Some(time) = last_pin.filter(|time| newer(*time, list.heard.or(list.newest))) {
+            list.heard = Some(time);
+            list.waiting += 1;
+        }
+        let Some(time) = last_pin.filter(|_| list.waiting > 0) else {
             return;
         };
         let index = list.items.iter().rposition(|pin| pin.live && !pin.named);
@@ -430,7 +438,8 @@ impl Windows {
             {
                 pin.pinned_at = time;
             }
-            list.newest = Some(time);
+            list.newest = latest([list.newest, Some(time)]);
+            list.waiting -= 1;
             events.push(StoreEvent::PinsChanged {
                 channel_id: channel,
             });
@@ -698,6 +707,10 @@ fn reconcile(
     list.ended = ended;
     list.fresh = true;
     list.newest = latest([list.newest, first, ask.seen]);
+    if ask.before.is_none() {
+        list.heard = list.newest;
+        list.waiting = 0;
+    }
 }
 
 // `live`: the pins the gateway had placed before the page landed.
