@@ -1548,7 +1548,7 @@ public final class SessionModel {
             deleted(asked.row, in: batch) || !allows(asked)
                 || asked.guildId.map(batch.removedGuilds.contains) == true
                 || [asked.row.message.channelId, asked.row.shown.channelId].contains(where: {
-                    ageGate(of: $0) != .open
+                    ageGate(of: $0) != .open || store.channel(id: $0).map { !canView($0) } == true
                 })
         {
             pinQuestion = nil
