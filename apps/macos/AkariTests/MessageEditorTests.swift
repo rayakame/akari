@@ -670,6 +670,26 @@ struct MessageEditorTests {
                 pressure: 1))
     }
 
+    // The channel opened again with its kept edit before the page brought the edit's row.
+    @Test
+    func aKeptEditWhoseRowComesLaterIsRevealedAndFocusedOnceItComes() {
+        let rows = list.many(40)
+        list.actions.editing = "message 8"
+        list.editing = EditModel.Editing(messageId: MessageId(rawValue: 8), opening: 1)
+        list.show(Array(rows.dropFirst(10)))
+        #expect(list.window.firstResponder !== editor.textView)
+
+        list.show(rows)
+
+        #expect(list.window.firstResponder === editor.textView)
+        let rect = list.table.rect(ofRow: list.index(of: 8))
+        #expect(rect.minY >= list.clip.bounds.minY - 0.5)
+        #expect(rect.maxY <= list.clip.bounds.maxY + 0.5)
+        list.window.makeFirstResponder(list.table)
+        list.show(rows)
+        #expect(list.window.firstResponder !== editor.textView, "only when it first comes")
+    }
+
     @Test
     func anEditOpenedAwayFromItsRowScrollsItIntoViewWithRoomAround() {
         list.show(list.many(40))

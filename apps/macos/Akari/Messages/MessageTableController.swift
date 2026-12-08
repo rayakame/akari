@@ -136,6 +136,8 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
     // A page that lands while the list is bounced past its top waits for the bounce to end:
     // moving the clip under AppKit's rubber band would fight it.
     private var heldState: MessageTableState?
+    // An opening whose row wasn't there yet: it is revealed and focused once the row comes.
+    private var revealOwed: Int?
     // A request since the last state, so scrolling doesn't ask twice before the model answers.
     private var requested = false
     private var anchor: (id: MessageTimeline.ItemId, offset: CGFloat)?
@@ -316,6 +318,10 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         reload(revealedNow)
         if previous.editing != state.editing {
             editingChanged(from: previous.editing)
+        } else if let owed = revealOwed, state.editing?.opening == owed, let index = editedIndex {
+            revealOwed = nil
+            revealRow(index)
+            editor.takeFocus()
         }
         // Also when the same update asked the editor's focus, which leaves its counter as it was.
         if previous.editLimit != state.editLimit, state.editing != nil {
@@ -1719,6 +1725,9 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
     private func editingChanged(from old: EditModel.Editing?) {
         let new = state.editing
         let opened = new != nil && (old?.messageId != new?.messageId || old?.opening != new?.opening)
+        if opened || new == nil {
+            revealOwed = nil
+        }
         if new == nil {
             editor.forgetFocus()
         }
@@ -1747,6 +1756,8 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         if opened, let index = editedIndex {
             revealRow(index)
             editor.takeFocus()
+        } else if opened {
+            revealOwed = new?.opening
         }
     }
 
