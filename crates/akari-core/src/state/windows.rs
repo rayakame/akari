@@ -991,6 +991,7 @@ impl Windows {
             return;
         };
         let target = match referenced {
+            Some(Some(original)) if self.deleted_since(read_at, &original) => ReplyTarget::Deleted,
             Some(Some(original)) => {
                 let preview = ReplyPreview::from_wire(*original, &mut |user| {
                     intern(user, users, self.messages(channel))

@@ -621,6 +621,37 @@ fn a_starter_fetch_from_before_the_thread_was_let_go_settles_nothing_of_a_later_
     assert_eq!(starter_text(&state), "(unavailable)");
 }
 
+// The starter answers a message deleted while the fetch ran, which no reply had named yet.
+#[test]
+fn a_fetched_starters_reply_target_deleted_while_it_was_fetched_is_deleted() {
+    const TARGET: u64 = 400_000_000_000_000_018;
+    let mut state = viewing(THREAD);
+    apply(&mut state, "MESSAGE_CREATE", starter_row(None));
+    let ask = state.starter_to_fetch(id(THREAD)).unwrap();
+    apply(
+        &mut state,
+        "MESSAGE_DELETE",
+        json!({"id": TARGET.to_string(), "channel_id": GENERAL.to_string()}),
+    );
+
+    let mut origin = mine(ORIGIN, GENERAL);
+    origin["type"] = 19.into();
+    origin["message_reference"] =
+        json!({"message_id": TARGET.to_string(), "channel_id": GENERAL.to_string()});
+    origin["referenced_message"] = message(TARGET, GENERAL);
+    state.settle_starter(
+        ask,
+        StarterFetch::Found(Box::new(wire(&origin))),
+        &mut Vec::new(),
+    );
+
+    assert_eq!(starter_text(&state), "hi");
+    assert_eq!(
+        state.reply_target(id(GENERAL), id(TARGET)),
+        ReplyTarget::Deleted
+    );
+}
+
 #[test]
 fn an_edit_from_the_gateway_reaches_a_fetched_starter_and_tells_its_row() {
     let mut copy = copies().remove(3);
