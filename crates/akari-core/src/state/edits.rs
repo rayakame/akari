@@ -51,6 +51,8 @@ struct Asked {
     seen: bool,
     // The gateway told of the message's text since it was asked.
     heard: bool,
+    // `OwnEdit::unsure` before it was asked: a refusal changes nothing at Discord.
+    was_unsure: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -59,8 +61,8 @@ struct OwnEdit {
     message: MessageId,
     // The text the user saved last.
     want: Box<str>,
-    // What Discord has by the answers to the requests: asked for again while `want` differs.
-    sent: Box<str>,
+    // A request may have changed Discord's text without word of it: `discord` can't be trusted.
+    unsure: bool,
     // Discord's text and edit time as last heard, from the gateway or an answer.
     discord: Box<str>,
     edited: Option<Timestamp>,
@@ -168,7 +170,7 @@ impl Edits {
                 channel,
                 message,
                 want: content.into(),
-                sent: shown.content.clone(),
+                unsure: false,
                 discord: shown.content.clone(),
                 edited: shown.edited_timestamp,
                 answer: None,
@@ -213,8 +215,7 @@ impl Edits {
         if own.failed.is_some() {
             return Ask::Nothing;
         }
-        // After a refusal `sent` is older than what Discord may have heard since.
-        if own.want == own.sent && own.want == own.discord {
+        if !own.unsure && own.want == own.discord {
             return Ask::Settled(self.edits.remove(index).settled());
         }
         own.resaved = false;
@@ -222,7 +223,9 @@ impl Edits {
             content: own.want.clone(),
             seen: false,
             heard: false,
+            was_unsure: own.unsure,
         });
+        own.unsure = true;
         Ask::Send(own.want.clone())
     }
 
@@ -250,6 +253,8 @@ impl Edits {
         };
         match outcome {
             Ok(answer) => {
+                // Taken, but whether before or after what the gateway said since is unknown.
+                let known = answer.is_some() || !asked.heard || asked.seen;
                 match answer {
                     Some(answer) if answer.edited_timestamp >= own.edited => {
                         own.discord = answer.content.as_str().into();
@@ -263,8 +268,8 @@ impl Edits {
                     }
                     None => {}
                 }
-                own.sent = asked.content;
-                if own.want != own.sent || own.resaved {
+                own.unsure = !known;
+                if own.want != asked.content || own.resaved {
                     return EditOutcome::Again;
                 }
                 if let Some(edited) = own.edited {
@@ -277,7 +282,11 @@ impl Edits {
                 }
                 EditOutcome::Done(self.edits.remove(index).settled())
             }
+            Err(EditError::Request(_)) if own.want != asked.content => EditOutcome::Again,
             Err(error) if own.want == asked.content => {
+                if !matches!(error, EditError::Request(_)) {
+                    own.unsure = asked.was_unsure;
+                }
                 own.failed = Some(error.clone());
                 let discord = match &own.answer {
                     Some(answer) => Shown::Answer(answer.clone()),
@@ -286,11 +295,8 @@ impl Edits {
                 let gone = self.keep_failed(channel, message);
                 EditOutcome::Refused(error, discord, gone)
             }
-            Err(error) => {
-                // Discord didn't take it: it has what it last said.
-                if !matches!(error, EditError::Request(_)) {
-                    own.sent.clone_from(&own.discord);
-                }
+            Err(_) => {
+                own.unsure = asked.was_unsure;
                 EditOutcome::Again
             }
         }

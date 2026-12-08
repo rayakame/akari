@@ -851,6 +851,21 @@ fn a_save_of_discords_text_after_a_refusal_asks_nothing() {
     assert_eq!(text(&state, GENERAL, 10), "elsewhere");
 }
 
+// The first save may have reached Discord before its answer was lost: the save back is asked.
+#[test]
+fn a_save_back_after_a_lost_request_is_asked() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "mine");
+    asked(&mut state, GENERAL, 10);
+    save(&mut state, GENERAL, 10, "hi");
+
+    let lost = EditError::Request(RequestError::Closed);
+    let (outcome, _) = answer(&mut state, GENERAL, 10, Err(lost));
+
+    assert!(matches!(outcome, EditOutcome::Again));
+    assert_eq!(asked(&mut state, GENERAL, 10), "hi");
+}
+
 // A request that failed on its way may have reached Discord.
 #[test]
 fn a_save_of_discords_text_after_a_lost_request_is_asked() {
