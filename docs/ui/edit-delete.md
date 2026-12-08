@@ -76,7 +76,7 @@ attachments, embeds, stickers, reactions and the thread's box. The text gives wa
 
 ## Saving
 
-The text is trimmed of spaces and line breaks at both ends, then:
+The text is trimmed of whitespace at both ends (spaces, tabs, line breaks and the rest), then:
 
 - **Unchanged:** nothing is sent and the editor closes.
 - **Emptied:** for a message without attachments or stickers the editor closes and the delete
