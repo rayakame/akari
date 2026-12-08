@@ -440,8 +440,9 @@ Answers are read leniently: an edit's 2xx whose body isn't a message still count
   message without attachments or stickers is `InvalidRequest`: the official client asks to
   delete the message instead. With attachments or stickers the text is sent as given, `""` or
   whitespace alike (the editor trims it first, so it sends `""`).
-- Text the message shows already sends nothing and answers `Ok` (the official client compares
-  too).
+- Text the message shows already sends nothing and answers `Ok`, also without a connection (the
+  official client compares too), unless a request whose answer was lost may have changed
+  Discord's text: then it is asked for.
 - Deleting a failed send discards it without a request, as the official client's local delete.
 
 ### An edit on its way
