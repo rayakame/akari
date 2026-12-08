@@ -605,6 +605,41 @@ struct ReplyJumpTests {
     }
 
     @Test
+    func aMessageArrivingAtThePresentWhileTheTargetLoadsKeepsTheWayBack() async throws {
+        account.holdLoads.withLock { $0 = true }
+        let model = makeModel()
+        let jumping = Task { await model.jumpToTarget(of: row(8, in: model)) }
+        try await eventually { loads.count == 1 }
+        store.update { [here] in $0.windows[here] = window([5, 6, 7, 8, 9]) }
+        model.apply(EventBatch([.messageInserted(channelId: here, messageId: id(9))]))
+        #expect(model.atPresent)
+
+        account.loadReplies.send(nil)
+        await jumping.value
+
+        #expect(model.messageJump?.messageId == id(2))
+        #expect(model.replyReturn == id(8))
+    }
+
+    @Test
+    func theJumpToThePresentWhileTheTargetLoadsLeavesNoWayBack() async throws {
+        account.holdLoads.withLock { $0 = true }
+        let model = makeModel()
+        let jumping = Task { await model.jumpToTarget(of: row(8, in: model)) }
+        try await eventually { loads.count == 1 }
+        let present = Task { await model.jumpToPresent() }
+        try await eventually { loads.count == 2 }
+
+        account.loadReplies.send(nil)
+        account.loadReplies.send(nil)
+        await jumping.value
+        await present.value
+
+        #expect(model.atPresent)
+        #expect(model.replyReturn == nil)
+    }
+
+    @Test
     func aDeletedTargetIsNotJumpedTo() async {
         store.update { $0.answer(.deleted, message: 6, in: 10) }
         let model = makeModel()

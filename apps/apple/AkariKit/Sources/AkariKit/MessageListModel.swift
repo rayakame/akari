@@ -953,9 +953,9 @@ public final class MessageListModel {
         reachedOldest = window.oldest
         atPresent = window.latest
         isStale = window.stale
-        // At the present there is no way back to offer.
-        if atPresent {
-            endReplyReturn()
+        // At the present there is no way back to offer; a line's jump still loading keeps its own.
+        if atPresent, replyReturn != nil {
+            replyReturn = nil
         }
         placeNewMessagesLine()
         readPost()
