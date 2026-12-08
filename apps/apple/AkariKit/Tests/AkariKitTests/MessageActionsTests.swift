@@ -224,14 +224,18 @@ final class MessageActionsTests {
     }
 
     @Test
-    func aFailedSendGoesWithoutAQuestionOrARequest() {
+    func aFailedSendGoesWithoutAQuestionOrARequest() async throws {
         let failed = row(100, allowed(delete: true), delivery: .failed)
 
         model().perform(.delete, on: failed, from: .menu)
         model().perform(.delete, on: failed, from: .bar)
+        model().perform(.delete, on: failed, shift: true, from: .menu)
 
-        #expect(discarded == [id(100), id(100)])
+        #expect(discarded == [id(100), id(100), id(100)])
         #expect(deleteQuestions.isEmpty)
+        // A delete asked after them has gone once theirs would have.
+        model().perform(.delete, on: row(101, allowed(delete: true)), shift: true, from: .menu)
+        try await eventually { self.store.log.calls.contains(.delete(id(11), id(101))) }
         #expect(!store.log.calls.contains(.delete(id(11), id(100))))
     }
 
