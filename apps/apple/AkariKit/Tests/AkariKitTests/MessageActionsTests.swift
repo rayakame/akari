@@ -758,6 +758,7 @@ final class SessionMessageActionsTests {
         session.open(channel: id(31))
         let list = try #require(session.messages)
         session.messageActions(for: list) { _ in }.perform(.delete, on: try #require(list.rows.first))
+        #expect(session.deleteQuestion?.row.message.id == id(31))
 
         session.apply(EventBatch([.channelRemoved(channelId: id(11), guildId: id(1))]))
 
