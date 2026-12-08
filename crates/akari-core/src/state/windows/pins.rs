@@ -85,6 +85,8 @@ pub(super) struct PinsList {
     // The first ones are this connection's; the rest an earlier one's until a page reaches them.
     confirmed: usize,
     more: bool,
+    // Discord said no pins come after the last page.
+    ended: bool,
     // A page of this connection landed.
     fresh: bool,
     state: PinsState,
@@ -127,7 +129,7 @@ impl PinsList {
     }
 
     fn complete(&self) -> bool {
-        self.fresh && !self.more && self.confirmed == self.items.len()
+        self.fresh && self.ended && self.confirmed == self.items.len()
     }
 
     // Discord named a pin time the list hasn't placed: a pin the gateway never brought.
@@ -316,8 +318,15 @@ impl Windows {
                 named,
             });
         }
-        // A page without a pin time to go on from would be asked again from the same cursor.
-        let more = has_more && page.iter().any(|pin| pin.named);
+        let ended = !has_more;
+        let cursor = page
+            .iter()
+            .rev()
+            .find(|pin| pin.named)
+            .map(|pin| pin.pinned_at);
+        // Only a cursor that moves back pages on: another would ask for the same pins again.
+        let more =
+            !ended && cursor.is_some_and(|cursor| ask.before.is_none_or(|before| cursor < before));
         let window = self.windows.get(&channel).filter(|window| !window.stale);
         let Some(list) = self.pins.get_mut(&channel) else {
             return;
@@ -330,7 +339,7 @@ impl Windows {
             .filter(|pin| pin.live)
             .map(|pin| (pin.message.id, pin.clone()))
             .collect();
-        reconcile(list, ask, page, more, &paged);
+        reconcile(list, ask, page, more, ended, &paged);
         for missed in std::mem::take(&mut list.missed) {
             match &missed {
                 Missed::Deleted(id) => self.targets.delete(channel, *id, events),
@@ -602,6 +611,7 @@ fn reconcile(
     ask: PinsAsk,
     page: Vec<Pin>,
     more: bool,
+    ended: bool,
     paged: &HashSet<MessageId>,
 ) {
     let old = std::mem::take(&mut list.items);
@@ -616,7 +626,7 @@ fn reconcile(
         .rev()
         .find(|pin| pin.named)
         .map(|pin| pin.pinned_at.unix_millis())
-        .filter(|_| more);
+        .filter(|_| !ended);
     // Short of the page's last time, pins never held may lie between it and the old ones.
     let reached = low.is_some_and(|low| {
         rest.iter()
@@ -630,7 +640,8 @@ fn reconcile(
         if paged.contains(&pin.message.id) {
             continue;
         }
-        let below = low.is_some_and(|low| pin.pinned_at.unix_millis() < low);
+        // Short of the end, a page without a pin time covers none of the old pins.
+        let below = !ended && low.is_none_or(|low| pin.pinned_at.unix_millis() < low);
         if pin.live && !(pin.named && below) {
             kept.push(pin.clone());
         } else if below {
@@ -656,6 +667,7 @@ fn reconcile(
     }
     list.items = unnamed.into_iter().chain(listed).chain(older).collect();
     list.more = more;
+    list.ended = ended;
     list.fresh = true;
     list.newest = latest([list.newest, first, ask.seen]);
 }

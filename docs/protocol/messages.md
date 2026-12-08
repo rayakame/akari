@@ -548,8 +548,8 @@ client was looked at in a network tab. Answers are read leniently.
   `Z`; percent-encoded: `2026-10-02T09%3A30%3A00.250Z`). The answer is `{"items": [{"pinned_at":
   "…", "message": {…}}], "has_more": …}`, the newest pin first. A pin whose message doesn't read
   is left out, a missing or broken `pinned_at` takes the message's own time to show (the next
-  page goes on from the page's last pin time Discord gave, and a page with none ends the list),
-  a missing or broken `has_more` is false; an answer that isn't such an object is
+  page goes on from the page's last pin time Discord gave), a missing or broken `has_more` is
+  false; an answer that isn't such an object is
   `UnexpectedResponse`.
 - **Pin:** `PUT /channels/{channel}/messages/pins/{message}`; **unpin:** `DELETE` on the same
   path. No body, no query; the answer isn't read.
@@ -602,8 +602,11 @@ kind of channel (`PIN_LIMIT`).
   client asks again only after a failure or a new connection. **`load_more_pins`** asks for the
   page after the last pin of this connection while `has_more`, also after a failed one. With no
   such pin to go on from (no page of this connection landed yet, or all its pins went: a bulk
-  delete, unpins elsewhere) it asks for the first page, which reconciles from the start. A page
-  that leaves out every pin it lists ends the list: the next would be asked from the same pin.
+  delete, unpins elsewhere) it asks for the first page, which reconciles from the start. Paging
+  goes on only while Discord has more and the page's last pin time Discord gave is older than
+  the one it was asked before; any other page would be asked again from the same pin, so paging
+  stops there. Only Discord's `has_more: false` ends the list: until then a message the list
+  lacks may be on a page not loaded.
 - **A page takes the place of the pins whose times it covers**: from its last pin's time up to
   `before` (the first page: up to now), everything older when Discord has no more. A pin listed
   twice is listed once, as the page has it; a message of another channel is left out; every
@@ -617,7 +620,8 @@ kind of channel (`PIN_LIMIT`).
   lines. `Store::reactions` and `Store::message_actions` answer for a message only the list has.
 - **A new pin** (`pinned: true` for a message the list lacks) goes to the front when a copy the
   store holds (a window's, a held message, a viewed thread's starter) said it wasn't pinned, or
-  when the list is complete (every page of this connection loaded); else it waits for its page,
+  when the list is complete (every page of this connection loaded, the last with `has_more:
+  false`); else it waits for its page,
   being an older pin edited on a page not loaded yet, or a message the store has no copy of.
   *Akari:* the official client puts every pinned update it lacks at the front, an edit of an old
   pin too. Its time is this device's clock, never before the newest pin, until the channel's

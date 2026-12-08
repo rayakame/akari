@@ -1681,3 +1681,30 @@ fn a_pinned_copy_fills_a_reply_target_but_never_replaces_a_loaded_one() {
         other => panic!("{other:?}"),
     }
 }
+
+// Paging stops, but Discord didn't say it has no more: a message's own flag still counts.
+#[test]
+fn a_page_paging_cant_go_on_from_leaves_the_list_incomplete() {
+    for items in [vec![timeless(2)], vec![]] {
+        let mut state = ready_state();
+        state.view_channel(id(GENERAL), &mut Vec::new());
+        apply(&mut state, "MESSAGE_CREATE", pinned(10, GENERAL));
+
+        load(&mut state, PinsLoad::First, &items, true);
+
+        assert!(!page(&state).has_more, "{items:?}");
+        let now = state.now_millis();
+        let actions = state.message_actions(id(GENERAL), id(10), now);
+        assert!(actions.unpin && !actions.pin, "{items:?}: {actions:?}");
+    }
+}
+
+#[test]
+fn a_later_page_that_doesnt_move_the_cursor_back_ends_the_paging() {
+    let mut state = three_pins();
+
+    load(&mut state, PinsLoad::More, &[pin(1, 1)], true);
+
+    assert!(!page(&state).has_more);
+    assert!(begin(&mut state, PinsLoad::More).0.is_none());
+}
