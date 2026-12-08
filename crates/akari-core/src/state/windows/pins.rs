@@ -74,7 +74,7 @@ struct Pin {
     pinned_at: Timestamp,
     // The gateway placed it and no page has listed it yet: a page without it predates the pin.
     live: bool,
-    // `pinned_at` is Discord's, not this device's clock.
+    // `pinned_at` is Discord's, not this device's clock or the message's own time.
     named: bool,
 }
 
@@ -206,9 +206,11 @@ impl Windows {
         };
         let before = match load {
             PinsLoad::More if !list.starts_over() => list
-                .confirmed
-                .checked_sub(1)
-                .and_then(|last| list.items.get(last))
+                .items
+                .iter()
+                .take(list.confirmed)
+                .rev()
+                .find(|pin| pin.named)
                 .map(|pin| pin.pinned_at),
             _ => None,
         };
@@ -281,11 +283,11 @@ impl Windows {
                     intern(user, users, recent)
                 }));
                 let pinned_at = item.pinned_at.unwrap_or(message.timestamp);
-                (message, referenced, pinned_at)
+                (message, referenced, pinned_at, item.pinned_at.is_some())
             })
             .collect();
         let mut page = Vec::with_capacity(arrived.len());
-        for (message, referenced, pinned_at) in arrived {
+        for (message, referenced, pinned_at, named) in arrived {
             if message.kind != MessageType::ThreadStarterMessage {
                 self.keep_referenced(&message, referenced, self.deletes, users, events);
             }
@@ -294,11 +296,11 @@ impl Windows {
                 message,
                 pinned_at,
                 live: false,
-                named: true,
+                named,
             });
         }
-        // A page that leaves nothing would be asked again from the same cursor.
-        let more = has_more && !page.is_empty();
+        // A page without a pin time to go on from would be asked again from the same cursor.
+        let more = has_more && page.iter().any(|pin| pin.named);
         let window = self.windows.get(&channel).filter(|window| !window.stale);
         let Some(list) = self.pins.get_mut(&channel) else {
             return;
@@ -587,7 +589,9 @@ fn reconcile(
     };
     let first = page.first().map(|pin| pin.pinned_at);
     let low = page
-        .last()
+        .iter()
+        .rev()
+        .find(|pin| pin.named)
         .map(|pin| pin.pinned_at.unix_millis())
         .filter(|_| more);
     // Short of the page's last time, pins never held may lie between it and the old ones.

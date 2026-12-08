@@ -1502,3 +1502,49 @@ fn a_pin_the_gateway_couldnt_place_leaves_a_failed_list_failed() {
     assert_eq!(page(&state).state, PinsState::Failed);
     assert!(begin(&mut state, PinsLoad::First).0.is_some());
 }
+
+fn timeless(message_id: u64) -> Value {
+    let mut pin = pin(message_id, 0);
+    pin["pinned_at"] = Value::Null;
+    pin
+}
+
+// The message's own time, older than its pin, would skip the pins between.
+#[test]
+fn a_page_ending_on_a_pin_without_a_time_pages_on_from_its_last_pin_time() {
+    let mut state = ready_state();
+    load(
+        &mut state,
+        PinsLoad::First,
+        &[pin(5, 5), pin(4, 4), timeless(1)],
+        true,
+    );
+
+    let (ask, _) = begin(&mut state, PinsLoad::More);
+
+    assert_eq!(ask.unwrap().before.map(Timestamp::unix_millis), Some(at(4)));
+}
+
+#[test]
+fn a_page_without_pin_times_ends_the_list() {
+    let mut state = ready_state();
+
+    load(
+        &mut state,
+        PinsLoad::First,
+        &[timeless(2), timeless(1)],
+        true,
+    );
+
+    assert!(!page(&state).has_more);
+}
+
+#[test]
+fn a_reload_ending_on_a_pin_without_a_time_keeps_the_older_pins_it_didnt_reach() {
+    let mut state = three_pins();
+    apply(&mut state, "READY", ready_value());
+
+    load(&mut state, PinsLoad::First, &[pin(3, 3), timeless(2)], true);
+
+    assert_eq!(listed(&state), [3, 2, 1]);
+}

@@ -547,8 +547,10 @@ client was looked at in a network tab. Answers are read leniently.
   `&before=` the last pin's time as JavaScript's `toISOString()` writes it (UTC, milliseconds,
   `Z`; percent-encoded: `2026-10-02T09%3A30%3A00.250Z`). The answer is `{"items": [{"pinned_at":
   "…", "message": {…}}], "has_more": …}`, the newest pin first. A pin whose message doesn't read
-  is left out, a missing or broken `pinned_at` takes the message's own time, a missing or broken
-  `has_more` is false; an answer that isn't such an object is `UnexpectedResponse`.
+  is left out, a missing or broken `pinned_at` takes the message's own time to show (the next
+  page goes on from the page's last pin time Discord gave, and a page with none ends the list),
+  a missing or broken `has_more` is false; an answer that isn't such an object is
+  `UnexpectedResponse`.
 - **Pin:** `PUT /channels/{channel}/messages/pins/{message}`; **unpin:** `DELETE` on the same
   path. No body, no query; the answer isn't read.
 - **Ack:** `POST /channels/{channel}/pins/ack`, the read state's old path, no body.
