@@ -113,7 +113,7 @@ public final class EditModel {
     @ObservationIgnored public var text: String {
         didSet {
             drafts.edits[channelId]?.text = text
-            if case .tooLong = editing?.problem, Self.length(of: text) <= lengthLimit {
+            if case .tooLong = editing?.problem, Self.savedLength(of: text) <= lengthLimit {
                 show(nil)
             }
         }
@@ -252,7 +252,7 @@ public final class EditModel {
             if limit != lengthLimit {
                 lengthLimit = limit
                 if case .tooLong = editing?.problem {
-                    let length = Self.length(of: text)
+                    let length = Self.savedLength(of: text)
                     show(length <= limit ? nil : .tooLong(by: length - limit, limit: limit))
                 }
             }
@@ -353,6 +353,11 @@ public final class EditModel {
         }
         editorFocused = false
         reopenRefused()
+    }
+
+    // What a save sends: the text without the whitespace at its ends.
+    static func savedLength(of text: String) -> Int {
+        length(of: text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     static func length(of text: String) -> Int {

@@ -205,6 +205,27 @@ final class EditModelTests {
         #expect(list.editor.text.count == 2001)
     }
 
+    // The spaces at the ends aren't saved, so they don't count against the limit.
+    @Test
+    func aTooLongReasonCountsTheTextASaveWouldSend() throws {
+        let list = list()
+        list.editor.start(try row(101, in: list))
+        let words = String(repeating: "a", count: 2001)
+        list.editor.text = String(repeating: " ", count: 2000) + words
+        list.editor.save()
+        #expect(list.editor.editing?.problem == .tooLong(by: 1, limit: 2000))
+
+        store.update { $0.lengthLimit = 4000 }
+        list.apply(EventBatch([.currentUserUpdated]))
+        #expect(list.editor.editing?.problem == nil, "2,001 fit")
+
+        store.update { $0.lengthLimit = 2000 }
+        list.apply(EventBatch([.currentUserUpdated]))
+        list.editor.save()
+        list.editor.text = "  " + String(repeating: "a", count: 2000) + "  "
+        #expect(list.editor.editing?.problem == nil, "2,000 fit, the spaces aside")
+    }
+
     @Test
     func aSaveTooLongStaysOpenWithTheReasonAndSendsNothing() throws {
         let list = list()
