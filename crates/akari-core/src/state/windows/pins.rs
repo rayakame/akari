@@ -179,7 +179,7 @@ impl Windows {
             .map(|index| list.items[index].message.clone())
     }
 
-    // A list without the message says it isn't pinned only when it has every pin Discord named.
+    // Only this connection's pins outrank a copy, and an absence counts only in a complete list.
     pub(crate) fn listed_as_pinned(
         &self,
         channel: ChannelId,
@@ -187,10 +187,10 @@ impl Windows {
         last_pin: Option<Timestamp>,
     ) -> Option<bool> {
         let list = self.pins.get(&channel)?;
-        if list.position(id).is_some() {
-            return Some(true);
+        match list.position(id) {
+            Some(index) => (index < list.confirmed).then_some(true),
+            None => (list.complete() && !list.behind(last_pin)).then_some(false),
         }
-        (list.complete() && !list.behind(last_pin)).then_some(false)
     }
 
     // `last_pin`: the channel's newest pin time as Discord last said.

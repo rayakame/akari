@@ -1708,3 +1708,18 @@ fn a_later_page_that_doesnt_move_the_cursor_back_ends_the_paging() {
     assert!(!page(&state).has_more);
     assert!(begin(&mut state, PinsLoad::More).0.is_none());
 }
+
+// Unpinned while Akari was away: the list shows it until the reload, the history copy is newer.
+#[test]
+fn an_earlier_connections_pin_doesnt_outrank_a_copy_loaded_since() {
+    let mut state = three_pins();
+    apply(&mut state, "READY", ready_value());
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    apply(&mut state, "MESSAGE_CREATE", message(2, GENERAL));
+
+    let now = state.now_millis();
+    let actions = state.message_actions(id(GENERAL), id(2), now);
+
+    assert_eq!(listed(&state), [3, 2, 1]);
+    assert!(actions.pin && !actions.unpin, "{actions:?}");
+}
