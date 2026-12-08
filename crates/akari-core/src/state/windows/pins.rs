@@ -311,8 +311,18 @@ impl Windows {
                 (message, referenced, pinned_at, item.pinned_at.is_some())
             })
             .collect();
+        // The edit times of the copies the page brought, a reply's message too.
+        let mut brought: HashMap<MessageId, Option<Timestamp>> = arrived
+            .iter()
+            .map(|(message, ..)| (message.id, message.edited_timestamp))
+            .collect();
         // Every reply names its message first, so one listed before it on the page answers it.
         for (message, referenced, ..) in &mut arrived {
+            if let Some(Some(original)) = referenced {
+                brought
+                    .entry(original.id)
+                    .or_insert(original.edited_timestamp);
+            }
             if message.kind != MessageType::ThreadStarterMessage {
                 self.keep_referenced(message, referenced.take(), self.deletes, users, events);
             }
@@ -371,10 +381,9 @@ impl Windows {
             match &missed {
                 Missed::Deleted(id) => self.targets.delete(channel, *id, events),
                 Missed::Updated(update) => {
-                    let page_is_newer = paged.contains(&update.id)
-                        && list
-                            .position(update.id)
-                            .is_some_and(|index| edited_after(&list.items[index].message, update));
+                    let page_is_newer = brought
+                        .get(&update.id)
+                        .is_some_and(|edit| edit_is_newer(*edit, update));
                     if !page_is_newer {
                         self.targets
                             .update(update, &mut |user| intern(user, users, &[]), events);
@@ -797,7 +806,11 @@ fn replay(
 }
 
 fn edited_after(message: &Message, update: &MessageUpdate) -> bool {
-    match (update.edited_timestamp, message.edited_timestamp) {
+    edit_is_newer(message.edited_timestamp, update)
+}
+
+fn edit_is_newer(shown: Option<Timestamp>, update: &MessageUpdate) -> bool {
+    match (update.edited_timestamp, shown) {
         (Some(Some(edit)), Some(shown)) => shown > edit,
         // Edits only move forward: an update of an unedited message is older.
         (Some(None), Some(_)) => true,

@@ -1931,3 +1931,25 @@ fn a_page_keeps_its_counts_where_no_reaction_came_while_it_loaded() {
 
     assert_eq!(fires(&state, 3), 1);
 }
+
+#[test]
+fn a_reply_target_a_page_carries_keeps_its_newer_text_over_an_edit_while_it_loaded() {
+    let mut state = ready_state();
+    let (ask, _) = begin(&mut state, PinsLoad::First);
+    update(
+        &mut state,
+        5,
+        json!({"content": "older", "edited_timestamp": iso(at(1))}),
+    );
+    let mut reply = pinned_reply(21, 3, 5);
+    reply["message"]["referenced_message"] = message(5, GENERAL);
+    reply["message"]["referenced_message"]["content"] = "newer".into();
+    reply["message"]["referenced_message"]["edited_timestamp"] = iso(at(2)).into();
+
+    finish(&mut state, ask.unwrap(), &[reply], false);
+
+    match state.reply_target(id(GENERAL), id(5)) {
+        ReplyTarget::Loaded(preview) => assert_eq!(&*preview.content, "newer"),
+        other => panic!("{other:?}"),
+    }
+}
