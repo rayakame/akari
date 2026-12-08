@@ -55,8 +55,10 @@ impl State {
             .messages(channel)
             .iter()
             .rev()
-            .filter(|message| message.author.id == me)
-            .find(|message| self.message_actions_of(message, now_millis).edit)
+            .filter(|message| {
+                message.author.id == me || message.kind == MessageType::ThreadStarterMessage
+            })
+            .find(|message| self.message_actions(channel, message.id, now_millis).edit)
             .map(|message| message.id)
     }
 

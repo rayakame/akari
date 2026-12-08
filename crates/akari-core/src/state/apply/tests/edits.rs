@@ -1577,6 +1577,19 @@ fn a_held_replys_target_reads_deleted_after_a_bulk_delete_without_a_window() {
     assert!(!state.queue(id(GENERAL), pending, Some(reply), now, &mut Vec::new()));
 }
 
+// The row is the thread's; the message it shows is the user's.
+#[test]
+fn up_arrow_picks_a_starter_row_that_shows_the_users_message() {
+    let copy = copies().remove(3);
+    assert_eq!(copy.name, "fetched starter");
+    let now = copy.state.now_millis();
+
+    assert_eq!(
+        copy.state.newest_editable_message(id(THREAD), now),
+        Some(id(STARTER_ROW))
+    );
+}
+
 #[test]
 fn up_arrow_picks_the_newest_loaded_message_the_user_may_edit() {
     let mut state = viewing(GENERAL);
