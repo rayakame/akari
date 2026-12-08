@@ -894,8 +894,20 @@ impl State {
                 if let Some(thread) = update.thread.as_deref() {
                     self.put_thread(thread.clone(), events);
                 }
+                let (channel, id) = (update.channel_id, update.id);
+                let pending = |state: &Self| {
+                    matches!(
+                        state.edits.edit(channel, id),
+                        Some(crate::state::MessageEdit::Pending)
+                    )
+                };
+                let was = pending(self);
                 let update = self.edits.heard(*update);
                 self.update_message(update, events);
+                // The echo may end `Pending` with every copy as it was.
+                if was != pending(self) {
+                    self.announce(channel, id, events);
+                }
             }
             E::MessageDelete(delete) => {
                 self.remove_messages(delete.channel_id, &[delete.id], true, events);

@@ -1747,6 +1747,30 @@ fn an_update_older_than_a_pages_edit_leaves_discords_text_as_the_page_had_it() {
     assert_eq!(text(&state, GENERAL, 10), "elsewhere");
 }
 
+// The page had the save already; the echo changes no copy, but the row is pending no longer.
+#[test]
+fn an_echo_that_ends_pending_without_changing_the_message_tells_its_row() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "saved");
+    asked(&mut state, GENERAL, 10);
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(id(GENERAL), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    let saved = edited(10, GENERAL, "saved", LATER);
+    state.finish_load(ticket, vec![saved], true, &mut events);
+    assert_eq!(edit_of(&state, GENERAL, 10), "pending");
+
+    let events = update(&mut state, GENERAL, 10, "saved", LATER);
+
+    assert_eq!(edit_of(&state, GENERAL, 10), "none");
+    assert_eq!(events, [updated(10)]);
+    assert_eq!(
+        update(&mut state, GENERAL, 10, "saved", LATER),
+        [] as [&str; 0]
+    );
+}
+
 // Without the target in the page, the reply line has only the copy inside the reply.
 #[test]
 fn a_page_of_only_a_reply_loaded_while_a_save_of_its_target_waits_shows_the_saved_text() {

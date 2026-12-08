@@ -274,7 +274,12 @@ impl State {
     }
 
     // Only the message's edit or delete changed, which no copy shows.
-    fn announce(&self, channel: ChannelId, message: MessageId, events: &mut Vec<StoreEvent>) {
+    pub(super) fn announce(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        events: &mut Vec<StoreEvent>,
+    ) {
         let rows = self
             .windows
             .message(channel, message)
