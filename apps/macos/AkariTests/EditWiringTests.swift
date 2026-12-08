@@ -49,9 +49,10 @@ struct EditWiringTests {
         session.close()
     }
 
-    // A table held past the top still shows the edit it had; typing there reaches no other edit.
+    // A table held past the top still shows the edit it had; typing, Return and Escape there
+    // reach no other edit.
     @Test
-    func theBridgeTakesTextOnlyForTheEditItIsCurrent() throws {
+    func theBridgeTakesTextReturnAndEscapeOnlyForTheEditItIsCurrent() throws {
         let session = screens.formattedSession(account)
         let (bridge, messages) = try bridge(session)
         let (first, second) = (try #require(messages.rows.first), try #require(messages.rows.last))
@@ -62,8 +63,11 @@ struct EditWiringTests {
         messages.editor.start(second)
 
         bridge.editChanged("typed in the old one", in: old)
+        bridge.saveEdit(old)
+        bridge.cancelEdit(old)
 
         #expect(messages.editor.text == second.shown.content)
+        #expect(messages.editor.editing?.messageId == second.message.id, "neither saved nor cancelled")
         session.close()
     }
 
@@ -85,13 +89,13 @@ struct EditWiringTests {
         #expect(messages.editor.editorFocused)
 
         bridge.editChanged("changed", in: edit)
-        bridge.saveEdit()
+        bridge.saveEdit(edit)
         #expect(messages.editor.editing == nil)
         try await screens.waitUntil(NSView()) { !account.editCalls.withLock { $0 }.isEmpty }
         #expect(account.editCalls.withLock { $0 } == ["edit \(row.message.id.rawValue): changed"])
 
         messages.editor.start(row)
-        bridge.cancelEdit()
+        bridge.cancelEdit(try #require(messages.editor.editing))
         #expect(messages.editor.editing == nil)
         session.close()
     }

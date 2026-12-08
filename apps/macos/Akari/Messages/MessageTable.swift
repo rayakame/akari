@@ -456,25 +456,33 @@ final class MessageListBridge: MessageListActions {
     }
 
     func editChanged(_ text: String, in edit: EditModel.Editing) {
-        // A table held past the top still shows an edit that may have ended since.
-        guard let editing = messages.editor.editing, editing.messageId == edit.messageId,
-            editing.opening == edit.opening
-        else {
-            return
+        if isCurrent(edit) {
+            messages.editor.text = text
         }
-        messages.editor.text = text
+    }
+
+    // A table held past the top still shows an edit that may have ended since.
+    private func isCurrent(_ edit: EditModel.Editing) -> Bool {
+        guard let editing = messages.editor.editing else {
+            return false
+        }
+        return editing.messageId == edit.messageId && editing.opening == edit.opening
     }
 
     func editRemaining() -> Int? {
         messages.editor.remaining
     }
 
-    func saveEdit() {
-        messages.editor.save()
+    func saveEdit(_ edit: EditModel.Editing) {
+        if isCurrent(edit) {
+            messages.editor.save()
+        }
     }
 
-    func cancelEdit() {
-        messages.editor.cancel()
+    func cancelEdit(_ edit: EditModel.Editing) {
+        if isCurrent(edit) {
+            messages.editor.cancel()
+        }
     }
 
     func editFocused(_ focused: Bool) {

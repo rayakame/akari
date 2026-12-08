@@ -1386,6 +1386,8 @@ struct MessageTableTests {
         var left: Int?
         var typed: [String] = []
         var editorFocus: [Bool] = []
+        /// The edit each change, save and cancel came for.
+        var editedIn: [MessageId] = []
 
         func editText() -> String {
             editing
@@ -1394,18 +1396,21 @@ struct MessageTableTests {
         func editChanged(_ text: String, in edit: EditModel.Editing) {
             editing = text
             typed.append(text)
+            editedIn.append(edit.messageId)
         }
 
         func editRemaining() -> Int? {
             left
         }
 
-        func saveEdit() {
+        func saveEdit(_ edit: EditModel.Editing) {
             calls.append("save edit")
+            editedIn.append(edit.messageId)
         }
 
-        func cancelEdit() {
+        func cancelEdit(_ edit: EditModel.Editing) {
             calls.append("cancel edit")
+            editedIn.append(edit.messageId)
         }
 
         func editFocused(_ focused: Bool) {

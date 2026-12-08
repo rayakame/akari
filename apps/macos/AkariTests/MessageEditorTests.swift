@@ -164,6 +164,28 @@ struct MessageEditorTests {
         #expect(editor.textView.string == "first", "the text stays")
     }
 
+    // Held past the top, the table still shows the edit it had: what is done there is that edit's.
+    @Test
+    func typingReturnAndEscapeInAnEditorHeldPastTheTopAreForTheShownEdit() throws {
+        list.show(list.many(40))
+        edit(8, text: "message 8")
+        let bottomClip = try #require(list.clip as? BottomClipView)
+        list.clip.scroll(to: NSPoint(x: 0, y: bottomClip.originRange.lowerBound - 40))
+        list.controller.scrollView.reflectScrolledClipView(list.clip)
+        for name in [NSScrollView.willStartLiveScrollNotification, NSScrollView.didLiveScrollNotification] {
+            NotificationCenter.default.post(name: name, object: list.controller.scrollView)
+        }
+        list.editing = EditModel.Editing(messageId: MessageId(rawValue: 9), opening: 2)
+        list.show(list.rows)
+        #expect(editor.textView.string == "message 8", "held")
+
+        type(" more")
+        editor.onSave()
+        editor.onCancel()
+
+        #expect(list.actions.editedIn == [8, 8, 8].map { MessageId(rawValue: $0) })
+    }
+
     @Test
     func eachOpeningStartsItsOwnUndoApartFromTheWindows() throws {
         threeMessages()

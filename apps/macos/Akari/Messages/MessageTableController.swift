@@ -2053,8 +2053,18 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         }
         editor.onResize = { [weak self] in self?.editorResized() }
         editor.onFocus = { [weak self] focused in self?.actions?.editFocused(focused) }
-        editor.onSave = { [weak self] in self?.actions?.saveEdit() }
-        editor.onCancel = { [weak self] in self?.actions?.cancelEdit() }
+        editor.onSave = { [weak self] in
+            guard let self, let shown = state.editing else {
+                return
+            }
+            actions?.saveEdit(shown)
+        }
+        editor.onCancel = { [weak self] in
+            guard let self, let shown = state.editing else {
+                return
+            }
+            actions?.cancelEdit(shown)
+        }
         editor.onCaret = { [weak self] in self?.revealCaret() }
         editor.remaining = { [weak self] in self?.actions?.editRemaining() }
         editor.textView.onShiftEscape = { [weak self] in self?.actions?.markServerRead() }

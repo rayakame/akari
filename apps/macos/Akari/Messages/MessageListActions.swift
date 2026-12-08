@@ -91,8 +91,8 @@ protocol MessageListActions: AnyObject {
     func editText() -> String
     func editChanged(_ text: String, in edit: EditModel.Editing)
     func editRemaining() -> Int?
-    func saveEdit()
-    func cancelEdit()
+    func saveEdit(_ edit: EditModel.Editing)
+    func cancelEdit(_ edit: EditModel.Editing)
     func editFocused(_ focused: Bool)
 }
 
@@ -136,7 +136,7 @@ extension MessageListActions {
     func editText() -> String { "" }
     func editChanged(_ text: String, in edit: EditModel.Editing) {}
     func editRemaining() -> Int? { nil }
-    func saveEdit() {}
-    func cancelEdit() {}
+    func saveEdit(_ edit: EditModel.Editing) {}
+    func cancelEdit(_ edit: EditModel.Editing) {}
     func editFocused(_ focused: Bool) {}
 }
