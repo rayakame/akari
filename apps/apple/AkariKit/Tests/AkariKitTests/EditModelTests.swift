@@ -793,6 +793,30 @@ final class EditModelTests {
         #expect(back.composer.focusRequests == 0)
     }
 
+    // A failed fetch is asked again by the thread's next page; the message may well be there.
+    @Test
+    func aStarterRowsEditStaysWhenItsFetchFails() throws {
+        store.update { state in
+            state.channels[id(31)] = thread(31, in: 10)
+            state.show(message(31, in: 31, kind: .threadStarterMessage))
+            state.windows[id(31)] = window([31], oldest: true)
+            state.starters[id(31)] = .loaded(message: message(7, in: 10, content: "the start"))
+            state.allow(editing(), message: 31, in: 31)
+        }
+        let list = list(31)
+        list.editor.start(try row(31, in: list))
+        list.editor.text = "half typed"
+
+        store.update { $0.starters[id(31)] = .failed }
+        list.apply(updated(31, in: 31))
+
+        #expect(list.editor.editing?.messageId == id(31))
+        #expect(try row(31, in: list).notice == MessageListModel.Row.unavailableStarter)
+        let back = self.list(31)
+        #expect(back.editor.editing?.messageId == id(31))
+        #expect(back.editor.text == "half typed")
+    }
+
     @Test
     func aRefusalBeforeAskingWaitsWhileAnotherEditIsOpenAndOpensWhenItEnds() async throws {
         let list = list()

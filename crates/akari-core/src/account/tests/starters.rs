@@ -254,10 +254,7 @@ async fn a_failed_starter_fetch_is_tried_again_with_the_next_page() {
 
     open_thread(&online).await;
     settled(&online).await;
-    assert!(matches!(
-        starter_of(&online),
-        Some(StarterMessage::Unavailable)
-    ));
+    assert!(matches!(starter_of(&online), Some(StarterMessage::Failed)));
     open_thread(&online).await;
     settled(&online).await;
 

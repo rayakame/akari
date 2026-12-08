@@ -597,6 +597,7 @@ impl Store {
             }
             state::StarterMessage::Loading => StarterMessage::Loading,
             state::StarterMessage::Unavailable => StarterMessage::Unavailable,
+            state::StarterMessage::Failed => StarterMessage::Failed,
         })
     }
 

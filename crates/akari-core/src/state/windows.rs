@@ -528,7 +528,8 @@ impl Windows {
         };
         Some(match self.starters.get(&thread) {
             Some(Starter::Found(message)) => StarterMessage::Loaded(fresh(message)),
-            Some(Starter::Gone | Starter::Failed) => StarterMessage::Unavailable,
+            Some(Starter::Gone) => StarterMessage::Unavailable,
+            Some(Starter::Failed) => StarterMessage::Failed,
             Some(Starter::Fetching) | None if origin.is_none() => StarterMessage::Unavailable,
             Some(Starter::Fetching) | None => StarterMessage::Loading,
         })

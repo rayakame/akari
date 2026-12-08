@@ -113,7 +113,7 @@ The text is trimmed of spaces and line breaks at both ends, then:
 
 Escape, "cancel", a save, another edit in the channel, and the message's deletion, also in a bulk
 delete and in a channel that isn't open; a thread's starter row's edit ends when the message it
-shows goes. A delete nothing told of (the channel's messages were let go meanwhile, or it came
+shows goes, not when Akari's fetch of it fails (the thread's next page asks again). A delete nothing told of (the channel's messages were let go meanwhile, or it came
 while offline) ends the edit once the channel's loaded messages would show it and don't. The
 composer takes the focus back after Escape, "cancel" and a save; after a deletion only when the
 editor had it. *Akari: the official client misses bulk deletes.*

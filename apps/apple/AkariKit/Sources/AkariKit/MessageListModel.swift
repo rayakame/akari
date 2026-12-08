@@ -65,6 +65,8 @@ public final class MessageListModel {
             case loaded(Message)
             /// Deleted, or the user can't read it.
             case unavailable
+            /// The fetch failed; the thread's next page asks again. Draws as `unavailable`.
+            case failed
         }
 
         public static let unavailableStarter =
@@ -120,13 +122,13 @@ public final class MessageListModel {
 
         /// What the row says when it draws as a system message.
         public var notice: String? {
-            starter == .unavailable
+            starter == .unavailable || starter == .failed
                 ? Self.unavailableStarter : shown.notice(in: noticeContext)
         }
 
         /// `notice` in parts; an unavailable thread isn't linked.
         public var noticeParts: [Message.NoticePart]? {
-            if starter == .unavailable {
+            if starter == .unavailable || starter == .failed {
                 return [.text(Self.unavailableStarter)]
             }
             return shown.noticeParts(in: noticeContext)?.map { part in
@@ -1255,6 +1257,7 @@ public final class MessageListModel {
         case .loaded(let original)?: .loaded(original)
         case .loading?: .loading
         case .unavailable?, nil: .unavailable
+        case .failed?: .failed
         }
     }
 

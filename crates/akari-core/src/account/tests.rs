@@ -3970,7 +3970,7 @@ mod cache {
 
     // READY's thread under #general, which started from #general's message of the same ID.
     #[tokio::test]
-    async fn a_cached_starter_is_unavailable_when_its_page_fails() {
+    async fn a_cached_starter_whose_page_fails_reads_failed() {
         use wiremock::matchers::path;
 
         const THREAD: u64 = 300_000_000_000_000_020;
@@ -4020,7 +4020,7 @@ mod cache {
         assert!(loaded.is_err());
         assert!(matches!(
             account.store().starter_message(thread),
-            Some(crate::state::StarterMessage::Unavailable)
+            Some(crate::state::StarterMessage::Failed)
         ));
         let requests = server.received_requests().await.unwrap();
         assert!(

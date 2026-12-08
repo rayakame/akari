@@ -705,6 +705,8 @@ pub enum StarterMessage {
     Loading,
     /// Deleted, or Akari can't read it.
     Unavailable,
+    /// Akari's fetch failed; the thread's next page asks again. Shows as `Unavailable`.
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
