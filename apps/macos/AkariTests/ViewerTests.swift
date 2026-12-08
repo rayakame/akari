@@ -642,7 +642,8 @@ final class ViewerTests {
 
         try await eventually { view.stage.playerView?.isHidden == false }
         let player = try #require(view.stage.playerView?.player)
-        #expect(player.currentItem?.status == .readyToPlay)
+        // The layer can draw the first frame before the item's status reports ready.
+        try await eventually { player.currentItem?.status == .readyToPlay }
         try await eventually { player.currentTime() > .zero }
     }
 
