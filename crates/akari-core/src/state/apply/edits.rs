@@ -161,7 +161,11 @@ impl State {
     // The official client's rule (module 138399): a reply whose loaded target's author it
     // doesn't mention was sent without the ping.
     fn quiet_reply(&self, channel: ChannelId, message: MessageId) -> bool {
-        let Some(shown) = self.windows.shown(channel, message) else {
+        let shown = self
+            .windows
+            .shown(channel, message)
+            .or_else(|| self.windows.pinned(channel, message));
+        let Some(shown) = shown else {
             return false;
         };
         let Some((target_channel, target)) = shown.replied_to() else {

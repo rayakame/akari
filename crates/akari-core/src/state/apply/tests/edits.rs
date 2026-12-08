@@ -1503,6 +1503,24 @@ fn a_reply_whose_target_isnt_loaded_is_edited_as_the_official_client_does() {
     assert!(!ask(&mut state, GENERAL, 11).unwrap().quiet_reply);
 }
 
+#[test]
+fn a_reply_only_the_pins_list_has_is_edited_without_the_ping_it_was_sent_without() {
+    let mut state = viewing(GENERAL);
+    let mut reply = reply_to_ten(11);
+    reply["author"]["id"] = ME.to_string().into();
+    reply["mentions"] = json!([]);
+    reply["referenced_message"] = message(10, GENERAL);
+    pinned_only(&mut state, GENERAL, &[reply]);
+    assert!(matches!(
+        state.reply_target(id(GENERAL), id(10)),
+        ReplyTarget::Loaded(_)
+    ));
+
+    save(&mut state, GENERAL, 11, "edited");
+
+    assert!(ask(&mut state, GENERAL, 11).unwrap().quiet_reply);
+}
+
 fn begin_delete(state: &mut State, channel: u64, row: u64) -> (Option<DeleteStart>, Vec<String>) {
     let mut events = Vec::new();
     let now = state.now_millis();
