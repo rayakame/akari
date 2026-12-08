@@ -809,6 +809,33 @@ final class EditModelTests {
         #expect(list.editor.editing == nil)
     }
 
+    // The parent's message went while the save was on its way; a refusal other than 10008 came.
+    @Test
+    func aRefusalForAStarterRowWhoseMessageWentOpensNothing() async throws {
+        store.update { state in
+            state.channels[id(31)] = thread(31, in: 10)
+            state.show(message(31, in: 31, kind: .threadStarterMessage))
+            state.windows[id(31)] = window([31], oldest: true)
+            state.starters[id(31)] = .loaded(message: message(7, in: 10, content: "the start"))
+            state.allow(editing(), message: 31, in: 31)
+        }
+        let list = list(31)
+        list.editor.start(try row(31, in: list))
+        list.editor.text = "changed"
+        account.editRefusedEarly.withLock { $0 = .Forbidden }
+        account.holdEdits.withLock { $0 = true }
+        list.editor.save()
+        let saving = list.editor.saving
+        await account.editReplies.pulled(1)
+
+        store.update { $0.starters[id(31)] = .unavailable }
+        list.apply(updated(31, in: 31))
+        account.editReplies.send(())
+        await finished(saving)
+
+        #expect(list.editor.editing == nil)
+    }
+
     // The parent's message went while the thread was closed: its starter row stays, unavailable.
     @Test
     func aKeptEditOfAStarterRowWhoseMessageWentMeanwhileIsGone() throws {

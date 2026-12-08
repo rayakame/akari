@@ -303,6 +303,10 @@ public final class EditModel {
     // A refused save that is still to open: the core's, or one it kept no record of.
     private func refusal(of row: MessageListModel.Row) -> (text: String, error: EditError)? {
         let id = row.message.id
+        // A starter row whose message went has nothing to save to; a failed fetch still may.
+        guard row.starter != .unavailable else {
+            return nil
+        }
         if case .failed(let content, let error) = row.shown.edit, !drafts.takenRefusals.contains(id),
             !Self.deleted(error)
         {
