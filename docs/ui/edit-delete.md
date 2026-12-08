@@ -128,7 +128,8 @@ An edited message says so, in one of three places:
   text.
 
 "(edited)" is 10 regular in `chatTextMuted`. Under the pointer its tooltip is the edit's full
-date and time, as a timestamp's. The line over a reply ends with it too, without the tooltip. While
+date and time, as a timestamp's. The line over a reply that shows the message's text ends with it
+too, without the tooltip; a placeholder in its place (an attachment, a sticker) has none. While
 the message is edited, the mark after its text goes with the text.
 
 *Akari: macOS's own tooltip, after its usual delay; the official one opens after 750 ms.*
