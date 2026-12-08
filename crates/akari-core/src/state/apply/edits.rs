@@ -133,7 +133,13 @@ impl State {
     ) {
         match settled {
             Shown::Answer(update) => self.update_message((**update).clone(), events),
-            Shown::Content(text) => self.show_content(channel, message, text, events),
+            Shown::Content(text, edited) => self.update_message(
+                MessageUpdate {
+                    edited_timestamp: edited.map(Some),
+                    ..content_of(channel, message, text)
+                },
+                events,
+            ),
         }
     }
 
@@ -243,7 +249,12 @@ impl State {
         content: &str,
         events: &mut Vec<StoreEvent>,
     ) {
-        self.update_message(content_of(channel, message, content), events);
+        // As of the edit the copies show, so a page newer than that keeps its own.
+        let update = MessageUpdate {
+            edited_timestamp: self.edits.edited_of(channel, message),
+            ..content_of(channel, message, content)
+        };
+        self.update_message(update, events);
     }
 
     pub(super) fn update_message(&mut self, update: MessageUpdate, events: &mut Vec<StoreEvent>) {

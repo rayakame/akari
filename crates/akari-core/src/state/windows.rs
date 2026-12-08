@@ -1401,6 +1401,8 @@ impl Windows {
                     let page_is_newer =
                         match (update.edited_timestamp, page[index].edited_timestamp) {
                             (Some(Some(edit)), Some(shown)) => shown > edit,
+                            // Edits only move forward: an update of an unedited message is older.
+                            (Some(None), Some(_)) => true,
                             _ => false,
                         };
                     if !page_is_newer {

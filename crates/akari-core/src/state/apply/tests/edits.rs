@@ -1920,6 +1920,27 @@ fn an_answer_without_a_message_after_a_page_with_a_newer_edit_shows_the_pages_te
     assert_eq!(text(&state, GENERAL, 10), "elsewhere");
 }
 
+// The save settled on another device's edit while a page loaded that has a newer one still.
+#[test]
+fn a_page_newer_than_the_edit_a_save_settled_on_keeps_its_own() {
+    let mut state = general();
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(id(GENERAL), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    save(&mut state, GENERAL, 10, "mine");
+    asked(&mut state, GENERAL, 10);
+    update(&mut state, GENERAL, 10, "elsewhere", LATER);
+    let mine = edited(10, GENERAL, "mine", EARLIER);
+    assert!(done(&answer(&mut state, GENERAL, 10, Ok(Some(mine))).0));
+    assert_eq!(text(&state, GENERAL, 10), "elsewhere");
+
+    let newest = edited(10, GENERAL, "newest", "2026-11-15T12:10:00+00:00");
+    state.finish_load(ticket, vec![newest], true, &mut events);
+
+    assert_eq!(text(&state, GENERAL, 10), "newest");
+}
+
 // Without the target in the page, the reply line has only the copy inside the reply.
 #[test]
 fn a_page_of_only_a_reply_loaded_while_a_save_of_its_target_waits_shows_the_saved_text() {

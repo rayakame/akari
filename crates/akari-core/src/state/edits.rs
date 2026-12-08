@@ -90,7 +90,7 @@ impl OwnEdit {
     fn settled(self) -> Shown {
         match self.answer {
             Some(answer) => Shown::Answer(answer),
-            None => Shown::Content(self.discord),
+            None => Shown::Content(self.discord, self.edited),
         }
     }
 }
@@ -103,7 +103,8 @@ pub(crate) struct Saved {
 
 pub(crate) enum Shown {
     Answer(Box<MessageUpdate>),
-    Content(Box<str>),
+    // With its edit time when known, so a page newer than it keeps its own.
+    Content(Box<str>, Option<Timestamp>),
 }
 
 pub(crate) enum Ask {
@@ -248,7 +249,8 @@ impl Edits {
         // Whatever the gateway showed or a newer save wants, the message is gone.
         if let Err(EditError::Deleted) = outcome {
             let own = self.edits.remove(index);
-            return EditOutcome::Refused(EditError::Deleted, Shown::Content(own.discord), None);
+            let gone = Shown::Content(own.discord, own.edited);
+            return EditOutcome::Refused(EditError::Deleted, gone, None);
         }
         let outcome = match outcome {
             Err(_) if asked.seen => Ok(None),
@@ -288,7 +290,7 @@ impl Edits {
                 own.failed = Some(error.clone());
                 let discord = match &own.answer {
                     Some(answer) => Shown::Answer(answer.clone()),
-                    None => Shown::Content(own.discord.clone()),
+                    None => Shown::Content(own.discord.clone(), own.edited),
                 };
                 let gone = self.keep_failed(channel, message);
                 EditOutcome::Refused(error, discord, gone)
@@ -479,6 +481,16 @@ impl Edits {
     pub(crate) fn discord_text(&self, channel: ChannelId, message: MessageId) -> Option<&str> {
         self.showing_saved(channel, message)
             .map(|own| &*own.discord)
+    }
+
+    // The edit time Discord's text has, by what was heard.
+    pub(crate) fn edited_of(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+    ) -> Option<Option<Timestamp>> {
+        let own = self.edits.iter().find(|own| own.is(channel, message))?;
+        Some(own.edited)
     }
 
     pub(crate) fn saved_text(&self, channel: ChannelId, message: MessageId) -> Option<&str> {
