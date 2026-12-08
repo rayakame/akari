@@ -274,7 +274,7 @@ struct ReactionRowsTests {
         list.apply(EventBatch([.restored]))
 
         #expect(pills(list) == [nil, nil])
-        #expect(list.postBar?.reactions.map(\.name) == ["👍"])
+        #expect(list.postBar?.reactions.map(\.emoji.name) == ["👍"])
     }
 
     @Test
