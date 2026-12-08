@@ -692,6 +692,28 @@ final class EditModelTests {
         #expect(back.composer.focusRequests == 0)
     }
 
+    @Test
+    func aKeptEditWhoseChannelLoadsEmptyEndsOnlyOnceTheEmptyListReachesBothEnds() throws {
+        let first = list()
+        first.editor.start(try row(103, in: first))
+        store.update { state in
+            for message: UInt64 in [100, 101, 102, 103] {
+                state.messages[id(message)] = nil
+            }
+            state.windows[id(10)] = window([])
+        }
+        #expect(list().editor.editing?.messageId == id(103), "older messages may hold it")
+
+        store.update { $0.windows[id(10)] = window([], oldest: true, stale: true) }
+        #expect(list().editor.editing?.messageId == id(103), "the disk's copy says nothing")
+
+        store.update { $0.windows[id(10)] = window([], oldest: true) }
+        let back = list()
+
+        #expect(back.editor.editing == nil)
+        #expect(self.list().editor.editing == nil, "gone for the channel")
+    }
+
     // The disk's copy may be older than the message, which the page then brings.
     @Test
     func aKeptEditStaysWhileTheChannelShowsTheDisksCopyWithoutItsMessage() throws {

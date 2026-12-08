@@ -430,7 +430,7 @@ public final class MessageListModel {
         }
         let sent = rows.filter { $0.message.delivery == .sent }
         guard let first = sent.first?.message.id, let last = sent.last?.message.id else {
-            return false
+            return reachedOldest && atPresent
         }
         return (reachedOldest || first <= message) && (atPresent || message <= last)
             && !rows.contains { $0.message.id == message }
