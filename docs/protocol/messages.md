@@ -472,7 +472,7 @@ Akari shows the saved text at once and keeps it when Discord refuses.
   it (a page, a thread's starter, a fetch, the disk) gets it. A save settled by a 2xx that isn't
   a message, with no echo or page before it, has no edit to keep.
 - **A failure after the gateway showed the saved text** counts as done: Discord has it, the
-  answer was lost.
+  answer was lost. Not a 10008: the message is gone, whatever the echo showed.
 - **A refusal** puts Discord's text back on every copy, and `Store::message_edit` is
   `Failed { content, error }` with the text the user saved, until the message is saved again,
   `Account::dismiss_edit` or its deletion. A new session keeps it; past 16 refused edits the
