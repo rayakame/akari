@@ -1850,3 +1850,21 @@ fn an_edited_page_keeps_its_text_over_an_unedited_update_while_it_loaded() {
 
     assert_eq!(text_of(&state, 3), "newer");
 }
+
+// The page carries the message a pinned reply answers, read before the delete.
+#[test]
+fn a_reply_target_deleted_while_a_pins_page_loads_stays_deleted() {
+    let mut state = ready_state();
+    let (ask, _) = begin(&mut state, PinsLoad::First);
+    apply(
+        &mut state,
+        "MESSAGE_DELETE",
+        json!({"id": "5", "channel_id": GENERAL.to_string()}),
+    );
+    let mut reply = pinned_reply(21, 5, 5);
+    reply["message"]["referenced_message"] = message(5, GENERAL);
+
+    finish(&mut state, ask.unwrap(), &[reply], false);
+
+    assert_eq!(state.reply_target(id(GENERAL), id(5)), ReplyTarget::Deleted);
+}
