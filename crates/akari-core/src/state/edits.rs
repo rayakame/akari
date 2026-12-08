@@ -332,22 +332,19 @@ impl Edits {
             return update;
         };
         let edited = update.edited_timestamp.unwrap_or(own.edited);
-        let older = own
-            .answer
-            .as_deref()
-            .and_then(|answer| answer.edited_timestamp)
-            .is_some_and(|answered| answered > edited);
-        if !older {
-            own.discord = content.into();
-            own.edited = edited;
-            own.answer = None;
-            // An echo older than the last answer was sent before this request was asked.
-            if let Some(asked) = &mut own.asked {
-                asked.heard = true;
-                asked.seen |= *asked.content == *content;
-            }
-            own.shown |= *own.want == *content;
+        // Older than an answer or a page already had: sent before this request was asked.
+        if edited < own.edited {
+            without_edit(&mut update);
+            return update;
         }
+        own.discord = content.into();
+        own.edited = edited;
+        own.answer = None;
+        if let Some(asked) = &mut own.asked {
+            asked.heard = true;
+            asked.seen |= *asked.content == *content;
+        }
+        own.shown |= *own.want == *content;
         if own.shows_saved() {
             update.content = Some(own.want.to_string());
         }
@@ -382,11 +379,7 @@ impl Edits {
             return;
         };
         if edited < self.settled[index].2 {
-            update.content = None;
-            update.edited_timestamp = None;
-            update.mention_everyone = None;
-            update.mentions = None;
-            update.mention_roles = None;
+            without_edit(update);
         } else {
             self.settled.remove(index);
         }
@@ -471,6 +464,15 @@ fn edit_of(message: model::Message) -> MessageUpdate {
         call: None,
         thread: None,
     }
+}
+
+// The rest of an update stays: embeds and the like are the gateway's whatever the edit's age.
+fn without_edit(update: &mut MessageUpdate) {
+    update.content = None;
+    update.edited_timestamp = None;
+    update.mention_everyone = None;
+    update.mentions = None;
+    update.mention_roles = None;
 }
 
 pub(crate) fn content_of(channel: ChannelId, message: MessageId, content: &str) -> MessageUpdate {

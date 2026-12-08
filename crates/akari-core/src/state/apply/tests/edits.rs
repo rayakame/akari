@@ -1705,6 +1705,26 @@ fn a_refusal_after_a_page_with_a_newer_edit_shows_the_pages_text() {
     assert_eq!(text(&state, GENERAL, 10), "elsewhere");
 }
 
+// The page's edit is newer than an update that comes after it: the update says nothing new.
+#[test]
+fn an_update_older_than_a_pages_edit_leaves_discords_text_as_the_page_had_it() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "mine");
+    asked(&mut state, GENERAL, 10);
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(id(GENERAL), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    let elsewhere = edited(10, GENERAL, "elsewhere", LATER);
+    state.finish_load(ticket, vec![elsewhere], true, &mut events);
+
+    update(&mut state, GENERAL, 10, "older", EARLIER);
+    assert_eq!(text(&state, GENERAL, 10), "mine");
+    answer(&mut state, GENERAL, 10, Err(EditError::Forbidden));
+
+    assert_eq!(text(&state, GENERAL, 10), "elsewhere");
+}
+
 // Without the target in the page, the reply line has only the copy inside the reply.
 #[test]
 fn a_page_of_only_a_reply_loaded_while_a_save_of_its_target_waits_shows_the_saved_text() {
