@@ -942,6 +942,26 @@ fn a_save_back_after_a_lost_request_is_asked() {
     assert_eq!(asked(&mut state, GENERAL, 10), "hi");
 }
 
+// The refused save's request was lost, so it may have reached Discord: a save back is asked.
+#[test]
+fn a_save_back_to_discords_text_after_a_lost_refused_request_is_asked() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "mine");
+    asked(&mut state, GENERAL, 10);
+    answer(
+        &mut state,
+        GENERAL,
+        10,
+        Err(EditError::Request(RequestError::Closed)),
+    );
+    assert_eq!(text(&state, GENERAL, 10), "hi");
+
+    let (wanted, _) = save(&mut state, GENERAL, 10, "hi");
+
+    assert!(wanted.unwrap().changed);
+    assert_eq!(asked(&mut state, GENERAL, 10), "hi");
+}
+
 // A request that failed on its way may have reached Discord.
 #[test]
 fn a_save_of_discords_text_after_a_lost_request_is_asked() {

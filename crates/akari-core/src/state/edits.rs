@@ -188,7 +188,7 @@ impl Edits {
             };
         };
         let own = &mut self.edits[index];
-        if own.failed.is_some() && *own.discord == *content {
+        if own.failed.is_some() && !own.unsure && *own.discord == *content {
             self.edits.remove(index);
             return Saved {
                 changed: false,
