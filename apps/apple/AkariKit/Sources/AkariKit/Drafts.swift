@@ -17,7 +17,8 @@ final class Drafts {
     var thrownRefusals: [MessageId: (text: String, error: EditError)] = [:]
     // The channel's list now, which a switch may have made since the save.
     var refusalWaits: ((ChannelId) -> Void)?
-    // Refusals the editor took; a row read before the core forgot them still shows them.
+    // Refusals an editor took, by the message Discord edits: a row read before the core forgot
+    // them still shows them, in this list or another that shows the message.
     var takenRefusals: Set<MessageId> = []
     // The channel each message was last saved from: its refusal opens there, not in another
     // list that shows the message too (a parent's row and a thread's starter row).

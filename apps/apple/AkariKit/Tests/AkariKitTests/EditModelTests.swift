@@ -911,6 +911,48 @@ final class EditModelTests {
         #expect(list.editor.editing == nil)
     }
 
+    // Both panes held the refused row while other edits were open; the parent took the refusal.
+    @Test
+    func aRefusalTakenInOnePaneDoesntOpenAgainFromTheOtherPanesCopy() async throws {
+        store.update { state in
+            state.show(message(7, in: 10, content: "the start"))
+            state.windows[id(10)] = window([7, 100, 101, 102, 103])
+            state.allow(editing(), message: 7, in: 10)
+            state.channels[id(31)] = thread(31, in: 10)
+            state.show(message(31, in: 31, kind: .threadStarterMessage), message(32, in: 31, content: "mine"))
+            state.windows[id(31)] = window([31, 32], oldest: true)
+            state.starters[id(31)] = .loaded(message: message(7, in: 10, content: "the start"))
+            state.allow(editing(), message: 31, in: 31)
+            state.allow(editing(), message: 32, in: 31)
+        }
+        let parent = list()
+        let split = list(31)
+        parent.editor.start(try row(7, in: parent))
+        parent.editor.text = "changed"
+        account.holdEdits.withLock { $0 = true }
+        parent.editor.save()
+        let saving = parent.editor.saving
+        await account.editReplies.pulled(1)
+        parent.editor.start(try row(101, in: parent))
+        split.editor.start(try row(32, in: split))
+        store.update { state in
+            var refused = message(7, in: 10, content: "the start")
+            refused.edit = .failed(content: "changed", error: .Forbidden)
+            state.show(refused)
+            state.starters[id(31)] = .loaded(message: refused)
+        }
+        parent.apply(updated(7))
+        split.apply(updated(31, in: 31))
+
+        parent.editor.cancel()
+        #expect(parent.editor.editing?.messageId == id(7), "the pane that saved takes it")
+        split.editor.cancel()
+
+        #expect(split.editor.editing == nil)
+        account.editReplies.send(())
+        await finished(saving)
+    }
+
     // The parent's row and the thread's starter row show the same message; the thread saved.
     @Test
     func aStarterRowsRefusalOpensInThePaneThatSaved() async throws {
