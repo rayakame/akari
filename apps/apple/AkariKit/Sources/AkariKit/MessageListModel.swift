@@ -957,8 +957,11 @@ public final class MessageListModel {
             let reading = ContinuousClock.now
             // The batch with the loaded range may come later; the rows shouldn't lag `loading`.
             reload(rereading: [])
-            // A page that changed nothing in the core's window comes with no batch at all.
-            editor.opened()
+            // A page that changed nothing in the core's window comes with no batch at all; a list
+            // the user left has no say over the channel's edit, which a newer list may hold.
+            if !retired {
+                editor.opened()
+            }
             let read = reading.duration(to: .now)
             // A live message that arrived meanwhile is new too, but below an older page.
             let page = rows.map(\.id).filter { id in

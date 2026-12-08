@@ -755,6 +755,30 @@ final class EditModelTests {
         #expect(back.editor.editing == nil)
     }
 
+    // The user left while a page loaded and edits another message in the channel's new list.
+    @Test
+    func aRetiredListsPageLeavesTheChannelsEditAlone() async throws {
+        let first = list()
+        first.editor.start(try row(101, in: first))
+        account.holdLoads.withLock { $0 = true }
+        let loading = Task { await first.jumpToPresent() }
+        await account.loadReplies.pulled(1)
+        first.retire()
+        store.update { state in
+            state.messages[id(101)] = nil
+            state.windows[id(10)] = window([100, 102, 103])
+        }
+        let back = list()
+        back.editor.start(try row(102, in: back))
+        back.editor.text = "typing"
+
+        account.loadReplies.send(nil)
+        await loading.value
+
+        #expect(self.list().editor.editing?.messageId == id(102))
+        #expect(self.list().editor.text == "typing")
+    }
+
     // The disk's copy may be older than the message, which the page then brings.
     @Test
     func aKeptEditStaysWhileTheChannelShowsTheDisksCopyWithoutItsMessage() throws {
