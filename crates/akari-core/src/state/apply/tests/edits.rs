@@ -446,6 +446,36 @@ fn a_starter_whose_message_is_deleted_while_it_is_fetched_is_unavailable() {
     assert_eq!(starter_text(&state), "(unavailable)");
 }
 
+// The thread's page was read before the delete and lands after it.
+#[test]
+fn a_thread_page_read_before_its_starters_delete_shows_the_starter_unavailable() {
+    for known in [false, true] {
+        let mut state = viewing(THREAD);
+        if known {
+            apply(
+                &mut state,
+                "MESSAGE_CREATE",
+                starter_row(Some(mine(ORIGIN, GENERAL))),
+            );
+            assert_eq!(starter_text(&state), "hi");
+        }
+        let mut events = Vec::new();
+        let ticket = state
+            .begin_load(id(THREAD), LoadKind::Latest, 1, &mut events)
+            .unwrap();
+        apply(
+            &mut state,
+            "MESSAGE_DELETE",
+            json!({"id": ORIGIN.to_string(), "channel_id": GENERAL.to_string()}),
+        );
+
+        let page = starter_row(Some(mine(ORIGIN, GENERAL)));
+        state.finish_load(ticket, vec![wire(&page)], true, &mut events);
+
+        assert_eq!(starter_text(&state), "(unavailable)", "known {known}");
+    }
+}
+
 #[test]
 fn an_edit_from_the_gateway_reaches_a_fetched_starter_and_tells_its_row() {
     let mut copy = copies().remove(3);
