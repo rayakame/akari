@@ -33,7 +33,7 @@ public enum EditProblem: Equatable, Sendable {
             return "This message was deleted."
         case .refused(.RateLimited(let retryAfter)):
             return "You're editing too quickly. Try again in "
-                + (retryAfter.map { Self.wait($0, number: number) } ?? "a moment") + "."
+                + (retryAfter.flatMap { Self.wait($0, number: number) } ?? "a moment") + "."
         case .refused(.Request(let error)):
             return Self.text(for: error, number: number)
         }
@@ -48,7 +48,7 @@ public enum EditProblem: Equatable, Sendable {
         switch error {
         case .RateLimited(let retryAfter):
             return "You're editing too quickly. Try again in "
-                + (retryAfter.map { wait($0, number: number) } ?? "a moment") + "."
+                + (retryAfter.flatMap { wait($0, number: number) } ?? "a moment") + "."
         case .Discord(_, 50013, _), .Discord(403, _, _):
             return "You don't have permission to edit this message."
         case .Discord(_, 50035, _):
@@ -70,12 +70,17 @@ public enum EditProblem: Equatable, Sendable {
         }
     }
 
-    private static func wait(_ seconds: TimeInterval, number: (Int) -> String) -> String {
-        let whole = Int(seconds.rounded(.up))
-        if whole < 60 {
+    // `nil` for a wait no number of minutes can say.
+    private static func wait(_ seconds: TimeInterval, number: (Int) -> String) -> String? {
+        if seconds.rounded(.up) < 60 {
+            guard let whole = Int(exactly: seconds.rounded(.up)) else {
+                return nil
+            }
             return whole == 1 ? "1 second" : "\(number(whole)) seconds"
         }
-        let minutes = Int((seconds / 60).rounded(.up))
+        guard let minutes = Int(exactly: (seconds / 60).rounded(.up)) else {
+            return nil
+        }
         return minutes == 1 ? "1 minute" : "\(number(minutes)) minutes"
     }
 }

@@ -994,6 +994,8 @@ struct EditProblemTests {
         #expect(wait(59) == "You're editing too quickly. Try again in 59 seconds.")
         #expect(wait(60) == "You're editing too quickly. Try again in 1 minute.")
         #expect(wait(90) == "You're editing too quickly. Try again in 2 minutes.")
+        #expect(wait(1e300) == "You're editing too quickly. Try again in a moment.", "no number that big")
+        #expect(wait(.infinity) == "You're editing too quickly. Try again in a moment.")
     }
 
     @Test
