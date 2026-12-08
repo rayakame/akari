@@ -1419,9 +1419,13 @@ public final class SessionModel {
             }
         }
         drafts.forget(batch.deletedMessages)
+        // Losing View Channel or the permission to delete takes the question with it.
         if let question = deleteQuestion,
             deleted(question.row, in: batch)
                 || question.guildId.map(batch.removedGuilds.contains) == true
+                || !store.messageActions(
+                    channelId: question.row.message.channelId, messageId: question.row.message.id
+                ).delete
                 || [question.row.message.channelId, question.row.shown.channelId].contains(where: {
                     ageGate(of: $0) != .open
                 })

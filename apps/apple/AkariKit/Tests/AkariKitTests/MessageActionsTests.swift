@@ -717,6 +717,22 @@ final class SessionMessageActionsTests {
         session.close()
     }
 
+    // A channel overwrite took the user's View Channel: the message may no longer be deleted.
+    @Test
+    func aQuestionWhoseMessageMayNoLongerBeDeletedCloses() throws {
+        let list = try ownMessages()
+        session.messageActions(for: list) { _ in }.perform(.delete, on: try #require(list.rows.first))
+        store.update { $0.allow(allowed(edit: true, delete: true), message: 101, in: 11) }
+        session.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+        #expect(session.deleteQuestion != nil, "still open")
+
+        store.update { $0.allow(allowed(), message: 100, in: 11) }
+        session.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+
+        #expect(session.deleteQuestion == nil)
+        session.close()
+    }
+
     // A left server takes its channels along without an event for each.
     @Test
     func aQuestionWhoseServerIsLeftCloses() throws {
