@@ -263,7 +263,13 @@ impl Edits {
                 let gone = self.keep_failed(channel, message);
                 EditOutcome::Refused(error, discord, gone)
             }
-            Err(_) => EditOutcome::Again,
+            Err(error) => {
+                // Discord didn't take it: it has what it last said.
+                if !matches!(error, EditError::Request(_)) {
+                    own.sent.clone_from(&own.discord);
+                }
+                EditOutcome::Again
+            }
         }
     }
 

@@ -804,6 +804,38 @@ fn a_refusal_after_an_answered_save_shows_that_answers_edit_with_its_text() {
     assert_eq!(shown.mentions.len(), 1);
 }
 
+// Another device's edit brought the text the user saved next; Discord never took the first save.
+#[test]
+fn a_save_of_discords_text_after_a_refusal_asks_nothing() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "mine");
+    asked(&mut state, GENERAL, 10);
+    update(&mut state, GENERAL, 10, "elsewhere", EARLIER);
+    save(&mut state, GENERAL, 10, "elsewhere");
+
+    let (outcome, _) = answer(&mut state, GENERAL, 10, Err(EditError::Forbidden));
+
+    assert!(matches!(outcome, EditOutcome::Again));
+    assert!(ask(&mut state, GENERAL, 10).is_none());
+    assert_eq!(edit_of(&state, GENERAL, 10), "none");
+    assert_eq!(text(&state, GENERAL, 10), "elsewhere");
+}
+
+// A request that failed on its way may have reached Discord.
+#[test]
+fn a_save_of_discords_text_after_a_lost_request_is_asked() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "mine");
+    asked(&mut state, GENERAL, 10);
+    update(&mut state, GENERAL, 10, "elsewhere", EARLIER);
+    save(&mut state, GENERAL, 10, "elsewhere");
+
+    let lost = EditError::Request(RequestError::Closed);
+    answer(&mut state, GENERAL, 10, Err(lost));
+
+    assert_eq!(asked(&mut state, GENERAL, 10), "elsewhere");
+}
+
 // An echo the HTTP answer overtook is older than it: it never brings back an older text.
 #[test]
 fn a_late_echo_older_than_an_answer_never_undoes_it() {
