@@ -6,6 +6,7 @@ use crate::gateway::MessageUpdate;
 use crate::model::{self, ChannelId, MessageId, Timestamp};
 
 pub(crate) const FAILED_KEPT: usize = 16;
+const SETTLED_KEPT: usize = 16;
 
 /// Why Discord didn't take an edit: see [`Account::edit_message`](crate::Account::edit_message).
 #[derive(Debug, Clone, thiserror::Error)]
@@ -120,6 +121,8 @@ pub(crate) enum EditOutcome {
 pub(crate) struct Edits {
     edits: Vec<OwnEdit>,
     deleting: Vec<(ChannelId, MessageId)>,
+    // Saves Discord answered, by their edit time, until the gateway's echo of them comes.
+    settled: Vec<(ChannelId, MessageId, Timestamp)>,
 }
 
 // The state's comparisons in tests; a refusal's error has no equality of its own.
@@ -252,6 +255,14 @@ impl Edits {
                 if own.want != own.sent {
                     return EditOutcome::Again;
                 }
+                if let Some(edited) = own.edited {
+                    self.settled
+                        .retain(|(c, m, _)| (*c, *m) != (channel, message));
+                    if self.settled.len() == SETTLED_KEPT {
+                        self.settled.remove(0);
+                    }
+                    self.settled.push((channel, message, edited));
+                }
                 EditOutcome::Done(self.edits.remove(index).settled())
             }
             Err(error) if own.want == asked.content => {
@@ -292,6 +303,7 @@ impl Edits {
 
     // While the saved text is still to show, the copies keep it over Discord's.
     pub(crate) fn heard(&mut self, mut update: MessageUpdate) -> MessageUpdate {
+        self.after_settled(&mut update);
         let Some(own) = self.find(update.channel_id, update.id) else {
             return update;
         };
@@ -319,6 +331,26 @@ impl Edits {
             update.content = Some(own.want.to_string());
         }
         update
+    }
+
+    // Another device's edit that Discord took before a settled save may be heard after its answer.
+    fn after_settled(&mut self, update: &mut MessageUpdate) {
+        let key = (update.channel_id, update.id);
+        let Some(index) = self.settled.iter().position(|(c, m, _)| (*c, *m) == key) else {
+            return;
+        };
+        let Some(Some(edited)) = update.edited_timestamp else {
+            return;
+        };
+        if edited < self.settled[index].2 {
+            update.content = None;
+            update.edited_timestamp = None;
+            update.mention_everyone = None;
+            update.mentions = None;
+            update.mention_roles = None;
+        } else {
+            self.settled.remove(index);
+        }
     }
 
     pub(crate) fn dismiss(&mut self, channel: ChannelId, message: MessageId) -> bool {

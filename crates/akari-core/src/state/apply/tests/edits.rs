@@ -836,6 +836,29 @@ fn a_save_of_discords_text_after_a_lost_request_is_asked() {
     assert_eq!(asked(&mut state, GENERAL, 10), "elsewhere");
 }
 
+// Another device's edit came first at Discord, but its update after this save's answer.
+#[test]
+fn an_update_older_than_a_settled_saves_answer_leaves_the_saved_text() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "mine");
+    asked(&mut state, GENERAL, 10);
+    let mine = edited(10, GENERAL, "mine", LATER);
+    assert!(done(&answer(&mut state, GENERAL, 10, Ok(Some(mine))).0));
+
+    update(&mut state, GENERAL, 10, "elsewhere", EARLIER);
+    assert_eq!(text(&state, GENERAL, 10), "mine");
+
+    update(&mut state, GENERAL, 10, "mine", LATER);
+    update(
+        &mut state,
+        GENERAL,
+        10,
+        "newer",
+        "2026-11-15T12:10:00+00:00",
+    );
+    assert_eq!(text(&state, GENERAL, 10), "newer");
+}
+
 // An echo the HTTP answer overtook is older than it: it never brings back an older text.
 #[test]
 fn a_late_echo_older_than_an_answer_never_undoes_it() {
