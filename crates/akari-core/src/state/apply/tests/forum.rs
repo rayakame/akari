@@ -1636,6 +1636,44 @@ fn asking(state: &mut State, post: u64) -> (ChannelId, Vec<ChannelId>) {
 const NOON: &str = "2026-11-11T12:00:00.000000+00:00";
 const LATER_THAT_DAY: &str = "2026-11-11T13:00:00.000000+00:00";
 
+// The post's history came while its preview was asked for, and the user saved the first message.
+#[test]
+fn a_preview_answered_while_a_save_of_the_first_message_waits_shows_the_saved_text() {
+    let mut state = forum_with_posts();
+    let (forum, batch) = asking(&mut state, OLD);
+    let post = Snowflake::new(OLD);
+    let mut events = Vec::new();
+    state.view_channel(post, &mut events);
+    let mut first = starter(OLD, "first");
+    first["author"]["id"] = ME.to_string().into();
+    first["edited_timestamp"] = NOON.into();
+    let ticket = state
+        .begin_load(post, LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    state.finish_load(
+        ticket,
+        vec![serde_json::from_str(&first.to_string()).unwrap()],
+        true,
+        &mut events,
+    );
+    let now = state.now_millis();
+    assert!(
+        state
+            .want_edit(post, post.cast(), "saved", now, &mut events)
+            .is_some()
+    );
+    assert!(state.ask_edit(post, post.cast(), &mut events).is_some());
+
+    state.finish_post_batch(
+        forum,
+        &batch,
+        Some(answered(OLD, "first", Some(NOON))),
+        &mut events,
+    );
+
+    assert_eq!(preview(&state, OLD).as_deref(), Some("saved"));
+}
+
 #[test]
 fn an_answer_from_before_an_edit_is_asked_for_again() {
     let mut state = forum_with_posts();

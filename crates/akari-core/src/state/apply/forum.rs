@@ -729,8 +729,14 @@ impl State {
                     continue;
                 }
             }
+            let mut first = entry.first_message;
+            if let Some(first) = &mut first
+                && !self.edits.is_empty()
+            {
+                self.show_saved_text(first);
+            }
             let users = &self.entities.users;
-            let message = entry.first_message.map(|message| {
+            let message = first.map(|message| {
                 Arc::new(Message::from_wire(message, &mut |user| {
                     known_user(user, users)
                 }))
