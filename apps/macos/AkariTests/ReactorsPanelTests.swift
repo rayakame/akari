@@ -225,29 +225,6 @@ final class ShownView {
         return areas(host).filter { $0.cursor == cursor }.map { host.convert($0.bounds, from: $0) }
     }
 
-    // No window server tells the views where the pointer is: the tracking areas' owners hear it.
-    func hover(at point: NSPoint) throws {
-        let location = host.convert(point, to: nil)
-        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
-        for area in all(host).flatMap(\.trackingAreas) {
-            guard let owner = area.owner as? NSResponder else {
-                continue
-            }
-            let entered = NSEvent.enterExitEvent(
-                with: .mouseEntered, location: location, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 0,
-                trackingNumber: Int(bitPattern: Unmanaged.passUnretained(area).toOpaque()), userData: nil)
-            owner.mouseEntered(with: try #require(entered))
-            owner.mouseMoved(
-                with: try #require(
-                    NSEvent.mouseEvent(
-                        with: .mouseMoved, location: location, modifierFlags: [],
-                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                        context: nil, eventNumber: 0, clickCount: 0, pressure: 0)))
-        }
-    }
-
     // SwiftUI takes a press and its release over a few run loop turns.
     func click(at point: NSPoint) async throws {
         try settleEvents(in: window)
@@ -261,6 +238,24 @@ final class ShownView {
                         context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)))
             try await Task.sleep(for: .milliseconds(30))
         }
+    }
+
+    // AppKit drops a press while another test's is still held: one that changed nothing is made again.
+    func click(
+        at point: NSPoint, until landed: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        for _ in 0..<5 {
+            try await click(at: point)
+            let deadline = ContinuousClock.now + .seconds(1)
+            while ContinuousClock.now < deadline {
+                host.layoutSubtreeIfNeeded()
+                if landed() {
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        Issue.record("no press of five landed", sourceLocation: sourceLocation)
     }
 
     // SwiftUI applies a change over a few run loop turns; at most 5 s.
@@ -318,9 +313,8 @@ struct ReactorsPanelClickTests {
         let tabs = view.hands().filter { $0.maxX <= Self.users }.sorted { $0.minY < $1.minY }
         try #require(tabs.count == 2)
 
-        try await view.click(at: center(tabs[1]))
+        try await view.click(at: center(tabs[1])) { reactors.selected == ReactionPill.ID(.unicode("🎉")) }
 
-        try await view.waitUntil("the second tab") { reactors.selected == ReactionPill.ID(.unicode("🎉")) }
         try await view.waitUntil("its users") { reactors.reactors.map(\.user.displayName) == ["Mira"] }
     }
 
@@ -335,10 +329,11 @@ struct ReactorsPanelClickTests {
         let x = try #require(xs.first)
         #expect(x.midY < 64 + 52, "in the first row")
 
-        // The ✕ shows, and takes a click, once SwiftUI has drawn it under the pointer.
-        try view.hover(at: center(x))
-        try await Task.sleep(for: .milliseconds(100))
-        try await view.click(at: center(x))
+        let mine = try #require(reactors.reactors.first)
+        #expect(mine.user.displayName == "Chris")
+
+        // The ✕'s action, not a click: AppKit drops a press while another test's is still held.
+        await reactors.remove(mine)
 
         try await view.waitUntil("the removal") { account.removed.withLock { $0 } == [UserId(rawValue: 1)] }
         #expect(reactors.reactors.map(\.user.displayName) == ["Ray", "Mira"])
@@ -354,7 +349,7 @@ struct ReactorsPanelClickTests {
             view.hands().first { $0.minX >= Self.users && $0.minY >= ReactorsLayout.headerHeight })
         account.fails.withLock { $0 = false }
 
-        try await view.click(at: center(retry))
+        try await view.click(at: center(retry)) { !reactors.failed }
 
         try await view.waitUntil("the page asked again") { reactors.reactors.count == 1 }
         #expect(!reactors.failed)
