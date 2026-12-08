@@ -510,7 +510,8 @@ bucket is held for the hour, whatever the answer's rate limit headers say (not o
   stays until the thread's next refresh.
 - **Any other answer** clears `deleting` (`MessageUpdated`) and is returned as a
   `RequestError`. *Akari:* the official client shows nothing and the row stays.
-- A delete whose future is dropped before the answer (a cancelled task) leaves the row as it was.
+- A delete whose future is dropped before the answer (a cancelled task) leaves the row as it was,
+  undimmed, unless the gateway's MESSAGE_DELETE took it already.
 
 ### Up arrow
 
