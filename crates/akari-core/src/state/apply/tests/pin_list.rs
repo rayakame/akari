@@ -744,6 +744,32 @@ fn a_page_newer_than_an_edit_while_it_loaded_keeps_its_text() {
     assert_eq!(text_of(&state, 3), "newer");
 }
 
+#[test]
+fn a_page_newer_than_an_edit_while_it_loaded_keeps_its_text_in_the_reply_line_too() {
+    let mut state = ready_state();
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    let mut reply = message(20, GENERAL);
+    reply["type"] = 19.into();
+    reply["message_reference"] = json!({"message_id": "3", "channel_id": GENERAL.to_string()});
+    apply(&mut state, "MESSAGE_CREATE", reply);
+    let (ask, _) = begin(&mut state, PinsLoad::First);
+    update(
+        &mut state,
+        3,
+        json!({"content": "older", "edited_timestamp": iso(at(1))}),
+    );
+    let mut newer = pin(3, 3);
+    newer["message"]["content"] = "newer".into();
+    newer["message"]["edited_timestamp"] = iso(at(2)).into();
+
+    finish(&mut state, ask.unwrap(), &[newer], false);
+
+    match state.reply_target(id(GENERAL), id(3)) {
+        ReplyTarget::Loaded(preview) => assert_eq!(&*preview.content, "newer"),
+        other => panic!("{other:?}"),
+    }
+}
+
 // The current copy counted every reaction since; the page may or may not have them.
 #[test]
 fn a_reload_keeps_the_counts_of_a_pin_it_had_current() {

@@ -318,8 +318,14 @@ impl Windows {
             match &missed {
                 Missed::Deleted(id) => self.targets.delete(channel, *id, events),
                 Missed::Updated(update) => {
-                    self.targets
-                        .update(update, &mut |user| intern(user, users, &[]), events);
+                    let page_is_newer = paged.contains(&update.id)
+                        && list
+                            .position(update.id)
+                            .is_some_and(|index| edited_after(&list.items[index].message, update));
+                    if !page_is_newer {
+                        self.targets
+                            .update(update, &mut |user| intern(user, users, &[]), events);
+                    }
                 }
                 Missed::Reacted(..) => {}
             }
@@ -683,16 +689,19 @@ fn replay(
                 return;
             }
             let pin = &mut list.items[index];
-            let page_is_newer = match (update.edited_timestamp, pin.message.edited_timestamp) {
-                (Some(Some(edit)), Some(shown)) => shown > edit,
-                _ => false,
-            };
-            if !page_is_newer {
+            if !edited_after(&pin.message, &update) {
                 pin.message = Arc::new(
                     pin.message
                         .patch(*update, &mut |user| intern(user, users, &[])),
                 );
             }
         }
+    }
+}
+
+fn edited_after(message: &Message, update: &MessageUpdate) -> bool {
+    match (update.edited_timestamp, message.edited_timestamp) {
+        (Some(Some(edit)), Some(shown)) => shown > edit,
+        _ => false,
     }
 }
