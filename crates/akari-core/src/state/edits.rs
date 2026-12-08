@@ -333,6 +333,24 @@ impl Edits {
         update
     }
 
+    // A copy read at any time, maybe before what the gateway said since: newer is Discord's.
+    pub(crate) fn read(
+        &mut self,
+        channel: ChannelId,
+        message: MessageId,
+        content: &str,
+        edited: Option<Timestamp>,
+    ) {
+        let Some(own) = self.find(channel, message) else {
+            return;
+        };
+        if edited > own.edited {
+            own.discord = content.into();
+            own.edited = edited;
+            own.answer = None;
+        }
+    }
+
     // Another device's edit that Discord took before a settled save may be heard after its answer.
     fn after_settled(&mut self, update: &mut MessageUpdate) {
         let key = (update.channel_id, update.id);

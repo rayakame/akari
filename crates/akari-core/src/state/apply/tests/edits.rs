@@ -1581,6 +1581,25 @@ fn a_page_loaded_while_a_save_waits_shows_the_saved_text_in_its_rows_and_reply_l
     assert_eq!(text(&state, GENERAL, 10), "saved");
 }
 
+// The page's text is Discord's: a refusal puts it back, not what the rows showed before.
+#[test]
+fn a_refusal_after_a_page_with_a_newer_edit_shows_the_pages_text() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "mine");
+    asked(&mut state, GENERAL, 10);
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(id(GENERAL), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    let elsewhere = edited(10, GENERAL, "elsewhere", LATER);
+    state.finish_load(ticket, vec![elsewhere], true, &mut events);
+    assert_eq!(text(&state, GENERAL, 10), "mine");
+
+    answer(&mut state, GENERAL, 10, Err(EditError::Forbidden));
+
+    assert_eq!(text(&state, GENERAL, 10), "elsewhere");
+}
+
 // Without the target in the page, the reply line has only the copy inside the reply.
 #[test]
 fn a_page_of_only_a_reply_loaded_while_a_save_of_its_target_waits_shows_the_saved_text() {

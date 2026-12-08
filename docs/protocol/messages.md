@@ -472,7 +472,8 @@ Akari shows the saved text at once and keeps it when Discord refuses.
   asked for unless Discord has that text by what it last said (the gateway may have brought
   another device's edit since).
 - **A page** that loads while the saved text still shows has it too, in its rows and in the
-  replies' lines it brings: the page may have been read before Discord took the save.
+  replies' lines it brings: the page may have been read before Discord took the save. Its text,
+  when its edit is newer than what was heard, is noted as Discord's, for a refusal to put back.
 - **The disk cache** writes a message with an unconfirmed save with Discord's text, in its row
   and in the reply lines that show it.
 
