@@ -205,6 +205,23 @@ final class EditModelTests {
         #expect(list.editor.text.count == 2001)
     }
 
+    // The limit grew while the channel was closed: the list made on return reads the new one.
+    @Test
+    func aKeptTooLongReasonIsCheckedAgainstTheLimitWhenTheChannelOpensAgain() throws {
+        let first = list()
+        first.editor.start(try row(101, in: first))
+        first.editor.text = String(repeating: "a", count: 2001)
+        first.editor.save()
+        #expect(first.editor.editing?.problem == .tooLong(by: 1, limit: 2000))
+
+        store.update { $0.lengthLimit = 4000 }
+        let back = list()
+
+        #expect(back.editor.editing?.messageId == id(101))
+        #expect(back.editor.editing?.problem == nil)
+        #expect(back.editor.text.count == 2001)
+    }
+
     // The spaces at the ends aren't saved, so they don't count against the limit.
     @Test
     func aTooLongReasonCountsTheTextASaveWouldSend() throws {

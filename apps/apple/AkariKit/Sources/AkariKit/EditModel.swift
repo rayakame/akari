@@ -152,8 +152,14 @@ public final class EditModel {
         text = kept?.text ?? ""
         if let kept {
             drafts.editOpenings += 1
-            editing = Editing(
-                messageId: kept.messageId, problem: kept.problem, opening: drafts.editOpenings)
+            var problem = kept.problem
+            // The limit may have changed while the channel was closed.
+            if case .tooLong = problem {
+                let length = Self.savedLength(of: kept.text)
+                problem = length <= lengthLimit ? nil : .tooLong(by: length - lengthLimit, limit: lengthLimit)
+                drafts.edits[channelId]?.problem = problem
+            }
+            editing = Editing(messageId: kept.messageId, problem: problem, opening: drafts.editOpenings)
         }
     }
 
