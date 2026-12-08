@@ -1910,6 +1910,41 @@ fn a_window_from_the_disk_while_a_save_waits_shows_the_saved_text_in_its_rows_an
     }
 }
 
+// The file was written before the save went; the save settled since.
+#[test]
+fn a_window_from_the_disk_older_than_a_settled_save_shows_the_saved_edit() {
+    let mut state = viewing(GENERAL);
+    load_page(&mut state, GENERAL, LoadKind::Latest, &[], true);
+    apply(&mut state, "MESSAGE_CREATE", mine(10, GENERAL));
+    apply(&mut state, "MESSAGE_CREATE", reply_to_ten(11));
+    let (_, mut windows) = state.cache_parts(50);
+    let cached = windows.remove(0).1;
+    save(&mut state, GENERAL, 10, "saved");
+    asked(&mut state, GENERAL, 10);
+    let saved = edited(10, GENERAL, "saved", LATER);
+    assert!(done(&answer(&mut state, GENERAL, 10, Ok(Some(saved))).0));
+    for other in 0..10 {
+        state.view_channel(id(900 + other), &mut Vec::new());
+    }
+
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(id(GENERAL), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    let cached = crate::state::CachedMessages {
+        messages: cached.messages,
+        targets: cached.targets,
+    };
+    state.fill_from_cache(ticket, cached, &mut events);
+
+    assert_eq!(text(&state, GENERAL, 10), "saved");
+    match state.reply_target(id(GENERAL), id(10)) {
+        ReplyTarget::Loaded(preview) => assert_eq!(&*preview.content, "saved"),
+        other => panic!("expected a loaded target, got {other:?}"),
+    }
+}
+
 // D162: every copy shows the saved text until Discord answers, also one a page brings meanwhile.
 #[test]
 fn a_page_loaded_while_a_save_waits_shows_the_saved_text_in_its_rows_and_reply_lines() {

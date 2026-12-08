@@ -411,13 +411,19 @@ impl Edits {
         }
     }
 
+    pub(crate) fn confirmed_of(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+    ) -> Option<&MessageUpdate> {
+        self.confirmed
+            .iter()
+            .find(|known| (known.channel_id, known.id) == (channel, message))
+    }
+
     // A copy read before the newest edit Discord took of a message the user saved gets that edit.
     pub(crate) fn newest_onto(&self, message: &mut model::Message) {
-        let known = self
-            .confirmed
-            .iter()
-            .find(|known| (known.channel_id, known.id) == (message.channel_id, message.id));
-        let Some(known) = known else {
+        let Some(known) = self.confirmed_of(message.channel_id, message.id) else {
             return;
         };
         let edited = known.edited_timestamp.flatten();

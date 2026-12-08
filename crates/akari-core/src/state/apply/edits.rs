@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use super::State;
+use super::boxes::known_user;
 use crate::gateway::MessageUpdate;
 use crate::model::{self, ChannelId, MessageId, MessageType};
 use crate::state::edits::{Ask, EditError, EditOutcome, MessageEdit, Shown, content_of};
@@ -323,7 +324,15 @@ impl State {
 
     // The disk has Discord's text, written while the save waited.
     pub(super) fn show_saved_text_in_cache(&self, cached: &mut CachedMessages) {
+        let users = &self.entities.users;
+        let mut intern = |user| known_user(user, users);
         for message in &mut cached.messages {
+            // The file may be older than a save that settled since.
+            if let Some(known) = self.edits.confirmed_of(message.channel_id, message.id)
+                && known.edited_timestamp.flatten() > message.edited_timestamp
+            {
+                *message = Arc::new(message.patch(known.clone(), &mut intern));
+            }
             if let Some(text) = self.edits.saved_text(message.channel_id, message.id)
                 && *message.content != *text
             {
@@ -331,6 +340,11 @@ impl State {
             }
         }
         for (&(channel, message), target) in &mut cached.targets {
+            if let ReplyTarget::Loaded(preview) = target
+                && let Some(known) = self.edits.confirmed_of(channel, message)
+            {
+                *preview = Arc::new(preview.patch(known, &mut intern));
+            }
             if let ReplyTarget::Loaded(preview) = target
                 && let Some(text) = self.edits.saved_text(channel, message)
                 && *preview.content != *text

@@ -91,7 +91,7 @@ impl ReplyPreview {
         }
     }
 
-    fn patch(&self, update: &MessageUpdate, intern: Intern<'_>) -> Self {
+    pub(crate) fn patch(&self, update: &MessageUpdate, intern: Intern<'_>) -> Self {
         let mut next = self.clone();
         next.kind = update.kind.unwrap_or(next.kind);
         if let Some(author) = &update.author {
