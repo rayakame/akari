@@ -361,6 +361,11 @@ impl Edits {
             own.discord = content.into();
             own.edited = edited;
             own.answer = None;
+            // As the gateway's word: what Discord had after the request went.
+            if let Some(asked) = &mut own.asked {
+                asked.heard = true;
+                asked.seen |= *asked.content == *content;
+            }
         }
     }
 

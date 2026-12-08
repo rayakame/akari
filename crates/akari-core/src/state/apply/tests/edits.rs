@@ -1858,6 +1858,25 @@ fn an_echo_that_ends_pending_without_changing_the_message_tells_its_row() {
     );
 }
 
+// A page read after the request went says what Discord had then, as the gateway would.
+#[test]
+fn an_answer_without_a_message_after_a_page_with_a_newer_edit_shows_the_pages_text() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "mine");
+    asked(&mut state, GENERAL, 10);
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(id(GENERAL), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    let elsewhere = edited(10, GENERAL, "elsewhere", LATER);
+    state.finish_load(ticket, vec![elsewhere], true, &mut events);
+
+    let (outcome, _) = answer(&mut state, GENERAL, 10, Ok(None));
+
+    assert!(done(&outcome));
+    assert_eq!(text(&state, GENERAL, 10), "elsewhere");
+}
+
 // Without the target in the page, the reply line has only the copy inside the reply.
 #[test]
 fn a_page_of_only_a_reply_loaded_while_a_save_of_its_target_waits_shows_the_saved_text() {
