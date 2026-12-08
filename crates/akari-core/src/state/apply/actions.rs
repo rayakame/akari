@@ -210,12 +210,15 @@ impl State {
             .is_some_and(|reference| reference.kind == MessageReferenceType::Forward);
 
         let reply = self.takes_replies(channel, permissions, kind);
-        // The pins list is Discord's newer word than a copy loaded before the pin.
-        let pinned = message.pinned
-            || self
-                .windows
-                .pinned(message.channel_id, message.id)
-                .is_some();
+        // The pins list is Discord's newer word than a copy loaded before the pin or the unpin.
+        let pinned = self
+            .windows
+            .listed_as_pinned(
+                message.channel_id,
+                message.id,
+                self.last_pin(message.channel_id),
+            )
+            .unwrap_or(message.pinned);
         let pinnable = !system_dm
             && user_message
             && can(Permissions::PIN_MESSAGES | Permissions::READ_MESSAGE_HISTORY)

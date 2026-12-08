@@ -1010,6 +1010,37 @@ fn a_message_the_pins_list_has_is_unpinned_whatever_an_older_copy_says() {
     assert!(actions.unpin && !actions.pin, "{actions:?}");
 }
 
+// Unpinned while Akari was away: a history row keeps its pinned copy until it is loaded again.
+#[test]
+fn a_complete_current_pins_list_without_a_message_has_it_pinnable_whatever_its_copy_says() {
+    for (more, unpinned) in [(false, true), (true, false)] {
+        let mut state = ready_state();
+        state.view_channel(id(GENERAL), &mut Vec::new());
+        apply(&mut state, "MESSAGE_CREATE", pinned(10, GENERAL));
+        load(&mut state, PinsLoad::First, &[pin(3, 3)], more);
+
+        let now = state.now_millis();
+        let actions = state.message_actions(id(GENERAL), id(10), now);
+
+        assert_eq!(actions.pin, unpinned, "more: {more}, {actions:?}");
+        assert_eq!(actions.unpin, !unpinned, "more: {more}, {actions:?}");
+    }
+}
+
+#[test]
+fn a_pins_list_behind_a_pin_it_couldnt_place_leaves_the_pin_to_the_messages_copy() {
+    let mut state = ready_state();
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    load(&mut state, PinsLoad::First, &[pin(3, 3)], false);
+    apply(&mut state, "MESSAGE_CREATE", pinned(10, GENERAL));
+    last_pin(&mut state, 9);
+
+    let now = state.now_millis();
+    let actions = state.message_actions(id(GENERAL), id(10), now);
+
+    assert!(actions.unpin && !actions.pin, "{actions:?}");
+}
+
 // Its first page reconciles from the start; a later page would leave its head unasked.
 #[test]
 fn a_pin_placed_before_the_reload_of_a_new_session_doesnt_page_on() {

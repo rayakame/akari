@@ -177,6 +177,20 @@ impl Windows {
             .map(|index| list.items[index].message.clone())
     }
 
+    // A list without the message says it isn't pinned only when it has every pin Discord named.
+    pub(crate) fn listed_as_pinned(
+        &self,
+        channel: ChannelId,
+        id: MessageId,
+        last_pin: Option<Timestamp>,
+    ) -> Option<bool> {
+        let list = self.pins.get(&channel)?;
+        if list.position(id).is_some() {
+            return Some(true);
+        }
+        (list.complete() && !list.behind(last_pin)).then_some(false)
+    }
+
     // `last_pin`: the channel's newest pin time as Discord last said.
     pub(crate) fn wants_pins(
         &self,
