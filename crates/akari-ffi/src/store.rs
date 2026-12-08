@@ -455,9 +455,10 @@ impl Store {
 
     /// What the user may do with the message, by the official client's rules: its type, flags
     /// and delivery, the user's permissions and timeout, a thread's archived and locked state.
-    /// Nothing for a message the store doesn't have; a message only `pins` has answers there, and
-    /// one it has is pinned whatever an older copy says. Read it again when the message, its
-    /// channel or the user's permissions change.
+    /// Nothing for a message the store doesn't have; a message only `pins` has answers there.
+    /// The list decides Pin and Unpin where this connection listed the message, or lacks it while
+    /// complete; otherwise the message's copy does. Read it again when the message, its channel,
+    /// the user's permissions or the channel's pins (`PinsChanged`) change.
     /// A viewed thread's starter row (the thread's ID and the row's) answers for the message it
     /// shows, in the parent channel: requests take the IDs of `starter_message`'s message.
     /// Its `mark_unread` alone is the thread's, and `Account.mark_unread` takes the row's IDs.

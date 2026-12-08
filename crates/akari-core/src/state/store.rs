@@ -1611,8 +1611,10 @@ impl Store {
     /// type, flags and delivery, the user's permissions in its channel (a DM or group DM asks
     /// none, its system DM allows next to nothing), their timeout, and a thread's archived and
     /// locked state. Nothing for a message the store doesn't have; a message only the pins list
-    /// has answers there, and one the list has is pinned whatever an older copy says. Read
-    /// again when the message, its channel or the user's permissions change. A viewed thread's
+    /// has answers there. The list decides Pin and Unpin where this connection listed the
+    /// message, or lacks it while complete; otherwise the message's copy does. Read again when
+    /// the message, its channel, the user's permissions or the channel's pins (`PinsChanged`)
+    /// change. A viewed thread's
     /// starter row (the thread's ID and the row's) answers for the message it shows, in that
     /// message's channel: requests take the IDs of [`Store::shown_message`]. It allows no reply:
     /// one sent in the thread can't name a message of the parent channel. Its `mark_unread` is
