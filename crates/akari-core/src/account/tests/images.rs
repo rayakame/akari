@@ -303,7 +303,7 @@ struct Arrivals(Arc<Mutex<Vec<String>>>);
 impl Respond for Arrivals {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         self.0.lock().unwrap().push(request.url.path().to_owned());
-        webp(80).set_delay(Duration::from_millis(500))
+        webp(80).set_delay(Duration::from_secs(1))
     }
 }
 
@@ -332,7 +332,14 @@ async fn at_most_eight_downloads_run_at_once() {
         })
     };
 
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    // Counted as soon as the first arrives, a second before any answer lets a ninth start.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while arrivals.0.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("no download started");
     let early = arrivals.0.lock().unwrap().len();
     let answers = all.await.unwrap();
 
