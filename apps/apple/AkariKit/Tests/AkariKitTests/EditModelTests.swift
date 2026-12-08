@@ -222,6 +222,25 @@ final class EditModelTests {
         #expect(back.editor.text.count == 2001)
     }
 
+    // Opening another message's refused save from a too-long edit keeps the refusal's reason.
+    @Test
+    func aRefusalOpenedFromATooLongEditKeepsItsReason() throws {
+        let list = list()
+        list.editor.start(try row(101, in: list))
+        list.editor.text = String(repeating: "a", count: 2001)
+        list.editor.save()
+        store.update { state in
+            state.messages[id(102)]?.edit = .failed(content: "short", error: .Forbidden)
+        }
+        list.apply(updated(102))
+        #expect(list.editor.editing?.messageId == id(101), "waits while the edit is open")
+
+        list.editor.start(try row(102, in: list))
+
+        #expect(list.editor.editing?.problem == .refused(.Forbidden))
+        #expect(self.list().editor.editing?.problem == .refused(.Forbidden), "kept for the channel")
+    }
+
     // The spaces at the ends aren't saved, so they don't count against the limit.
     @Test
     func aTooLongReasonCountsTheTextASaveWouldSend() throws {

@@ -351,8 +351,9 @@ public final class EditModel {
     private func open(_ message: MessageId, text content: String, problem: EditProblem?) {
         drafts.editOpenings += 1
         drafts.edits[channelId] = EditDraft(messageId: message, text: content, problem: problem)
-        text = content
+        // Before the text, whose observer would otherwise read the previous edit's reason.
         editing = Editing(messageId: message, problem: problem, opening: drafts.editOpenings)
+        text = content
     }
 
     private func show(_ problem: EditProblem?) {
