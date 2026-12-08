@@ -438,7 +438,8 @@ Answers are read leniently: an edit's 2xx whose body isn't a message still count
 - An edit longer than `Store::message_length_limit()` is `TooLong`, as a send, before the
   actions are looked at. Blank text on a
   message without attachments or stickers is `InvalidRequest`: the official client asks to
-  delete the message instead. With attachments or stickers `"content":""` is sent.
+  delete the message instead. With attachments or stickers the text is sent as given, `""` or
+  whitespace alike (the editor trims it first, so it sends `""`).
 - Text the message shows already sends nothing and answers `Ok` (the official client compares
   too).
 - Deleting a failed send discards it without a request, as the official client's local delete.
