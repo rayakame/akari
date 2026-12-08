@@ -23,11 +23,28 @@ fn mine(seq: u64, id: u64) -> Value {
     created
 }
 
-fn edited(text: &str) -> ResponseTemplate {
-    let mut answer = mine(0, TARGET)["d"].clone();
-    answer["content"] = text.into();
-    answer["edited_timestamp"] = EDITED_AT.into();
-    ResponseTemplate::new(200).set_body_json(answer)
+// The message the PATCH names, with the text.
+struct Edited(String);
+
+impl Respond for Edited {
+    fn respond(&self, request: &Received) -> ResponseTemplate {
+        let ids: Vec<u64> = request
+            .url
+            .path()
+            .split('/')
+            .filter_map(|part| part.parse().ok())
+            .collect();
+        let (channel, id) = (ids[0], ids[1]);
+        let mut answer = mine(0, id)["d"].clone();
+        answer["channel_id"] = channel.to_string().into();
+        answer["content"] = self.0.as_str().into();
+        answer["edited_timestamp"] = EDITED_AT.into();
+        ResponseTemplate::new(200).set_body_json(answer)
+    }
+}
+
+fn edited(text: &str) -> Edited {
+    Edited(text.to_owned())
 }
 
 fn refusal(status: u16, code: u32, text: &str) -> ResponseTemplate {
@@ -62,14 +79,14 @@ async fn editing() -> Online {
 struct Held {
     arrived: std::sync::mpsc::Sender<()>,
     release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
-    answer: ResponseTemplate,
+    answer: Box<dyn Respond>,
 }
 
 impl Respond for Held {
-    fn respond(&self, _: &Received) -> ResponseTemplate {
+    fn respond(&self, request: &Received) -> ResponseTemplate {
         let _ = self.arrived.send(());
         let _ = self.release.lock().unwrap().recv_timeout(WAIT);
-        self.answer.clone()
+        self.answer.respond(request)
     }
 }
 
@@ -84,7 +101,7 @@ async fn arrival(signal: &std::sync::mpsc::Receiver<()>) {
 }
 
 impl Online {
-    async fn answer(&self, verb: &str, answer: ResponseTemplate) {
+    async fn answer(&self, verb: &str, answer: impl Respond + 'static) {
         Mock::given(method(verb))
             .and(path_regex(ONE_MESSAGE))
             .respond_with(answer)
@@ -95,7 +112,7 @@ impl Online {
     async fn hold(
         &self,
         verb: &str,
-        answer: ResponseTemplate,
+        answer: impl Respond + 'static,
     ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
         let (arrived, on_arrival) = std::sync::mpsc::channel();
         let (release, on_release) = std::sync::mpsc::channel();
@@ -104,7 +121,7 @@ impl Online {
             .respond_with(Held {
                 arrived,
                 release: std::sync::Mutex::new(on_release),
-                answer,
+                answer: Box::new(answer),
             })
             .up_to_n_times(1)
             .with_priority(1)
@@ -248,6 +265,9 @@ async fn an_edit_of_a_reply_sent_without_the_ping_keeps_it_off() {
         .edit_message(general(), Snowflake::new(TARGET + 2), "again")
         .await
         .unwrap();
+
+    assert_eq!(online.text_of(GENERAL, TARGET + 2), "again");
+    assert_eq!(online.text(), "hi", "another row");
 
     assert_eq!(
         online.bodies().await,
@@ -606,6 +626,8 @@ async fn an_archived_thread_is_opened_before_an_edit_or_a_delete() {
         .edit_message(thread, id, "new")
         .await
         .unwrap();
+    assert_eq!(online.text_of(THREAD, TARGET + 1), "new");
+    assert_eq!(online.text(), "hi", "another row");
     online.account.delete_message(thread, id).await.unwrap();
 
     let at = format!("/api/v9/channels/{THREAD}/messages/{}", TARGET + 1);
