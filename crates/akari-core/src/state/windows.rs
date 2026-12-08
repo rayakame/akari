@@ -1024,9 +1024,13 @@ impl Windows {
     }
 
     fn deleted_since(&self, read_at: u64, message: &model::Message) -> bool {
-        self.deleted.iter().any(|&(number, channel, id)| {
-            number > read_at && channel == message.channel_id && id == message.id
-        })
+        // Numbered in order: only those after the read are looked at, none for a live message.
+        let since = self
+            .deleted
+            .partition_point(|(number, ..)| *number <= read_at);
+        self.deleted[since..]
+            .iter()
+            .any(|&(_, channel, id)| channel == message.channel_id && id == message.id)
     }
 
     #[cfg(test)]
