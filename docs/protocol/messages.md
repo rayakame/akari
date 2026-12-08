@@ -567,7 +567,11 @@ client was looked at in a network tab. Answers are read leniently.
 ### Before asking
 
 - Without `MessageActions::pin` (`unpin`): `PinError::Request(InvalidRequest)`, no request. A
-  message the pins list holds counts as pinned there, whatever an older copy of it says.
+  message a page or the gateway of this connection put in the pins list counts as pinned there,
+  whatever an older copy of it says, and one a complete list lacks as unpinned. After a new
+  session the list still shows the earlier connection's pins until its first page lands, but
+  they don't decide: until then the message's copy does, so a copy that says `pinned: false`
+  offers Pin, and an unpin asked for it is refused with `InvalidRequest`.
 - A pin or an unpin changes nothing in the store (D162): the gateway's MESSAGE_UPDATE flips
   the message's `pinned` and its place in the list, and CHANNEL_PINS_UPDATE the dot.
 
