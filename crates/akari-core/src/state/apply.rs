@@ -23,7 +23,7 @@ use super::types::{
 };
 use super::windows::{
     Answered, CachedMessages, CachedWindow, Cursor, LoadKind, LoadTicket, MessageWindow, Outgoing,
-    StarterFetch, WindowLimits, Windows,
+    StarterAsk, StarterFetch, WindowLimits, Windows,
 };
 use crate::gateway::{
     AvailableGuild, ChannelDelete, ChannelUpdate, DispatchEvent, GatewayGuild, GuildDelete,
@@ -2223,13 +2223,13 @@ impl State {
         self.windows.wanted_starter(thread).is_some()
     }
 
-    pub(crate) fn starter_to_fetch(&mut self, thread: ChannelId) -> Option<(ChannelId, MessageId)> {
+    pub(crate) fn starter_to_fetch(&mut self, thread: ChannelId) -> Option<StarterAsk> {
         self.windows.starter_to_fetch(thread)
     }
 
     pub(crate) fn settle_starter(
         &mut self,
-        thread: ChannelId,
+        ask: StarterAsk,
         mut fetch: StarterFetch,
         events: &mut Vec<StoreEvent>,
     ) {
@@ -2238,7 +2238,7 @@ impl State {
             self.put_threads_of(std::slice::from_ref(original), events);
         }
         self.windows
-            .settle_starter(thread, fetch, &self.entities.users, events);
+            .settle_starter(ask, fetch, &self.entities.users, events);
     }
 
     pub(crate) fn fail_starter(&mut self, thread: ChannelId, events: &mut Vec<StoreEvent>) {

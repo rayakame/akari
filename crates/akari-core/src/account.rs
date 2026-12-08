@@ -534,9 +534,10 @@ impl Shared {
     // Discord can send a thread's first message without the parent's message it started from.
     // A user account can't get one message, so it asks for the page of one around it.
     fn fetch_starter(self: &Arc<Self>, thread: ChannelId) {
-        let Some((channel, id)) = self.store.starter_to_fetch(thread) else {
+        let Some(ask) = self.store.starter_to_fetch(thread) else {
             return;
         };
+        let (channel, id) = (ask.channel, ask.message);
         let shared = self.clone();
         self.runtime.spawn(async move {
             let fetch = match shared
@@ -571,7 +572,7 @@ impl Shared {
                 },
                 "starter message fetched"
             );
-            shared.store.settle_starter(thread, fetch);
+            shared.store.settle_starter(ask, fetch);
         });
     }
 

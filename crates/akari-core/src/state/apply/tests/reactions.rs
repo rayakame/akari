@@ -405,13 +405,9 @@ fn copies() -> Vec<Copy> {
     let mut fetched = viewing(THREAD);
     apply(&mut fetched, "MESSAGE_CREATE", starter_row(false));
     let thread = Snowflake::new(THREAD);
-    assert!(fetched.starter_to_fetch(thread).is_some());
+    let ask = fetched.starter_to_fetch(thread).unwrap();
     let origin = page(&[message(ORIGIN, GENERAL)]).remove(0);
-    fetched.settle_starter(
-        thread,
-        StarterFetch::Found(Box::new(origin)),
-        &mut Vec::new(),
-    );
+    fetched.settle_starter(ask, StarterFetch::Found(Box::new(origin)), &mut Vec::new());
 
     let mut sent_along = viewing(THREAD);
     apply(&mut sent_along, "MESSAGE_CREATE", starter_row(true));

@@ -30,8 +30,8 @@ use super::types::{
 #[cfg(test)]
 use super::windows::DEFAULT_LIMITS;
 use super::windows::{
-    CachedMessages, CachedWindow, LoadKind, LoadTicket, MessageWindow, Outgoing, StarterFetch,
-    WindowLimits,
+    CachedMessages, CachedWindow, LoadKind, LoadTicket, MessageWindow, Outgoing, StarterAsk,
+    StarterFetch, WindowLimits,
 };
 use crate::backlog::Backlog;
 use crate::emoji::{EmojiVersion, Query};
@@ -502,16 +502,16 @@ impl Store {
 
     // The parent message to fetch for `thread`'s starter, if it's needed and not asked for yet.
     // Read first: a write for every page would bump `changes` and the cache's snapshots.
-    pub(crate) fn starter_to_fetch(&self, thread: ChannelId) -> Option<(ChannelId, MessageId)> {
+    pub(crate) fn starter_to_fetch(&self, thread: ChannelId) -> Option<StarterAsk> {
         if !self.read(|inner| inner.state.wants_starter(thread)) {
             return None;
         }
         self.write("starter", |inner, _| inner.state.starter_to_fetch(thread))
     }
 
-    pub(crate) fn settle_starter(&self, thread: ChannelId, fetch: StarterFetch) {
+    pub(crate) fn settle_starter(&self, ask: StarterAsk, fetch: StarterFetch) {
         self.write("starter", |inner, events| {
-            inner.state.settle_starter(thread, fetch, events);
+            inner.state.settle_starter(ask, fetch, events);
         });
     }
 

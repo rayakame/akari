@@ -468,6 +468,16 @@ pub(crate) struct Windows {
     // Deletes heard while a page or a starter's fetch runs, which may have read the message
     // before; let go once a delete comes with nothing running.
     deleted: Vec<(ChannelId, MessageId)>,
+    fetches: u64,
+}
+
+/// A thread's starter to fetch, and the fetch its answer settles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StarterAsk {
+    pub(crate) thread: ChannelId,
+    pub(crate) channel: ChannelId,
+    pub(crate) message: MessageId,
+    fetch: u64,
 }
 
 // `Some(None)`: Discord sent it along as deleted.
@@ -475,7 +485,8 @@ type Referenced = Option<Option<Box<model::Message>>>;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Starter {
-    Fetching,
+    // The fetch's number: only its own answer settles it.
+    Fetching(u64),
     Found(Arc<Message>),
     Gone,
     // A request that failed; the thread's next page asks again.
@@ -504,6 +515,7 @@ impl Windows {
             targets: ReplyTargets::default(),
             holds: HashMap::new(),
             deleted: Vec::new(),
+            fetches: 0,
         }
     }
 
@@ -534,8 +546,8 @@ impl Windows {
             Some(Starter::Found(message)) => StarterMessage::Loaded(fresh(message)),
             Some(Starter::Gone) => StarterMessage::Unavailable,
             Some(Starter::Failed) => StarterMessage::Failed,
-            Some(Starter::Fetching) | None if origin.is_none() => StarterMessage::Unavailable,
-            Some(Starter::Fetching) | None => StarterMessage::Loading,
+            Some(Starter::Fetching(_)) | None if origin.is_none() => StarterMessage::Unavailable,
+            Some(Starter::Fetching(_)) | None => StarterMessage::Loading,
         })
     }
 
@@ -590,26 +602,34 @@ impl Windows {
         let row = self.starter_row(thread)?;
         match self.starters.get(&thread) {
             None | Some(Starter::Failed) => Self::origin(row),
-            Some(Starter::Fetching | Starter::Found(_) | Starter::Gone) => None,
+            Some(Starter::Fetching(_) | Starter::Found(_) | Starter::Gone) => None,
         }
     }
 
     // Marks the fetch as running, so each thread's starter is asked for once.
-    pub(crate) fn starter_to_fetch(&mut self, thread: ChannelId) -> Option<(ChannelId, MessageId)> {
-        let origin = self.wanted_starter(thread)?;
-        self.starters.insert(thread, Starter::Fetching);
-        Some(origin)
+    pub(crate) fn starter_to_fetch(&mut self, thread: ChannelId) -> Option<StarterAsk> {
+        let (channel, message) = self.wanted_starter(thread)?;
+        self.fetches += 1;
+        self.starters
+            .insert(thread, Starter::Fetching(self.fetches));
+        Some(StarterAsk {
+            thread,
+            channel,
+            message,
+            fetch: self.fetches,
+        })
     }
 
     pub(crate) fn settle_starter(
         &mut self,
-        thread: ChannelId,
+        ask: StarterAsk,
         fetch: StarterFetch,
         users: &HashMap<UserId, Arc<User>>,
         events: &mut Vec<StoreEvent>,
     ) {
-        // Dropped with its thread meanwhile.
-        if !matches!(self.starters.get(&thread), Some(Starter::Fetching)) {
+        let thread = ask.thread;
+        // Dropped with its thread meanwhile, or asked for again since: another fetch's answer.
+        if self.starters.get(&thread) != Some(&Starter::Fetching(ask.fetch)) {
             return;
         }
         let settled = match fetch {
@@ -1705,7 +1725,7 @@ impl Windows {
             || self
                 .starters
                 .values()
-                .any(|starter| matches!(starter, Starter::Fetching));
+                .any(|starter| matches!(starter, Starter::Fetching(_)));
         if running {
             self.deleted.push((channel_id, id));
         } else {
@@ -1740,7 +1760,7 @@ impl Windows {
             .filter(|(thread, starter)| match starter {
                 Starter::Found(message) => message.channel_id == channel && message.id == id,
                 // A late answer may have read the message before the delete.
-                Starter::Fetching => {
+                Starter::Fetching(_) => {
                     self.starter_row(**thread).and_then(|row| Self::origin(row))
                         == Some((channel, id))
                 }

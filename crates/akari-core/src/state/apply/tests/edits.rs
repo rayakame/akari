@@ -187,13 +187,9 @@ fn copies() -> Vec<Copy> {
 
     let mut fetched = viewing(THREAD);
     apply(&mut fetched, "MESSAGE_CREATE", starter_row(None));
-    assert!(fetched.starter_to_fetch(id(THREAD)).is_some());
+    let ask = fetched.starter_to_fetch(id(THREAD)).unwrap();
     let origin = wire(&mine(ORIGIN, GENERAL));
-    fetched.settle_starter(
-        id(THREAD),
-        StarterFetch::Found(Box::new(origin)),
-        &mut Vec::new(),
-    );
+    fetched.settle_starter(ask, StarterFetch::Found(Box::new(origin)), &mut Vec::new());
 
     let mut sent_along = viewing(THREAD);
     apply(
@@ -410,14 +406,10 @@ fn a_starter_fetched_while_a_save_waits_shows_the_saved_text() {
     }
     state.view_channel(id(THREAD), &mut Vec::new());
     apply(state, "MESSAGE_CREATE", starter_row(None));
-    assert!(state.starter_to_fetch(id(THREAD)).is_some());
+    let ask = state.starter_to_fetch(id(THREAD)).unwrap();
 
     let origin = wire(&mine(ORIGIN, GENERAL));
-    state.settle_starter(
-        id(THREAD),
-        StarterFetch::Found(Box::new(origin)),
-        &mut Vec::new(),
-    );
+    state.settle_starter(ask, StarterFetch::Found(Box::new(origin)), &mut Vec::new());
 
     assert_eq!(starter_text(state), "saved");
 }
@@ -427,7 +419,7 @@ fn a_starter_fetched_while_a_save_waits_shows_the_saved_text() {
 fn a_starter_whose_message_is_deleted_while_it_is_fetched_is_unavailable() {
     let mut state = viewing(THREAD);
     apply(&mut state, "MESSAGE_CREATE", starter_row(None));
-    assert!(state.starter_to_fetch(id(THREAD)).is_some());
+    let ask = state.starter_to_fetch(id(THREAD)).unwrap();
 
     let events = apply(
         &mut state,
@@ -438,11 +430,7 @@ fn a_starter_whose_message_is_deleted_while_it_is_fetched_is_unavailable() {
     assert_eq!(events, [updated(STARTER_ROW)]);
     assert_eq!(starter_text(&state), "(unavailable)");
     let origin = wire(&mine(ORIGIN, GENERAL));
-    state.settle_starter(
-        id(THREAD),
-        StarterFetch::Found(Box::new(origin)),
-        &mut Vec::new(),
-    );
+    state.settle_starter(ask, StarterFetch::Found(Box::new(origin)), &mut Vec::new());
     assert_eq!(starter_text(&state), "(unavailable)");
 }
 
@@ -529,7 +517,7 @@ fn a_thread_page_read_before_its_starters_delete_lands_after_many_deletes_unavai
 fn a_starter_fetched_before_its_delete_without_its_row_comes_back_unavailable() {
     let mut state = viewing(THREAD);
     apply(&mut state, "MESSAGE_CREATE", starter_row(None));
-    assert!(state.starter_to_fetch(id(THREAD)).is_some());
+    let ask = state.starter_to_fetch(id(THREAD)).unwrap();
     apply(
         &mut state,
         "MESSAGE_DELETE",
@@ -542,12 +530,37 @@ fn a_starter_fetched_before_its_delete_without_its_row_comes_back_unavailable() 
     );
 
     let origin = wire(&mine(ORIGIN, GENERAL));
+    state.settle_starter(ask, StarterFetch::Found(Box::new(origin)), &mut Vec::new());
+    apply(&mut state, "MESSAGE_CREATE", starter_row(None));
+
+    assert_eq!(starter_text(&state), "(unavailable)");
+}
+
+// The thread was let go and opened again while the first fetch ran; its message went between.
+#[test]
+fn a_starter_fetch_from_before_the_thread_was_let_go_settles_nothing_of_a_later_one() {
+    let mut state = viewing(THREAD);
+    apply(&mut state, "MESSAGE_CREATE", starter_row(None));
+    let first = state.starter_to_fetch(id(THREAD)).unwrap();
+    for other in 0..10 {
+        state.view_channel(id(900 + other), &mut Vec::new());
+    }
+    apply(
+        &mut state,
+        "MESSAGE_DELETE",
+        json!({"id": ORIGIN.to_string(), "channel_id": GENERAL.to_string()}),
+    );
+    state.view_channel(id(THREAD), &mut Vec::new());
+    apply(&mut state, "MESSAGE_CREATE", starter_row(None));
+    let second = state.starter_to_fetch(id(THREAD)).unwrap();
+
+    let origin = wire(&mine(ORIGIN, GENERAL));
     state.settle_starter(
-        id(THREAD),
+        first,
         StarterFetch::Found(Box::new(origin)),
         &mut Vec::new(),
     );
-    apply(&mut state, "MESSAGE_CREATE", starter_row(None));
+    state.settle_starter(second, StarterFetch::Gone, &mut Vec::new());
 
     assert_eq!(starter_text(&state), "(unavailable)");
 }
