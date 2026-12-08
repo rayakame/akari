@@ -283,7 +283,7 @@ struct Loaded {
 }
 
 async fn loaded(messages: Vec<Value>, edit: impl FnOnce(&mut Value)) -> Loaded {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     Mock::given(path(MESSAGES))
         .and(query_param("limit", "50"))
         .respond_with(ResponseTemplate::new(200).set_body_json(Value::Array(messages)))

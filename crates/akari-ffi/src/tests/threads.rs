@@ -164,7 +164,7 @@ async fn loaded_answering(
     newest_first: Vec<Value>,
     general: Option<ResponseTemplate>,
 ) -> Loaded {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     Mock::given(path(format!("/api/v9/channels/{}/messages", channel.get())))
         .respond_with(ResponseTemplate::new(200).set_body_json(Value::Array(newest_first)))
         .mount(&server)
@@ -401,7 +401,7 @@ async fn a_starter_whose_fetch_failed_reads_failed() {
 const ARCHIVED: ChannelId = ChannelId::new(300_000_000_000_000_040);
 
 async fn online_answering(answer: ResponseTemplate) -> Loaded {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     Mock::given(path(format!("/api/v9/channels/{}", ARCHIVED.get())))
         .respond_with(answer)
         .mount(&server)
@@ -478,7 +478,7 @@ async fn an_unavailable_thread_reaches_the_subscription_and_the_read() {
 // A split view the host remembers from an earlier session, deleted meanwhile.
 #[tokio::test]
 async fn a_checked_thread_discord_refuses_leaves_the_store() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     Mock::given(path(format!("/api/v9/channels/{}", THREAD.get())))
         .respond_with(
             ResponseTemplate::new(404).set_body_json(json!({"code": 10003, "message": "Unknown"})),
@@ -536,7 +536,7 @@ async fn the_latest_message_read_gives_the_threads_newest() {
 
 #[tokio::test]
 async fn leaving_and_joining_cross_the_boundary() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     let member = format!("/api/v9/channels/{}/thread-members/@me", THREAD.get());
     for verb in ["DELETE", "POST"] {
         Mock::given(method(verb))
@@ -581,7 +581,7 @@ const SEARCH_PATH: &str = "/api/v9/channels/300000000000000002/threads/search";
 const OLD: ChannelId = ChannelId::new(300_000_000_000_000_041);
 
 async fn searching(answer: Value) -> (Arc<Account>, MockServer, WebSocketStream<TcpStream>) {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     Mock::given(method("GET"))
         .and(path(SEARCH_PATH))
         .respond_with(ResponseTemplate::new(200).set_body_json(answer))
@@ -734,7 +734,7 @@ const NEW: ChannelId = ChannelId::new(300_000_000_000_000_077);
 async fn creating(
     answer: ResponseTemplate,
 ) -> (Arc<Account>, MockServer, WebSocketStream<TcpStream>) {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     Mock::given(method("POST"))
         .and(path(THREADS_PATH))
         .respond_with(answer)

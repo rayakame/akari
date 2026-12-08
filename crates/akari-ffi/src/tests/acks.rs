@@ -21,7 +21,7 @@ struct Online {
 }
 
 async fn online_acking() -> Online {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"token": null})))
         .mount(&server)

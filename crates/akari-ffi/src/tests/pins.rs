@@ -34,7 +34,7 @@ fn message_json() -> Value {
 }
 
 async fn pinning() -> Pinning {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     let gateway = FakeGateway::start().await;
     let account = gateway
         .client_with_api(&format!("{}/api/v9/", server.uri()))
@@ -214,7 +214,7 @@ async fn a_page_on_its_way_reads_loading() {
         .answer(
             "GET",
             "/pins$",
-            listed(false).set_delay(Duration::from_secs(10)),
+            listed(false).set_delay(Duration::from_secs(1)),
         )
         .await;
     let account = Arc::clone(&pinning.account);
@@ -223,7 +223,8 @@ async fn a_page_on_its_way_reads_loading() {
     pinning.pins_changed().await;
 
     assert_eq!(pinning.pins().state, PinsState::Loading);
-    loading.abort();
+    // Akari's runtime runs the load past an abort: it ends here, while this test has the server.
+    loading.await.unwrap().unwrap();
     pinning.account.close();
 }
 

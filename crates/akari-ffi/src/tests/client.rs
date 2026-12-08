@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use akari_core::model::UserId;
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
 use super::support::{
     Call, MemoryStore, USER, block_on, host, local_client, rest_endpoints, token,
@@ -95,7 +95,7 @@ fn host_store_errors_keep_their_kind() {
 
 #[tokio::test]
 async fn forget_account_deletes_the_token_without_a_request() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     Mock::given(wiremock::matchers::any())
         .respond_with(ResponseTemplate::new(200))
         .expect(0)

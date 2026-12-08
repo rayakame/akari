@@ -94,12 +94,18 @@ pub fn poll_once<F: Future + ?Sized>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
 }
 
+// Unpooled, unlike `MockServer::start`: a request a finished test's account still sends can't
+// reach a server another test got from the pool.
+pub async fn mock_server() -> wiremock::MockServer {
+    wiremock::MockServer::builder().start().await
+}
+
 // A REST server that already answers the fingerprint request logins start with.
 pub async fn rest_server() -> wiremock::MockServer {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, ResponseTemplate};
 
-    let server = wiremock::MockServer::start().await;
+    let server = mock_server().await;
     Mock::given(method("GET"))
         .and(path("/api/v9/experiments"))
         .respond_with(

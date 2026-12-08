@@ -34,7 +34,7 @@ struct Reacting {
 
 // Online with Mira's message in #general's list.
 async fn reacting() -> Reacting {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     let gateway = FakeGateway::start().await;
     let account = gateway
         .client_with_api(&format!("{}/api/v9/", server.uri()))
