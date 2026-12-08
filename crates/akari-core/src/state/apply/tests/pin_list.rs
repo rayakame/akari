@@ -1723,3 +1723,20 @@ fn an_earlier_connections_pin_doesnt_outrank_a_copy_loaded_since() {
     assert_eq!(listed(&state), [3, 2, 1]);
     assert!(actions.pin && !actions.unpin, "{actions:?}");
 }
+
+// Discord's clock ahead of this device's: the older pin's time names it after the newer one's.
+#[test]
+fn naming_a_gateway_pin_keeps_the_newer_ones_no_older_than_it() {
+    let mut state = ready_state();
+    load(&mut state, PinsLoad::First, &[pin(3, 3)], false);
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    for message_id in [10, 11] {
+        apply(&mut state, "MESSAGE_CREATE", message(message_id, GENERAL));
+        whole(&mut state, message_id, true, "pinned");
+    }
+
+    last_pin(&mut state, 1_000_000);
+
+    assert_eq!(listed(&state), [11, 10, 3]);
+    assert!(pinned_at(&state, 11) >= pinned_at(&state, 10));
+}

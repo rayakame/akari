@@ -621,12 +621,13 @@ kind of channel (`PIN_LIMIT`).
 - **A new pin** (`pinned: true` for a message the list lacks) goes to the front when a copy the
   store holds (a window's, a held message, a viewed thread's starter) said it wasn't pinned, or
   when the list is complete (every page of this connection loaded, the last with `has_more:
-  false`); else it waits for its page,
-  being an older pin edited on a page not loaded yet, or a message the store has no copy of.
+  false`); else it waits for its page, being an older pin edited on a page not loaded yet, or a
+  message the store has no copy of.
   *Akari:* the official client puts every pinned update it lacks at the front, an edit of an old
   pin too. Its time is this device's clock, never before the newest pin, until the channel's
   newest pin time names it: CHANNEL_PINS_UPDATE before or after the update, a newer time naming
-  the oldest such pin first, as the pins came.
+  the oldest such pin first, as the pins came; the pins that came after it never show an
+  earlier time than the one it was named.
 - **Changes while a page loads** are put over it, like a history page's: an update unless the
   page has a newer edit, a delete, an unpin, a reaction (a copy that was current, the list's or a
   window's, gives its counts; else the reaction is applied once). A pin placed by the gateway

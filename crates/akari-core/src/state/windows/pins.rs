@@ -401,14 +401,18 @@ impl Windows {
         let Some(time) = last_pin.filter(|time| newer(*time, list.newest)) else {
             return;
         };
-        if let Some(pin) = list
-            .items
-            .iter_mut()
-            .rev()
-            .find(|pin| pin.live && !pin.named)
-        {
+        let index = list.items.iter().rposition(|pin| pin.live && !pin.named);
+        let split = index.map(|index| list.items.split_at_mut(index));
+        if let Some((newer, [pin, ..])) = split {
             pin.pinned_at = time;
             pin.named = true;
+            // The unnamed pins before it came later: this device's clock may have put them earlier.
+            for pin in newer
+                .iter_mut()
+                .filter(|pin| !pin.named && pin.pinned_at < time)
+            {
+                pin.pinned_at = time;
+            }
             list.newest = Some(time);
             events.push(StoreEvent::PinsChanged {
                 channel_id: channel,
