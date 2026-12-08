@@ -524,6 +524,34 @@ fn a_thread_page_read_before_its_starters_delete_lands_after_many_deletes_unavai
     assert_eq!(starter_text(&state), "(unavailable)");
 }
 
+// The starter row went while its fetch ran, so the delete found no row that shows it.
+#[test]
+fn a_starter_fetched_before_its_delete_without_its_row_comes_back_unavailable() {
+    let mut state = viewing(THREAD);
+    apply(&mut state, "MESSAGE_CREATE", starter_row(None));
+    assert!(state.starter_to_fetch(id(THREAD)).is_some());
+    apply(
+        &mut state,
+        "MESSAGE_DELETE",
+        json!({"id": STARTER_ROW.to_string(), "channel_id": THREAD.to_string()}),
+    );
+    apply(
+        &mut state,
+        "MESSAGE_DELETE",
+        json!({"id": ORIGIN.to_string(), "channel_id": GENERAL.to_string()}),
+    );
+
+    let origin = wire(&mine(ORIGIN, GENERAL));
+    state.settle_starter(
+        id(THREAD),
+        StarterFetch::Found(Box::new(origin)),
+        &mut Vec::new(),
+    );
+    apply(&mut state, "MESSAGE_CREATE", starter_row(None));
+
+    assert_eq!(starter_text(&state), "(unavailable)");
+}
+
 #[test]
 fn an_edit_from_the_gateway_reaches_a_fetched_starter_and_tells_its_row() {
     let mut copy = copies().remove(3);

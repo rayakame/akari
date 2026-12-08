@@ -465,8 +465,8 @@ pub(crate) struct Windows {
     targets: ReplyTargets,
     // The message each channel's pending reply answers: its target stays without the window.
     holds: HashMap<ChannelId, MessageId>,
-    // Deletes heard while a page loads, which may have read the message before; let go once a
-    // delete comes with nothing loading.
+    // Deletes heard while a page or a starter's fetch runs, which may have read the message
+    // before; let go once a delete comes with nothing running.
     deleted: Vec<(ChannelId, MessageId)>,
 }
 
@@ -613,6 +613,11 @@ impl Windows {
             return;
         }
         let settled = match fetch {
+            StarterFetch::Found(message)
+                if self.deleted.contains(&(message.channel_id, message.id)) =>
+            {
+                Starter::Gone
+            }
             StarterFetch::Found(mut message) => {
                 let referenced = message.referenced_message.take();
                 let found = Arc::new(Message::from_wire(*message, &mut |user| {
@@ -1696,7 +1701,12 @@ impl Windows {
     ) {
         self.targets.delete(channel_id, id, events);
         self.starters_gone(channel_id, id, events);
-        if self.windows.values().any(|window| window.loading > 0) {
+        let running = self.windows.values().any(|window| window.loading > 0)
+            || self
+                .starters
+                .values()
+                .any(|starter| matches!(starter, Starter::Fetching));
+        if running {
             self.deleted.push((channel_id, id));
         } else {
             self.deleted.clear();
