@@ -889,6 +889,26 @@ fn an_update_older_than_a_settled_saves_answer_leaves_the_saved_text() {
     assert_eq!(text(&state, GENERAL, 10), "newer");
 }
 
+// The save's echo came, then another device's edit; the user saves the same text over that one.
+#[test]
+fn a_save_again_over_another_devices_edit_while_the_first_runs_is_asked_again() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "mine");
+    asked(&mut state, GENERAL, 10);
+    update(&mut state, GENERAL, 10, "mine", EARLIER);
+    update(&mut state, GENERAL, 10, "elsewhere", LATER);
+    assert_eq!(text(&state, GENERAL, 10), "elsewhere");
+
+    let (wanted, _) = save(&mut state, GENERAL, 10, "mine");
+
+    assert!(wanted.unwrap().changed);
+    assert_eq!(text(&state, GENERAL, 10), "mine");
+    let first = edited(10, GENERAL, "mine", EARLIER);
+    let (outcome, _) = answer(&mut state, GENERAL, 10, Ok(Some(first)));
+    assert!(matches!(outcome, EditOutcome::Again));
+    assert_eq!(asked(&mut state, GENERAL, 10), "mine");
+}
+
 // An echo the HTTP answer overtook is older than it: it never brings back an older text.
 #[test]
 fn a_late_echo_older_than_an_answer_never_undoes_it() {

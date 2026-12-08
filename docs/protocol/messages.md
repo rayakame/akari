@@ -452,7 +452,8 @@ Akari shows the saved text at once and keeps it when Discord refuses.
   the row's `MessageUpdated` says so.
 - **One request at a time per message, the latest save wins.** A save while one runs replaces
   it; the earlier call answers `Ok`. When an answer comes, the newest save is asked for if
-  Discord doesn't have it yet; a save back to the text Discord has before anything was asked
+  Discord doesn't have it yet, also when it is the text on its way but another device's edit
+  showed since; a save back to the text Discord has before anything was asked
   ends the edit without a request.
 - **The answer or the gateway, whichever comes first**, ends `Pending`: a MESSAGE_UPDATE whose
   text is the saved one, or Discord's 2xx. The answer is put on the copies when it is at least

@@ -69,6 +69,8 @@ struct OwnEdit {
     asked: Option<Asked>,
     // The gateway showed `want`: the copies show what it says from then on.
     shown: bool,
+    // Saved while a request ran: its answer can't end the edit, the next ask decides.
+    resaved: bool,
     failed: Option<EditError>,
 }
 
@@ -172,6 +174,7 @@ impl Edits {
                 answer: None,
                 asked: None,
                 shown: false,
+                resaved: false,
                 failed: None,
             });
             return Saved {
@@ -187,11 +190,14 @@ impl Edits {
                 show: None,
             };
         }
-        let changed = own.failed.is_some() || *own.want != *content;
+        // The copies show another device's edit since the gateway showed the saved text.
+        let over_discord = own.shown && *own.discord != *content;
+        let changed = own.failed.is_some() || *own.want != *content || over_discord;
         if changed {
             own.failed = None;
             own.want = content.into();
             own.shown = false;
+            own.resaved |= own.asked.is_some();
         }
         Saved {
             changed,
@@ -211,6 +217,7 @@ impl Edits {
         if own.want == own.sent && own.want == own.discord {
             return Ask::Settled(self.edits.remove(index).settled());
         }
+        own.resaved = false;
         own.asked = Some(Asked {
             content: own.want.clone(),
             seen: false,
@@ -252,7 +259,7 @@ impl Edits {
                     None => {}
                 }
                 own.sent = asked.content;
-                if own.want != own.sent {
+                if own.want != own.sent || own.resaved {
                     return EditOutcome::Again;
                 }
                 if let Some(edited) = own.edited {
