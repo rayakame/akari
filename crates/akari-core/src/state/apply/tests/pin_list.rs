@@ -1918,3 +1918,16 @@ fn a_pinned_message_that_started_a_thread_the_store_lacked_views_it() {
             .view_thread
     );
 }
+
+// A history row's counts may be older than the page (reactions while Akari was away).
+#[test]
+fn a_page_keeps_its_counts_where_no_reaction_came_while_it_loaded() {
+    let mut state = ready_state();
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    apply(&mut state, "MESSAGE_CREATE", pinned(3, GENERAL));
+    let (ask, _) = begin(&mut state, PinsLoad::First);
+
+    finish(&mut state, ask.unwrap(), &[counted(3, 3)], false);
+
+    assert_eq!(fires(&state, 3), 1);
+}

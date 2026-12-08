@@ -635,9 +635,11 @@ kind of channel (`PIN_LIMIT`).
   gateway places to take it; one still waiting may be a pin the list lacks, so the list stays
   behind (`NotLoaded`) until a first page lands, also once a later pin is named.
 - **Changes while a page loads** are put over it, like a history page's: an update unless the
-  page has a newer edit, a delete, an unpin, a reaction (a copy that was current, the list's or a
-  window's, gives its counts; else the reaction is applied once). A pin placed by the gateway
-  meanwhile stays when the page lacks it: the page predates it.
+  page has a newer edit, a delete, an unpin, a reaction (for a message a reaction reached
+  meanwhile, a copy that was current, the list's or a window's, gives its counts, else the
+  reaction is applied once; every other message keeps the page's counts, newer than a history
+  row a new session left unreconciled). A pin placed by the gateway meanwhile stays when the
+  page lacks it: the page predates it.
 - **A new session** leaves every list shown and `NotLoaded`; a page asked before it is dropped,
   and the reload reconciles page by page, the pins further down shown until a page reaches them.
   *Akari:* the official client empties its pins cache on a new connection.

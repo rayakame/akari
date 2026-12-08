@@ -608,11 +608,21 @@ impl Windows {
 }
 
 // A copy that was current counted every reaction since; the page may or may not have them.
+// Only for a message a reaction reached while the page loaded: the page is newer than any other
+// copy, a history row unreconciled since a new session too.
 fn take_current_reactions(
     list: &PinsList,
     window: Option<&Window>,
     page: &mut [Pin],
 ) -> HashSet<MessageId> {
+    let reacted: HashSet<MessageId> = list
+        .missed
+        .iter()
+        .filter_map(|missed| match missed {
+            Missed::Reacted(id, _) => Some(*id),
+            _ => None,
+        })
+        .collect();
     let current = |id: MessageId| -> Option<Option<Arc<[Reaction]>>> {
         let listed = list
             .items
@@ -632,7 +642,10 @@ fn take_current_reactions(
         })
     };
     let mut took = HashSet::new();
-    for pin in page {
+    for pin in page
+        .iter_mut()
+        .filter(|pin| reacted.contains(&pin.message.id))
+    {
         if let Some(reactions) = current(pin.message.id) {
             if reactions != pin.message.reactions {
                 pin.message = Arc::new(Message {
