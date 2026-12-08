@@ -360,8 +360,13 @@ async fn each_refusal_is_told_apart() {
 
         let err = outcome.expect_err("refused");
         assert!(expected(&err), "case {index}: {err:?}");
-        assert_eq!(online.text(), "hi", "case {index}");
-        assert!(online.edit().starts_with("failed"), "case {index}");
+        if matches!(err, EditError::Deleted) {
+            assert_eq!(online.text(), "(gone)", "case {index}");
+            assert_eq!(online.edit(), "none", "case {index}");
+        } else {
+            assert_eq!(online.text(), "hi", "case {index}");
+            assert!(online.edit().starts_with("failed"), "case {index}");
+        }
         assert_eq!(online.lines().await.len(), 1, "case {index}: asked once");
     }
 }

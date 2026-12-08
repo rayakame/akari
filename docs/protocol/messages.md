@@ -480,7 +480,7 @@ Akari shows the saved text at once and keeps it when Discord refuses.
 | 400, code 200000, 200001 or 200002 (AutoMod) | the old text with "(reverted)" and a notice with Discord's message | `MessageBlocked { reason }`, Discord's message |
 | 429, code 20022 | alert "You are being rate limited." / "To keep announcements speedy, published messages can only be edited 3 times per hour. Please try again in {minutes} minute(s)." | `TooManyEdits { retry_after }`, at once |
 | 403 (50005 someone else's, 50001, 50013, any other) | nothing shown | `Forbidden` |
-| 10008 | nothing shown | `Deleted` |
+| 10008 | nothing shown | `Deleted`; the message leaves every copy, as for a delete's 10008 |
 | 429 | waits `Retry-After` and asks again | `RateLimited { retry_after }` after the one retry |
 | 400, 50035 with `BASE_TYPE_MAX_LENGTH` on `content` | (refused before asking) | `Request(TooLong { limit })` |
 | anything else | nothing shown | `Request(RequestError)` |

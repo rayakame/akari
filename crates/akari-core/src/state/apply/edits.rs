@@ -162,6 +162,11 @@ impl State {
         let answered = self.edits.answered(channel, message, outcome);
         match &answered {
             EditOutcome::Done(settled) => self.show_settled(channel, message, settled, events),
+            // The gateway's MESSAGE_DELETE may have been missed; the thread's count waits for it.
+            EditOutcome::Refused(EditError::Deleted, ..) => {
+                self.remove_messages(channel, &[message], false, events);
+                return answered;
+            }
             EditOutcome::Refused(_, text, gone) => {
                 self.show_content(channel, message, text, events);
                 if let Some((channel, message)) = *gone {

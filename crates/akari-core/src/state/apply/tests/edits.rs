@@ -859,12 +859,30 @@ fn an_answer_that_isnt_a_message_leaves_the_saved_text() {
     assert_eq!(events, [updated(10)], "no longer pending");
 }
 
+// Discord's 10008 may be the first word of a delete the gateway's dispatch didn't bring.
+#[test]
+fn an_edit_refused_as_deleted_takes_the_message_away() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "saved");
+    asked(&mut state, GENERAL, 10);
+
+    let (outcome, events) = answer(&mut state, GENERAL, 10, Err(EditError::Deleted));
+
+    assert!(matches!(
+        outcome,
+        EditOutcome::Refused(EditError::Deleted, ..)
+    ));
+    assert_eq!(events, ["MessageDeleted(10)"]);
+    assert_eq!(text(&state, GENERAL, 10), "(gone)");
+    assert_eq!(edit_of(&state, GENERAL, 10), "none");
+}
+
 #[test]
 fn a_refused_edit_keeps_the_saved_text_until_saved_again_or_dismissed() {
     let mut state = general();
     save(&mut state, GENERAL, 10, "saved");
     asked(&mut state, GENERAL, 10);
-    let (_, events) = answer(&mut state, GENERAL, 10, Err(EditError::Deleted));
+    let (_, events) = answer(&mut state, GENERAL, 10, Err(EditError::Forbidden));
     assert_eq!(events, [updated(10)]);
 
     update(&mut state, GENERAL, 10, "elsewhere", LATER);
@@ -875,7 +893,7 @@ fn a_refused_edit_keeps_the_saved_text_until_saved_again_or_dismissed() {
     );
     assert_eq!(
         edit_of(&state, GENERAL, 10),
-        "failed \"saved\": the message was deleted"
+        "failed \"saved\": editing this message isn't allowed"
     );
 
     let mut events = Vec::new();

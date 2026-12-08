@@ -101,7 +101,7 @@ The text is trimmed of spaces and line breaks at both ends, then:
   permission, a rate limit, a lost connection or a server problem. The official client loses
   the text on every refusal but AutoMod's, and shows nothing.*
 - *A refusal because the message was deleted opens nothing: there is nothing left to save to,
-  and the row goes with the gateway's delete.*
+  and the row goes at once, as for a delete.*
 - *A refusal waits while another edit is open in the channel and opens once that one ends; one
   that comes while the channel isn't shown opens when it is. That holds too for a refusal
   before asking (no connection), of which the core keeps no record.*
