@@ -19,6 +19,9 @@ final class Drafts {
     var refusalWaits: ((ChannelId) -> Void)?
     // Refusals the editor took; a row read before the core forgot them still shows them.
     var takenRefusals: Set<MessageId> = []
+    // The channel each message was last saved from: its refusal opens there, not in another
+    // list that shows the message too (a parent's row and a thread's starter row).
+    var savedIn: [MessageId: ChannelId] = [:]
     var editOpenings = 0
 
     subscript(channel: ChannelId) -> String {

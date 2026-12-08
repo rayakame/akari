@@ -875,6 +875,44 @@ final class EditModelTests {
         #expect(list.editor.editing == nil)
     }
 
+    // The parent's row and the thread's starter row show the same message; the thread saved.
+    @Test
+    func aStarterRowsRefusalOpensInThePaneThatSaved() async throws {
+        store.update { state in
+            state.show(message(7, in: 10, content: "the start"))
+            state.windows[id(10)] = window([7, 100, 101, 102, 103])
+            state.allow(editing(), message: 7, in: 10)
+            state.channels[id(31)] = thread(31, in: 10)
+            state.show(message(31, in: 31, kind: .threadStarterMessage))
+            state.windows[id(31)] = window([31], oldest: true)
+            state.starters[id(31)] = .loaded(message: message(7, in: 10, content: "the start"))
+            state.allow(editing(), message: 31, in: 31)
+        }
+        let parent = list()
+        let split = list(31)
+        split.editor.start(try row(31, in: split))
+        split.editor.text = "changed"
+        account.holdEdits.withLock { $0 = true }
+        split.editor.save()
+        let saving = split.editor.saving
+        await account.editReplies.pulled(1)
+
+        store.update { state in
+            var refused = message(7, in: 10, content: "the start")
+            refused.edit = .failed(content: "changed", error: .Forbidden)
+            state.show(refused)
+            state.starters[id(31)] = .loaded(message: refused)
+        }
+        parent.apply(updated(7))
+        split.apply(updated(31, in: 31))
+
+        #expect(parent.editor.editing == nil, "the parent didn't save it")
+        #expect(split.editor.editing?.messageId == id(31))
+        #expect(split.editor.text == "changed")
+        account.editReplies.send(())
+        await finished(saving)
+    }
+
     // The parent's message went while the save was on its way; a refusal other than 10008 came.
     @Test
     func aRefusalForAStarterRowWhoseMessageWentOpensNothing() async throws {

@@ -218,6 +218,7 @@ public final class EditModel {
         drafts.saves += 1
         let token = drafts.saves
         drafts.unansweredSaves[own.id] = token
+        drafts.savedIn[shown.id] = channelId
         drafts.takenRefusals.remove(own.id)
         drafts.thrownRefusals[own.id] = nil
         saving = Task { [weak self, account, drafts, channelId] in
@@ -320,7 +321,7 @@ public final class EditModel {
             return nil
         }
         if case .failed(let content, let error) = row.shown.edit, !drafts.takenRefusals.contains(id),
-            !Self.deleted(error)
+            !Self.deleted(error), drafts.savedIn[row.shown.id].map({ $0 == channelId }) ?? true
         {
             return (content, error)
         }
@@ -336,6 +337,7 @@ public final class EditModel {
         drafts.unansweredSaves[row.message.id] = nil
         drafts.thrownRefusals[row.message.id] = nil
         drafts.takenRefusals.insert(row.message.id)
+        drafts.savedIn[row.shown.id] = nil
         open(row.message.id, text: content, problem: .refused(error))
         account.dismissEdit(channelId: row.shown.channelId, messageId: row.shown.id)
     }
