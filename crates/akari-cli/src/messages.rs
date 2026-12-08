@@ -1591,21 +1591,38 @@ mod tests {
         assert_eq!(lines.len(), 12, "{lines:?}");
     }
 
+    async fn pages_asked(server: &MockServer) -> usize {
+        let received = server.received_requests().await.unwrap();
+        received
+            .iter()
+            .filter(|request| request.url.path().ends_with("/pins"))
+            .count()
+    }
+
+    // As when the pins a page brought went while it loaded: no new row, but Discord's boundary moved.
     #[tokio::test]
-    async fn a_page_that_adds_no_pin_ends_the_listing() {
+    async fn a_page_that_adds_no_row_goes_on_while_discord_has_more() {
         let server = MockServer::start().await;
 
-        let lines = pins_answered(&server, GENERAL, one_a_page(|_| (100, true)))
+        let lines = pins_answered(&server, GENERAL, one_a_page(|page| (100, page < 3)))
             .await
             .unwrap();
 
         assert_eq!(lines.len(), 1, "{lines:?}");
-        let received = server.received_requests().await.unwrap();
-        let pages = received
-            .iter()
-            .filter(|request| request.url.path().ends_with("/pins"))
-            .count();
-        assert_eq!(pages, 2);
+        assert_eq!(pages_asked(&server).await, 4);
+    }
+
+    #[tokio::test]
+    async fn a_page_that_doesnt_move_back_from_where_it_was_asked_ends_the_listing() {
+        let server = MockServer::start().await;
+        let answer = ResponseTemplate::new(200).set_body_json(json!({
+            "items": [pinned(100, "2026-10-02T09:30:00+00:00")], "has_more": true,
+        }));
+
+        let lines = pins_answered(&server, GENERAL, answer).await.unwrap();
+
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(pages_asked(&server).await, 2);
     }
 
     #[tokio::test]

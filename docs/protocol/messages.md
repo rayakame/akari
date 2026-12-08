@@ -655,8 +655,9 @@ meanwhile, unlike a message's ack.
 
 ### akari-cli
 
-`akari-cli pins <channel>` lists every page, each pin as `pinned <time UTC>` before the message's
-line; `akari-cli pin <channel> <message>` and `unpin` load the message, then pin or unpin it.
+`akari-cli pins <channel>` lists every page while the list has more (it stops early only where
+paging can't go on: a page that doesn't move back from where it was asked), each pin as `pinned
+<time UTC>` before the message's line; `akari-cli pin <channel> <message>` and `unpin` load the message, then pin or unpin it.
 
 ## Live messages
 
