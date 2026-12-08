@@ -1997,6 +1997,32 @@ fn a_page_newer_than_the_edit_a_save_settled_on_keeps_its_own() {
     assert_eq!(text(&state, GENERAL, 10), "newest");
 }
 
+// An Around page fills no box; the sync's newest message comes while a save of it waits.
+#[test]
+fn a_thread_sync_while_a_save_waits_shows_the_saved_text_in_the_box() {
+    let mut state = viewing(THREAD);
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(id(THREAD), LoadKind::Around(id(10)), 1, &mut events)
+        .unwrap();
+    state.finish_load(ticket, vec![wire(&mine(10, THREAD))], true, &mut events);
+    assert!(state.latest_message(id(THREAD)).is_none());
+    save(&mut state, THREAD, 10, "saved");
+    asked(&mut state, THREAD, 10);
+
+    apply(
+        &mut state,
+        "THREAD_LIST_SYNC",
+        json!({
+            "guild_id": G1.to_string(), "threads": [], "members": [],
+            "most_recent_messages": [mine(10, THREAD)],
+        }),
+    );
+
+    let latest = state.latest_message(id(THREAD)).expect("the box's message");
+    assert_eq!(&*latest.content, "saved");
+}
+
 // Without the target in the page, the reply line has only the copy inside the reply.
 #[test]
 fn a_page_of_only_a_reply_loaded_while_a_save_of_its_target_waits_shows_the_saved_text() {

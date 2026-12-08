@@ -1251,8 +1251,11 @@ impl State {
                 self.set_membership(thread, Some(ThreadMembership::from_wire(member)), events);
             }
         }
-        for message in &sync.most_recent_messages {
-            if self.note_latest(message) {
+        for mut message in sync.most_recent_messages {
+            if !self.edits.is_empty() {
+                self.show_saved_text(&mut message);
+            }
+            if self.note_latest(&message) {
                 self.reread_boxes(message.channel_id, events);
             }
         }
