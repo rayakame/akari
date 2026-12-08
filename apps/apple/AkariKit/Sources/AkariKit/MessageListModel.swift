@@ -439,13 +439,18 @@ public final class MessageListModel {
     /// Up arrow in an empty composer: edits the newest loaded message the user may edit, wherever
     /// the list is; `false` when there is none.
     @discardableResult public func editNewest() -> Bool {
-        guard let newest = store.newestEditableMessage(channelId: channelId),
+        let newest = store.newestEditableMessage(channelId: channelId)
+        // The core may have a newer message than the rows until its batch arrives.
+        guard
             let row = rows.first(where: { $0.message.id == newest })
+                ?? rows.last(where: {
+                    store.messageActions(channelId: channelId, messageId: $0.message.id).edit
+                })
         else {
             return false
         }
         editor.start(row)
-        return editor.editing?.messageId == newest
+        return editor.editing?.messageId == row.message.id
     }
 
     /// The unread bar and Shift+Page Up, when there is a line: loads the messages around the read

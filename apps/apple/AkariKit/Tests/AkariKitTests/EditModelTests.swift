@@ -845,6 +845,20 @@ final class EditModelTests {
         #expect(list.editor.editing?.messageId == id(102))
     }
 
+    // The core has the message before the list's batch brings its row.
+    @Test
+    func upArrowEditsTheNewestRowTheUserMayEditWhenTheCoresNewestIsNoRowYet() {
+        let list = list()
+        store.update { state in
+            state.show(message(104, content: "just sent"))
+            state.windows[id(10)] = window([100, 101, 102, 103, 104])
+            state.allow(editing(), message: 104, in: 10)
+        }
+
+        #expect(list.editNewest())
+        #expect(list.editor.editing?.messageId == id(103))
+    }
+
     @Test
     func upArrowWithNothingToEditDoesNothing() {
         store.update { state in
