@@ -1760,9 +1760,13 @@ impl Windows {
                 _ => None,
             }))
             .min();
-        // What began after a delete has it; what began before may not.
-        self.deleted
-            .retain(|(number, ..)| oldest.is_some_and(|oldest| *number > oldest));
+        // What began after a delete has it; what began before may not. Numbered in order, so
+        // only a prefix expires.
+        let expired = match oldest {
+            Some(oldest) => self.deleted.partition_point(|(number, ..)| *number <= oldest),
+            None => self.deleted.len(),
+        };
+        self.deleted.drain(..expired);
         if oldest.is_some() {
             self.deletes += 1;
             self.deleted.push((self.deletes, channel_id, id));

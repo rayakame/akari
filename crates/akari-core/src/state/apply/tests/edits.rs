@@ -542,6 +542,32 @@ fn deletes_are_let_go_once_no_running_page_began_before_them() {
     );
 }
 
+// Every delete is kept for the running page, and each one costs the same however many came.
+#[test]
+fn a_large_bulk_delete_while_a_page_loads_keeps_each_delete_in_linear_time() {
+    let mut state = viewing(GENERAL);
+    let mut events = Vec::new();
+    let _running = state
+        .begin_load(id(GENERAL), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    let ids: Vec<String> = (0..50_000_u64).map(|n| (1_000 + n).to_string()).collect();
+
+    let started = std::time::Instant::now();
+    apply(
+        &mut state,
+        "MESSAGE_DELETE_BULK",
+        json!({"ids": ids, "channel_id": GENERAL.to_string()}),
+    );
+
+    assert_eq!(state.windows.deleted_len(), 50_000);
+    // Far above the linear cost; the quadratic one takes many times longer.
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
 // The starter row went while its fetch ran, so the delete found no row that shows it.
 #[test]
 fn a_starter_fetched_before_its_delete_without_its_row_comes_back_unavailable() {
