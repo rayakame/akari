@@ -479,7 +479,8 @@ Akari shows the saved text at once and keeps it when Discord refuses.
   oldest other one goes, and its row is told (`MessageUpdated`). A save after a refusal is
   asked for unless Discord has that text by what it last said (the gateway may have brought
   another device's edit since). After a request whose answer was lost, which may have reached
-  Discord, the next save is always asked for, also once its refusal was dismissed or let go.
+  Discord, the next save is always asked for, also once its refusal was dismissed or let go; that
+  doubt is kept for the last 64 such messages.
 - **A page** that loads while the saved text still shows has it too, in its rows and in the
   replies' lines it brings: the page may have been read before Discord took the save. Its text,
   when its edit is newer than what was heard, is noted as Discord's, for a refusal to put back.
