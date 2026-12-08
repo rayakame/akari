@@ -1740,3 +1740,22 @@ fn naming_a_gateway_pin_keeps_the_newer_ones_no_older_than_it() {
     assert_eq!(listed(&state), [11, 10, 3]);
     assert!(pinned_at(&state, 11) >= pinned_at(&state, 10));
 }
+
+// Only the pins list had the message, so the gateway couldn't place the repin itself.
+#[test]
+fn an_unpin_and_a_repin_while_a_page_loads_keep_the_pin_the_page_lists() {
+    let mut state = three_pins();
+    apply(&mut state, "READY", ready_value());
+    let (ask, _) = begin(&mut state, PinsLoad::First);
+    update(&mut state, 2, json!({"pinned": false}));
+    update(&mut state, 2, json!({"pinned": true}));
+
+    finish(
+        &mut state,
+        ask.unwrap(),
+        &[pin(3, 3), pin(2, 2), pin(1, 1)],
+        false,
+    );
+
+    assert_eq!(listed(&state), [3, 2, 1]);
+}

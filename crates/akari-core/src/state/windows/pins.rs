@@ -340,7 +340,25 @@ impl Windows {
             .map(|pin| (pin.message.id, pin.clone()))
             .collect();
         reconcile(list, ask, page, more, ended, &paged);
-        for missed in std::mem::take(&mut list.missed) {
+        let mut missed = std::mem::take(&mut list.missed);
+        // An unpin a repin follows: without the gateway's copy to put back, the page's stays.
+        let mut repinned = HashSet::new();
+        for missed in missed.iter_mut().rev() {
+            if let Missed::Updated(update) = missed {
+                match update.pinned {
+                    Some(true) => {
+                        repinned.insert(update.id);
+                    }
+                    Some(false)
+                        if repinned.contains(&update.id) && !live.contains_key(&update.id) =>
+                    {
+                        update.pinned = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for missed in missed {
             match &missed {
                 Missed::Deleted(id) => self.targets.delete(channel, *id, events),
                 Missed::Updated(update) => {
