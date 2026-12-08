@@ -717,6 +717,21 @@ final class SessionMessageActionsTests {
         session.close()
     }
 
+    // A left server takes its channels along without an event for each.
+    @Test
+    func aQuestionWhoseServerIsLeftCloses() throws {
+        let list = try ownMessages()
+        session.messageActions(for: list) { _ in }.perform(.delete, on: try #require(list.rows.first))
+        #expect(session.deleteQuestion != nil)
+
+        session.apply(EventBatch([.guildRemoved(guildId: id(2))]))
+        #expect(session.deleteQuestion != nil, "another server's leaves it")
+        session.apply(EventBatch([.guildRemoved(guildId: id(1))]))
+
+        #expect(session.deleteQuestion == nil)
+        session.close()
+    }
+
     @Test
     func aDeleteQuestionClosesWhenItsChannelGoesBehindTheAgeGate() throws {
         let list = try ownMessages()

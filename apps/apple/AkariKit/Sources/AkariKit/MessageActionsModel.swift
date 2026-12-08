@@ -62,12 +62,18 @@ public final class MessageActionsModel {
 
         public let id = UUID()
         public let row: MessageListModel.Row
+        /// The message's server, which takes its channels along when the user leaves it.
+        public let guildId: GuildId?
         /// From the menu: the tip that Shift skips the question.
         public let showsTip: Bool
         public let run: @MainActor () -> Void
 
-        public init(row: MessageListModel.Row, showsTip: Bool, run: @escaping @MainActor () -> Void) {
+        public init(
+            row: MessageListModel.Row, guildId: GuildId? = nil, showsTip: Bool,
+            run: @escaping @MainActor () -> Void
+        ) {
             self.row = row
+            self.guildId = guildId
             self.showsTip = showsTip
             self.run = run
         }
@@ -335,7 +341,8 @@ public final class MessageActionsModel {
         failed: @escaping (Failure) -> Void
     ) -> DeleteQuestion {
         let own = row.message
-        return DeleteQuestion(row: row, showsTip: showsTip) { @MainActor in
+        let guild = account.store().channel(id: own.channelId)?.guildId
+        return DeleteQuestion(row: row, guildId: guild, showsTip: showsTip) { @MainActor in
             _ = Task {
                 do {
                     try await account.deleteMessage(channelId: own.channelId, messageId: own.id)
