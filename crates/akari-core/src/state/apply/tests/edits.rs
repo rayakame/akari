@@ -1031,6 +1031,27 @@ fn a_save_back_to_discords_text_after_a_lost_refused_request_is_asked() {
     assert_eq!(asked(&mut state, GENERAL, 10), "hi");
 }
 
+// Dismissing the refusal doesn't tell whether the lost request reached Discord.
+#[test]
+fn a_save_of_discords_text_after_a_lost_requests_refusal_was_dismissed_is_asked() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "mine");
+    asked(&mut state, GENERAL, 10);
+    answer(
+        &mut state,
+        GENERAL,
+        10,
+        Err(EditError::Request(RequestError::Closed)),
+    );
+    state.dismiss_edit(id(GENERAL), id(10), &mut Vec::new());
+    assert_eq!(edit_of(&state, GENERAL, 10), "none");
+
+    let (wanted, _) = save(&mut state, GENERAL, 10, "hi");
+
+    assert!(wanted.unwrap().changed);
+    assert_eq!(asked(&mut state, GENERAL, 10), "hi");
+}
+
 // A request that failed on its way may have reached Discord.
 #[test]
 fn a_save_of_discords_text_after_a_lost_request_is_asked() {

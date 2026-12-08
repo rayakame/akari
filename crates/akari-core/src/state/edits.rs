@@ -7,6 +7,7 @@ use crate::model::{self, ChannelId, MessageId, Timestamp};
 
 pub(crate) const FAILED_KEPT: usize = 16;
 const CONFIRMED_KEPT: usize = 16;
+const UNSURE_KEPT: usize = 64;
 
 /// Why Discord didn't take an edit: see [`Account::edit_message`](crate::Account::edit_message).
 #[derive(Debug, Clone, thiserror::Error)]
@@ -131,6 +132,8 @@ pub(crate) struct Edits {
     // The newest edit of the last messages whose save Discord took: a copy read or heard before
     // it, by a page, a fetch or a late gateway update, is older than what the user saw settle.
     confirmed: Vec<MessageUpdate>,
+    // Messages whose refused edit went while a lost request may have reached Discord.
+    unsure: Vec<(ChannelId, MessageId)>,
 }
 
 // The state's comparisons in tests; a refusal's error has no equality of its own.
@@ -164,17 +167,19 @@ impl Edits {
     pub(crate) fn save(&mut self, shown: &Message, content: &str) -> Saved {
         let (channel, message) = (shown.channel_id, shown.id);
         let Some(index) = self.position(channel, message) else {
-            if *shown.content == *content {
+            let unsure = self.unsure.contains(&(channel, message));
+            if *shown.content == *content && !unsure {
                 return Saved {
                     changed: false,
                     show: None,
                 };
             }
+            self.unsure.retain(|kept| *kept != (channel, message));
             self.edits.push(OwnEdit {
                 channel,
                 message,
                 want: content.into(),
-                unsure: false,
+                unsure,
                 discord: shown.content.clone(),
                 edited: shown.edited_timestamp,
                 answer: None,
@@ -319,6 +324,7 @@ impl Edits {
             .iter()
             .position(|own| own.failed.is_some() && !own.is(channel, message))?;
         let gone = self.edits.remove(oldest);
+        self.keep_unsure(&gone);
         Some((gone.channel, gone.message))
     }
 
@@ -451,9 +457,20 @@ impl Edits {
             .iter()
             .position(|own| own.is(channel, message) && own.failed.is_some());
         if let Some(index) = failed {
-            self.edits.remove(index);
+            let gone = self.edits.remove(index);
+            self.keep_unsure(&gone);
         }
         failed.is_some()
+    }
+
+    fn keep_unsure(&mut self, gone: &OwnEdit) {
+        if !gone.unsure {
+            return;
+        }
+        if self.unsure.len() == UNSURE_KEPT {
+            self.unsure.remove(0);
+        }
+        self.unsure.push((gone.channel, gone.message));
     }
 
     pub(crate) fn deleting(&self, channel: ChannelId, message: MessageId) -> bool {
@@ -476,6 +493,7 @@ impl Edits {
 
     pub(crate) fn forget(&mut self, channel: ChannelId, message: MessageId) {
         self.edits.retain(|own| !own.is(channel, message));
+        self.unsure.retain(|kept| *kept != (channel, message));
         self.deleting
             .retain(|deleting| *deleting != (channel, message));
     }

@@ -1763,7 +1763,9 @@ impl Windows {
         // What began after a delete has it; what began before may not. Numbered in order, so
         // only a prefix expires.
         let expired = match oldest {
-            Some(oldest) => self.deleted.partition_point(|(number, ..)| *number <= oldest),
+            Some(oldest) => self
+                .deleted
+                .partition_point(|(number, ..)| *number <= oldest),
             None => self.deleted.len(),
         };
         self.deleted.drain(..expired);
