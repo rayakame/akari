@@ -1810,3 +1810,24 @@ fn a_pin_time_a_later_pin_took_leaves_the_list_behind_once_that_pins_own_time_co
     assert!(own.contains(&changed(GENERAL)), "{own:?}");
     assert_eq!(page(&state).state, PinsState::NotLoaded);
 }
+
+// Discord's clock ahead of this device's: the page's newest pin time is after the live pin's.
+#[test]
+fn a_gateway_pin_a_first_page_lacks_shows_no_earlier_than_the_pages_newest() {
+    let mut state = three_pins();
+    apply(&mut state, "READY", ready_value());
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    apply(&mut state, "MESSAGE_CREATE", message(10, GENERAL));
+    let (ask, _) = begin(&mut state, PinsLoad::First);
+    whole(&mut state, 10, true, "pinned");
+
+    finish(
+        &mut state,
+        ask.unwrap(),
+        &[pin(9, 1_000_000), pin(3, 3)],
+        false,
+    );
+
+    assert_eq!(listed(&state), [10, 9, 3]);
+    assert!(pinned_at(&state, 10) >= pinned_at(&state, 9));
+}

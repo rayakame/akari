@@ -702,7 +702,13 @@ fn reconcile(
             .partition_point(|other| other.pinned_at.unix_millis() > pin.pinned_at.unix_millis());
         listed.insert(at, pin);
     }
-    list.items = unnamed.into_iter().chain(listed).chain(older).collect();
+    // In front, an unnamed pin's time is no earlier than the newest listed after it.
+    let front = listed.first().map(|pin| pin.pinned_at);
+    let unnamed = unnamed.into_iter().map(|mut pin| {
+        pin.pinned_at = latest([Some(pin.pinned_at), front]).unwrap_or(pin.pinned_at);
+        pin
+    });
+    list.items = unnamed.chain(listed).chain(older).collect();
     list.more = more;
     list.ended = ended;
     list.fresh = true;
