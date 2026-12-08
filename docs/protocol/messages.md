@@ -640,7 +640,9 @@ kind of channel (`PIN_LIMIT`).
   meanwhile, a copy that was current, the list's or a window's, gives its counts, else the
   reaction is applied once; every other message keeps the page's counts, newer than a history
   row a new session left unreconciled). A pin placed by the gateway meanwhile stays when the
-  page lacks it: the page predates it.
+  page lacks it: the page predates it. An unpin and a repin meanwhile keep the gateway's copy and
+  its new pin time where the gateway placed one, also over the page's copy; without one, the
+  page's copy stays.
 - **A new session** leaves every list shown and `NotLoaded`; a page asked before it is dropped,
   and the reload reconciles page by page, the pins further down shown until a page reaches them.
   *Akari:* the official client empties its pins cache on a new connection.
