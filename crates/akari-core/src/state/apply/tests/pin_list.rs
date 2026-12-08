@@ -1627,3 +1627,36 @@ fn a_refreshed_first_page_that_doesnt_reach_a_gateway_pin_keeps_it_in_pin_time_o
     let (ask, _) = begin(&mut state, PinsLoad::More);
     assert_eq!(ask.unwrap().before.map(Timestamp::unix_millis), Some(at(7)));
 }
+
+// A pinned reply Discord sent without the message it answers.
+fn pinned_reply(message_id: u64, minute: i64, target: u64) -> Value {
+    let mut reply = pin(message_id, minute);
+    reply["message"]["type"] = 19.into();
+    reply["message"]["message_reference"] =
+        json!({"message_id": target.to_string(), "channel_id": GENERAL.to_string()});
+    reply
+}
+
+#[test]
+fn a_pinned_reply_answers_from_the_pins_list_whichever_page_or_place_has_its_message() {
+    let mut paged = ready_state();
+    load(&mut paged, PinsLoad::First, &[pin(3, 3)], true);
+    load(&mut paged, PinsLoad::More, &[pinned_reply(2, 2, 3)], false);
+    let mut first = ready_state();
+    load(
+        &mut first,
+        PinsLoad::First,
+        &[pin(3, 3), pinned_reply(2, 2, 3)],
+        false,
+    );
+
+    for (name, state) in [("a later page", paged), ("the same page", first)] {
+        assert!(
+            matches!(
+                state.reply_target(id(GENERAL), id(3)),
+                ReplyTarget::Loaded(_)
+            ),
+            "{name}"
+        );
+    }
+}

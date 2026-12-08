@@ -1008,7 +1008,10 @@ impl Windows {
                 ReplyTarget::Loaded(Arc::new(preview))
             }
             Some(None) => ReplyTarget::Deleted,
-            None => match self.message(channel, id) {
+            None => match self
+                .message(channel, id)
+                .or_else(|| self.pinned(channel, id))
+            {
                 Some(loaded) => ReplyTarget::Loaded(Arc::new(ReplyPreview::of(&loaded))),
                 None => {
                     self.targets.name(channel, id);

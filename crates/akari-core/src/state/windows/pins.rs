@@ -285,7 +285,7 @@ impl Windows {
             .map_or(&[][..], |window| window.messages.as_slice());
         let has_more = page.has_more;
         let mut seen = HashSet::new();
-        let arrived: Vec<_> = page
+        let mut arrived: Vec<_> = page
             .items
             .into_iter()
             .filter(|item| item.message.channel_id == channel && seen.insert(item.message.id))
@@ -300,11 +300,14 @@ impl Windows {
                 (message, referenced, pinned_at, item.pinned_at.is_some())
             })
             .collect();
-        let mut page = Vec::with_capacity(arrived.len());
-        for (message, referenced, pinned_at, named) in arrived {
+        // Every reply names its message first, so one listed before it on the page answers it.
+        for (message, referenced, ..) in &mut arrived {
             if message.kind != MessageType::ThreadStarterMessage {
-                self.keep_referenced(&message, referenced, self.deletes, users, events);
+                self.keep_referenced(message, referenced.take(), self.deletes, users, events);
             }
+        }
+        let mut page = Vec::with_capacity(arrived.len());
+        for (message, _, pinned_at, named) in arrived {
             self.targets.arrived(&message, events);
             page.push(Pin {
                 message,
