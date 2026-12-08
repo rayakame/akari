@@ -122,7 +122,7 @@ editor had it. *Akari: the official client misses bulk deletes.*
 
 An edited message says so, in one of three places:
 
-- **after its text**, one space after it, on the text's baseline;
+- **after its text**, one space after it, raised 3 above the text's baseline;
 - **on a line of its own** under a code block that ends the text;
 - **after its attachments, embeds and stickers**, before its reactions, for a message without
   text.
