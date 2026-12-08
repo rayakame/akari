@@ -83,8 +83,8 @@ The text is trimmed of whitespace at both ends (spaces, tabs, line breaks and th
   question opens, without the Shift tip; Cancel leaves the message as it was. A message with
   attachments or stickers is saved without text.
 - **Past the limit:** nothing is sent, the editor stays open with the text, and a line under the
-  box says by how much: "This message is N characters too long. The limit is 2,000." It goes
-  once the text fits again. *Akari's words; the official client opens an alert, or for a user
+  box says by how much: "This message is N characters too long. The limit is 2,000." (4,000
+  with Nitro). It goes once the text fits again. *Akari's words; the official client opens an alert, or for a user
   without Nitro its offer of Nitro.*
 - **Otherwise** the editor closes at once and the message is saved.
 
