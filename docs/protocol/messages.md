@@ -593,7 +593,8 @@ kind of channel (`PIN_LIMIT`).
 - **Its own store**, per channel, beside the windows (D167): `PinsPage { items, has_more,
   state }`, each item a `PinnedMessage { message, pinned_at }`, the newest pin first.
   `PinsState` is `NotLoaded`, `Loading`, `Loaded` or `Failed`; `Failed` without items is a
-  first page that failed, never an empty list. *Akari:* the official client shows its empty
+  page that failed with nothing to show (the first, or a later one after the pins shown went),
+  never an empty list. *Akari:* the official client shows its empty
   state for both. `PinsChanged { channel_id }` says to read it again. A loaded list reads
   `NotLoaded` while the channel's `last_pin_timestamp` is newer than any pin time it placed,
   with `PinsChanged` whenever a dispatch makes it so (CHANNEL_PINS_UPDATE, a channel update,

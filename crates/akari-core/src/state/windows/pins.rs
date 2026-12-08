@@ -48,7 +48,7 @@ pub enum PinsState {
     Loading,
     /// As Discord listed them, kept current by the gateway.
     Loaded,
-    /// The last page failed. Without items it was the first, which isn't an empty list.
+    /// The last page failed. Without items it isn't an empty list: nothing it shows is known.
     Failed,
 }
 
