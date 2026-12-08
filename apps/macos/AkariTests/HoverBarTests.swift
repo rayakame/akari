@@ -17,6 +17,7 @@ final class BarList {
     var popped: [(titles: [String], view: NSView, point: NSPoint, moreSelected: Bool)] = []
     private(set) var rows: [MessageListModel.Row] = []
     var editing: EditModel.Editing?
+    var editLimit = 2000
 
     static let plain: [MessageAction] = [.createThread, .more]
     static let shifted: [MessageAction] = [.copyLink, .markUnread, .createThread, .more]
@@ -63,7 +64,8 @@ final class BarList {
                 actions.bars[row.id.rawValue] = (Self.plain, Self.shifted)
             }
         }
-        controller.show(MessageTableState(rows: rows, reachedOldest: true, editing: editing))
+        controller.show(
+            MessageTableState(rows: rows, reachedOldest: true, editing: editing, editLimit: editLimit))
         window.layoutIfNeeded()
     }
 

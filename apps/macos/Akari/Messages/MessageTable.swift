@@ -174,6 +174,7 @@ struct MessageArea: View {
             newMessages: messages.newMessagesLine,
             unreadJumps: messages.unreadJumps, messageJump: messages.messageJump,
             replyingTo: messages.replyingTo, editing: messages.editor.editing,
+            editLimit: messages.editor.lengthLimit,
             startRoom: messages.composer.locked ? LockedBanner.room : 0,
             images: ImageCacheRef(images, placeholders: placeholders), motion: motion,
             focused: focused)

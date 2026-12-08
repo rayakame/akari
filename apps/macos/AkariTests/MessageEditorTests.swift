@@ -148,6 +148,22 @@ struct MessageEditorTests {
         #expect(editor.counter.stringValue == "150")
     }
 
+    // Nitro bought meanwhile: Save counts against the new limit, and so does the counter.
+    @Test
+    func theCounterFollowsALimitThatChangesWhileTheEditIsOpen() {
+        threeMessages()
+        list.actions.left = 50
+        edit(1, text: "first")
+        #expect(editor.counter.stringValue == "50")
+
+        list.actions.left = nil
+        list.editLimit = 4000
+        list.show(list.rows)
+
+        #expect(editor.counter.isHidden)
+        #expect(editor.textView.string == "first", "the text stays")
+    }
+
     @Test
     func eachOpeningStartsItsOwnUndoApartFromTheWindows() throws {
         threeMessages()

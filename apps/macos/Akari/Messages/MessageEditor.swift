@@ -86,6 +86,12 @@ final class MessageEditorView: NSView {
         needsLayout = true
     }
 
+    func limitChanged() {
+        refreshCounter()
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
+
     func show(problem text: String?) {
         problem.stringValue = text ?? ""
         problem.isHidden = text == nil

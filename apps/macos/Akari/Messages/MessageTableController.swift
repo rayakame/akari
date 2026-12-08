@@ -27,6 +27,8 @@ struct MessageTableState: Equatable {
     /// The message the pending reply answers: its row is tinted.
     var replyingTo: MessageId?
     var editing: EditModel.Editing?
+    /// The account's message length limit, which the editor's counter counts down from.
+    var editLimit = 2000
     // Kept clear above the start's icon for what covers the list's top.
     var startRoom: CGFloat = 0
     /// Where the rows' images come from; `nil` shows placeholders only.
@@ -314,6 +316,9 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         reload(revealedNow)
         if previous.editing != state.editing {
             editingChanged(from: previous.editing)
+        } else if previous.editLimit != state.editLimit, state.editing != nil {
+            editor.limitChanged()
+            editorResized()
         }
         if previous.showsReactions != state.showsReactions {
             barStale = true

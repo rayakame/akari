@@ -114,7 +114,7 @@ public final class EditModel {
         }
     }
     /// The user's limit: 4,000 with Nitro, else 2,000.
-    @ObservationIgnored public private(set) var lengthLimit: Int
+    public private(set) var lengthLimit: Int
     /// Characters left once a tenth of the limit or fewer remain (negative past it), else `nil`,
     /// as the official editor's counter.
     public var remaining: Int? {
@@ -243,7 +243,10 @@ public final class EditModel {
 
     func apply(_ batch: EventBatch) {
         if batch.everythingChanged || batch.currentUserChanged {
-            lengthLimit = Int(store.messageLengthLimit())
+            let limit = Int(store.messageLengthLimit())
+            if limit != lengthLimit {
+                lengthLimit = limit
+            }
         }
         let updated = batch.updatedMessages[channelId] ?? []
         if let editing, gone(editing.messageId, in: batch, updated: updated) {
