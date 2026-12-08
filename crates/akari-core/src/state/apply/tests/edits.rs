@@ -775,6 +775,32 @@ fn a_late_echo_older_than_an_answer_never_undoes_it() {
     assert_eq!(text(&state, GENERAL, 10), "first");
 }
 
+// The first save's echo arrives after a later save's answer, while the third save is on its way.
+#[test]
+fn an_echo_older_than_an_answer_leaves_a_save_back_to_its_text_pending() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "first");
+    asked(&mut state, GENERAL, 10);
+    save(&mut state, GENERAL, 10, "second");
+    let first = edited(10, GENERAL, "first", EARLIER);
+    answer(&mut state, GENERAL, 10, Ok(Some(first)));
+    asked(&mut state, GENERAL, 10);
+    save(&mut state, GENERAL, 10, "first");
+    let second = edited(10, GENERAL, "second", LATER);
+    answer(&mut state, GENERAL, 10, Ok(Some(second)));
+    assert_eq!(asked(&mut state, GENERAL, 10), "first");
+
+    update(&mut state, GENERAL, 10, "first", EARLIER);
+
+    assert_eq!(edit_of(&state, GENERAL, 10), "pending");
+    update(&mut state, GENERAL, 10, "second", LATER);
+    assert_eq!(
+        text(&state, GENERAL, 10),
+        "first",
+        "the save on its way still shows"
+    );
+}
+
 #[test]
 fn an_unreadable_answer_after_an_answer_shows_the_latest_save_also_after_an_older_echo() {
     for echo in [false, true] {

@@ -304,8 +304,8 @@ impl Edits {
                 asked.heard = true;
                 asked.seen |= *asked.content == *content;
             }
+            own.shown |= *own.want == *content;
         }
-        own.shown |= *own.want == *content;
         if own.shows_saved() {
             update.content = Some(own.want.to_string());
         }
