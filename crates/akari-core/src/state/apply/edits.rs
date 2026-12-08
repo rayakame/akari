@@ -167,8 +167,8 @@ impl State {
                 self.remove_messages(channel, &[message], false, events);
                 return answered;
             }
-            EditOutcome::Refused(_, text, gone) => {
-                self.show_content(channel, message, text, events);
+            EditOutcome::Refused(_, discord, gone) => {
+                self.show_settled(channel, message, discord, events);
                 if let Some((channel, message)) = *gone {
                     self.announce(channel, message, events);
                 }

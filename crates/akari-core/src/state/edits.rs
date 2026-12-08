@@ -110,8 +110,8 @@ pub(crate) enum EditOutcome {
     // A newer save goes next.
     Again,
     Done(Shown),
-    // Discord's text, and the message whose refusal went for the limit.
-    Refused(EditError, Box<str>, Option<(ChannelId, MessageId)>),
+    // What Discord has, and the message whose refusal went for the limit.
+    Refused(EditError, Shown, Option<(ChannelId, MessageId)>),
     // The message was deleted meanwhile.
     Gone,
 }
@@ -256,7 +256,10 @@ impl Edits {
             }
             Err(error) if own.want == asked.content => {
                 own.failed = Some(error.clone());
-                let discord = own.discord.clone();
+                let discord = match &own.answer {
+                    Some(answer) => Shown::Answer(answer.clone()),
+                    None => Shown::Content(own.discord.clone()),
+                };
                 let gone = self.keep_failed(channel, message);
                 EditOutcome::Refused(error, discord, gone)
             }

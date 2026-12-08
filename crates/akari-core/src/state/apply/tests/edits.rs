@@ -782,6 +782,28 @@ fn an_answer_that_isnt_a_message_after_an_edit_from_elsewhere_leaves_that_edit()
     assert_eq!(text(&state, GENERAL, 10), "elsewhere");
 }
 
+// The first save's echo hasn't come: its answer is all that says the message was edited.
+#[test]
+fn a_refusal_after_an_answered_save_shows_that_answers_edit_with_its_text() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "first");
+    asked(&mut state, GENERAL, 10);
+    save(&mut state, GENERAL, 10, "second");
+    let mut first = mine(10, GENERAL);
+    first["content"] = "first <@2>".into();
+    first["edited_timestamp"] = EARLIER.into();
+    first["mentions"] = json!([{"id": "2", "username": "ray", "discriminator": "0"}]);
+    answer(&mut state, GENERAL, 10, Ok(Some(wire(&first))));
+    asked(&mut state, GENERAL, 10);
+
+    answer(&mut state, GENERAL, 10, Err(EditError::Forbidden));
+
+    let shown = state.message(id(GENERAL), id(10)).unwrap();
+    assert_eq!(&*shown.content, "first <@2>");
+    assert!(shown.edited_timestamp.is_some(), "edited");
+    assert_eq!(shown.mentions.len(), 1);
+}
+
 // An echo the HTTP answer overtook is older than it: it never brings back an older text.
 #[test]
 fn a_late_echo_older_than_an_answer_never_undoes_it() {
