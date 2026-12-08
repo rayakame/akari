@@ -65,15 +65,40 @@ impl State {
         true
     }
 
-    // `was`: the channel's newest pin time before the change that called this.
-    pub(super) fn name_pin(
-        &mut self,
-        channel: ChannelId,
-        was: Option<Timestamp>,
+    pub(super) fn name_pin(&mut self, channel: ChannelId, events: &mut Vec<StoreEvent>) {
+        let last_pin = self.last_pin(channel);
+        self.windows.name_pin(channel, last_pin, events);
+    }
+
+    // Which loaded lists read `NotLoaded` for a pin they lack.
+    pub(super) fn lists_behind(&self) -> Vec<(ChannelId, bool)> {
+        self.windows
+            .pins_channels()
+            .map(|channel| {
+                let behind = self.windows.reads_behind(channel, self.last_pin(channel));
+                (channel, behind)
+            })
+            .collect()
+    }
+
+    // Whatever brought a newer pin time (a pins update, a channel or passive update), the open
+    // list asks again only when told.
+    pub(super) fn tell_lists_behind(
+        &self,
+        before: Vec<(ChannelId, bool)>,
         events: &mut Vec<StoreEvent>,
     ) {
-        let last_pin = self.last_pin(channel);
-        self.windows.name_pin(channel, was, last_pin, events);
+        for (channel, was) in before {
+            let behind = self.windows.reads_behind(channel, self.last_pin(channel));
+            let told = events.iter().any(
+                |event| matches!(event, StoreEvent::PinsChanged { channel_id } if *channel_id == channel),
+            );
+            if behind != was && !told {
+                events.push(StoreEvent::PinsChanged {
+                    channel_id: channel,
+                });
+            }
+        }
     }
 
     pub(super) fn last_pin(&self, channel: ChannelId) -> Option<Timestamp> {

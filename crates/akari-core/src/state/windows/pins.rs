@@ -155,9 +155,10 @@ impl Windows {
         let Some(list) = self.pins.get(&channel) else {
             return PinsPage::default();
         };
-        let state = match list.state {
-            PinsState::Loaded if list.behind(last_pin) => PinsState::NotLoaded,
-            state => state,
+        let state = if self.reads_behind(channel, last_pin) {
+            PinsState::NotLoaded
+        } else {
+            list.state
         };
         PinsPage {
             items: list
@@ -405,11 +406,9 @@ impl Windows {
         }
     }
 
-    // `was`: the channel's newest pin time before the change that brought `last_pin`.
     pub(crate) fn name_pin(
         &mut self,
         channel: ChannelId,
-        was: Option<Timestamp>,
         last_pin: Option<Timestamp>,
         events: &mut Vec<StoreEvent>,
     ) {
@@ -435,11 +434,18 @@ impl Windows {
             events.push(StoreEvent::PinsChanged {
                 channel_id: channel,
             });
-        } else if list.state == PinsState::Loaded && !list.behind(was) {
-            events.push(StoreEvent::PinsChanged {
-                channel_id: channel,
-            });
         }
+    }
+
+    pub(crate) fn pins_channels(&self) -> impl Iterator<Item = ChannelId> + '_ {
+        self.pins.keys().copied()
+    }
+
+    // `pins` reads such a list `NotLoaded`.
+    pub(crate) fn reads_behind(&self, channel: ChannelId, last_pin: Option<Timestamp>) -> bool {
+        self.pins
+            .get(&channel)
+            .is_some_and(|list| list.state == PinsState::Loaded && list.behind(last_pin))
     }
 
     // `known`: the window's, a held or a starter's copy of the message before the update.

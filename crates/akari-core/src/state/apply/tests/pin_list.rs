@@ -1759,3 +1759,23 @@ fn an_unpin_and_a_repin_while_a_page_loads_keep_the_pin_the_page_lists() {
 
     assert_eq!(listed(&state), [3, 2, 1]);
 }
+
+#[test]
+fn a_passive_update_with_a_newer_pin_time_says_the_list_fell_behind_once() {
+    let mut state = three_pins();
+    let passive = |minute: i64| {
+        json!({
+            "guild_id": G1.to_string(),
+            "updated_channels": [
+                {"id": GENERAL.to_string(), "last_message_id": null, "last_pin_timestamp": iso(at(minute))},
+            ],
+        })
+    };
+
+    let behind = apply(&mut state, "PASSIVE_UPDATE_V2", passive(9));
+    let again = apply(&mut state, "PASSIVE_UPDATE_V2", passive(10));
+
+    assert!(behind.contains(&changed(GENERAL)), "{behind:?}");
+    assert_eq!(page(&state).state, PinsState::NotLoaded);
+    assert!(!again.contains(&changed(GENERAL)), "{again:?}");
+}
