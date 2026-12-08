@@ -1795,3 +1795,18 @@ fn a_pin_time_nothing_took_keeps_the_list_behind_after_a_later_pin_is_named() {
     assert_eq!(page(&state).state, PinsState::NotLoaded);
     assert!(begin(&mut state, PinsLoad::First).0.is_some());
 }
+
+// B's update came between A's time and B's own: A's time named B until B's time came.
+#[test]
+fn a_pin_time_a_later_pin_took_leaves_the_list_behind_once_that_pins_own_time_comes() {
+    let mut state = three_pins();
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    apply(&mut state, "MESSAGE_CREATE", message(11, GENERAL));
+    last_pin(&mut state, 5);
+    whole(&mut state, 11, true, "pinned");
+
+    let own = last_pin(&mut state, 6);
+
+    assert!(own.contains(&changed(GENERAL)), "{own:?}");
+    assert_eq!(page(&state).state, PinsState::NotLoaded);
+}
