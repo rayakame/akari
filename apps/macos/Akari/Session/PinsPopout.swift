@@ -128,8 +128,10 @@ struct PinsButton: View {
     let selected: Bool
     let unread: Bool
     var disabled = false
+    /// Fixed for tests; otherwise the pointer's.
+    var hovered: Bool?
     let toggle: () -> Void
-    @State private var hovered = false
+    @State private var pointerOver = false
 
     var body: some View {
         Button(action: toggle) {
@@ -153,7 +155,7 @@ struct PinsButton: View {
         }
         .buttonStyle(.plain)
         .disabled(disabled)
-        .onHover { hovered = $0 }
+        .onHover { pointerOver = $0 }
         .background(CursorArea(disabled ? .arrow : .pointingHand))
         .anchorPreference(key: PinsButtonBounds.self, value: .bounds) { $0 }
         .help(Self.tooltip(selected: selected))
@@ -167,7 +169,9 @@ struct PinsButton: View {
     }
 
     private var color: NSColor {
-        selected ? Palette.interactiveTextActive : hovered && !disabled ? Palette.interactiveText : Palette.textMuted
+        selected
+            ? Palette.interactiveTextActive
+            : (hovered ?? pointerOver) && !disabled ? Palette.interactiveText : Palette.textMuted
     }
 }
 
