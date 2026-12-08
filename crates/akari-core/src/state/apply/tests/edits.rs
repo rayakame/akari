@@ -422,6 +422,30 @@ fn a_starter_fetched_while_a_save_waits_shows_the_saved_text() {
     assert_eq!(starter_text(state), "saved");
 }
 
+// The fetch may have read the message before the delete; its late answer shows nothing.
+#[test]
+fn a_starter_whose_message_is_deleted_while_it_is_fetched_is_unavailable() {
+    let mut state = viewing(THREAD);
+    apply(&mut state, "MESSAGE_CREATE", starter_row(None));
+    assert!(state.starter_to_fetch(id(THREAD)).is_some());
+
+    let events = apply(
+        &mut state,
+        "MESSAGE_DELETE",
+        json!({"id": ORIGIN.to_string(), "channel_id": GENERAL.to_string()}),
+    );
+
+    assert_eq!(events, [updated(STARTER_ROW)]);
+    assert_eq!(starter_text(&state), "(unavailable)");
+    let origin = wire(&mine(ORIGIN, GENERAL));
+    state.settle_starter(
+        id(THREAD),
+        StarterFetch::Found(Box::new(origin)),
+        &mut Vec::new(),
+    );
+    assert_eq!(starter_text(&state), "(unavailable)");
+}
+
 #[test]
 fn an_edit_from_the_gateway_reaches_a_fetched_starter_and_tells_its_row() {
     let mut copy = copies().remove(3);

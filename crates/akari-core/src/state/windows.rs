@@ -1704,17 +1704,22 @@ impl Windows {
     }
 
     fn starters_gone(&mut self, channel: ChannelId, id: MessageId, events: &mut Vec<StoreEvent>) {
-        let mut threads = Vec::new();
-        for (thread, starter) in &mut self.starters {
-            if let Starter::Found(message) = starter
-                && message.channel_id == channel
-                && message.id == id
-            {
-                *starter = Starter::Gone;
-                threads.push(*thread);
-            }
-        }
+        let threads: Vec<ChannelId> = self
+            .starters
+            .iter()
+            .filter(|(thread, starter)| match starter {
+                Starter::Found(message) => message.channel_id == channel && message.id == id,
+                // A late answer may have read the message before the delete.
+                Starter::Fetching => {
+                    self.starter_row(**thread).and_then(|row| Self::origin(row))
+                        == Some((channel, id))
+                }
+                Starter::Gone | Starter::Failed => false,
+            })
+            .map(|(thread, _)| *thread)
+            .collect();
         for thread in threads {
+            self.starters.insert(thread, Starter::Gone);
             if let Some(row) = self.starter_row(thread) {
                 events.push(StoreEvent::MessageUpdated(row.clone()));
             }
