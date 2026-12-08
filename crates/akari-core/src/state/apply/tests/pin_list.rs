@@ -1868,3 +1868,31 @@ fn a_reply_target_deleted_while_a_pins_page_loads_stays_deleted() {
 
     assert_eq!(state.reply_target(id(GENERAL), id(5)), ReplyTarget::Deleted);
 }
+
+// A guild back from an outage comes as a GUILD_CREATE the store merges on its own path.
+#[test]
+fn a_guild_back_with_a_newer_pin_time_says_the_list_fell_behind() {
+    let mut state = three_pins();
+    let mut guild = ready_value()["guilds"][0].clone();
+    for channel in guild["channels"].as_array_mut().unwrap() {
+        if channel["id"].as_str().and_then(|id| id.parse().ok()) == Some(GENERAL) {
+            channel["last_pin_timestamp"] = iso(at(9)).into();
+        }
+    }
+    let DispatchEvent::GuildCreate(created) = dispatch("GUILD_CREATE", &guild) else {
+        panic!("not a GUILD_CREATE");
+    };
+    let GatewayGuild::Available(guild) = *created else {
+        panic!("unavailable");
+    };
+    let mut events = Vec::new();
+
+    state.add_guild(
+        Entities::from_guild(*guild, state.entities.me()),
+        &mut events,
+    );
+
+    let events: Vec<String> = events.iter().map(describe).collect();
+    assert!(events.contains(&changed(GENERAL)), "{events:?}");
+    assert_eq!(page(&state).state, PinsState::NotLoaded);
+}

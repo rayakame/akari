@@ -1390,8 +1390,11 @@ impl State {
         self.add_guild(next, events);
     }
 
+    // The store merges an available GUILD_CREATE here without `apply`.
     pub(crate) fn add_guild(&mut self, next: Entities, events: &mut Vec<StoreEvent>) {
+        let behind = self.lists_behind();
         self.tracking_server_list(events, |state, events| state.merge_guild(next, events));
+        self.tell_lists_behind(behind, events);
         self.settle(self.now_millis(), events);
     }
 
