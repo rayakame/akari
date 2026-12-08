@@ -2664,7 +2664,8 @@ async fn a_timed_mute_ends_on_its_own() {
     .expect("the mute's end wasn't reported");
 
     assert_eq!(ended, lab);
-    assert!(crate::state::wall_millis() >= end);
+    // The timer reads the store's clock, which may run a little ahead of the wall's.
+    assert!(account.store().now().unix_millis() >= end);
 }
 
 mod cache {
