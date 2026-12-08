@@ -506,6 +506,8 @@ bucket is held for the hour, whatever the answer's rate limit headers say (not o
   a reply's line (`Deleted`) and a viewed thread's starter (`Unavailable`). Its edit is
   forgotten. The thread box's count waits for the gateway's MESSAGE_DELETE, which comes with
   the answer or before it, so the delete is counted once; the rest of that echo finds nothing.
+  A 10008 for a message deleted while Akari was offline comes with no MESSAGE_DELETE: the count
+  stays until the thread's next refresh.
 - **Any other answer** clears `deleting` (`MessageUpdated`) and is returned as a
   `RequestError`. *Akari:* the official client shows nothing and the row stays.
 - A delete whose future is dropped before the answer (a cancelled task) leaves the row as it was.
