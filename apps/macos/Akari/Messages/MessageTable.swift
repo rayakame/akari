@@ -455,7 +455,13 @@ final class MessageListBridge: MessageListActions {
         messages.editor.text
     }
 
-    func editChanged(_ text: String) {
+    func editChanged(_ text: String, in edit: EditModel.Editing) {
+        // A table held past the top still shows an edit that may have ended since.
+        guard let editing = messages.editor.editing, editing.messageId == edit.messageId,
+            editing.opening == edit.opening
+        else {
+            return
+        }
         messages.editor.text = text
     }
 

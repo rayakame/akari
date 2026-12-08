@@ -1391,7 +1391,7 @@ struct MessageTableTests {
             editing
         }
 
-        func editChanged(_ text: String) {
+        func editChanged(_ text: String, in edit: EditModel.Editing) {
             editing = text
             typed.append(text)
         }

@@ -89,7 +89,7 @@ protocol MessageListActions: AnyObject {
     func copyPostLink()
     // The inline editor: the text an edit opens with, each change, the counter, Return and Escape.
     func editText() -> String
-    func editChanged(_ text: String)
+    func editChanged(_ text: String, in edit: EditModel.Editing)
     func editRemaining() -> Int?
     func saveEdit()
     func cancelEdit()
@@ -134,7 +134,7 @@ extension MessageListActions {
     func followPost(_ follows: Bool) {}
     func copyPostLink() {}
     func editText() -> String { "" }
-    func editChanged(_ text: String) {}
+    func editChanged(_ text: String, in edit: EditModel.Editing) {}
     func editRemaining() -> Int? { nil }
     func saveEdit() {}
     func cancelEdit() {}

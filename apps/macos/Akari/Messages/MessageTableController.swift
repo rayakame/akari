@@ -2045,7 +2045,12 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             perform(action, on: row, from: button)
         }
         emojiPicker.onClose = { [weak self] in self?.pickerClosed() }
-        editor.onText = { [weak self] text in self?.actions?.editChanged(text) }
+        editor.onText = { [weak self] text in
+            guard let self, let shown = state.editing else {
+                return
+            }
+            actions?.editChanged(text, in: shown)
+        }
         editor.onResize = { [weak self] in self?.editorResized() }
         editor.onFocus = { [weak self] focused in self?.actions?.editFocused(focused) }
         editor.onSave = { [weak self] in self?.actions?.saveEdit() }

@@ -49,6 +49,24 @@ struct EditWiringTests {
         session.close()
     }
 
+    // A table held past the top still shows the edit it had; typing there reaches no other edit.
+    @Test
+    func theBridgeTakesTextOnlyForTheEditItIsCurrent() throws {
+        let session = screens.formattedSession(account)
+        let (bridge, messages) = try bridge(session)
+        let (first, second) = (try #require(messages.rows.first), try #require(messages.rows.last))
+        try #require(first.id != second.id)
+        messages.editor.start(first)
+        let old = try #require(messages.editor.editing)
+        messages.editor.cancel()
+        messages.editor.start(second)
+
+        bridge.editChanged("typed in the old one", in: old)
+
+        #expect(messages.editor.text == second.shown.content)
+        session.close()
+    }
+
     @Test
     func theBridgeCarriesTheEditorsTextCounterSaveCancelAndFocus() async throws {
         let session = screens.formattedSession(account)
@@ -57,15 +75,16 @@ struct EditWiringTests {
         messages.editor.start(row)
 
         #expect(bridge.editText() == row.shown.content)
-        bridge.editChanged("changed")
+        let edit = try #require(messages.editor.editing)
+        bridge.editChanged("changed", in: edit)
         #expect(messages.editor.text == "changed")
         #expect(bridge.editRemaining() == nil)
-        bridge.editChanged(String(repeating: "a", count: 1850))
+        bridge.editChanged(String(repeating: "a", count: 1850), in: edit)
         #expect(bridge.editRemaining() == 150)
         bridge.editFocused(true)
         #expect(messages.editor.editorFocused)
 
-        bridge.editChanged("changed")
+        bridge.editChanged("changed", in: edit)
         bridge.saveEdit()
         #expect(messages.editor.editing == nil)
         try await screens.waitUntil(NSView()) { !account.editCalls.withLock { $0 }.isEmpty }
