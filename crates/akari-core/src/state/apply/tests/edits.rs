@@ -1138,6 +1138,22 @@ fn a_save_again_after_another_devices_edit_under_the_shown_save_is_asked_again()
     assert_eq!(asked(&mut state, GENERAL, 10), "mine");
 }
 
+// The first request is refused, but the user saved the same text again after another device's
+// edit came: that later save is its own wish and is asked for.
+#[test]
+fn a_save_of_the_same_text_after_another_devices_edit_is_asked_when_the_first_is_refused() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "mine");
+    asked(&mut state, GENERAL, 10);
+    update(&mut state, GENERAL, 10, "elsewhere", LATER);
+    save(&mut state, GENERAL, 10, "mine");
+
+    let (outcome, _) = answer(&mut state, GENERAL, 10, Err(EditError::Forbidden));
+
+    assert!(matches!(outcome, EditOutcome::Again));
+    assert_eq!(asked(&mut state, GENERAL, 10), "mine");
+}
+
 // The save's echo came, then another device's edit; the user saves the same text over that one.
 #[test]
 fn a_save_again_over_another_devices_edit_while_the_first_runs_is_asked_again() {

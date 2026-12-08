@@ -261,15 +261,15 @@ impl Edits {
             Err(_) if asked.seen => Ok(None),
             outcome => outcome,
         };
-        match outcome {
+        match &outcome {
             Ok(answer) => {
                 // Taken, but whether before or after what the gateway said since is unknown.
-                let known = answer.is_some() || !asked.heard || asked.seen;
+                own.unsure = answer.is_none() && asked.heard && !asked.seen;
                 match answer {
                     Some(answer) if answer.edited_timestamp >= own.edited => {
                         own.discord = answer.content.as_str().into();
                         own.edited = answer.edited_timestamp;
-                        own.answer = Some(Box::new(edit_of(answer)));
+                        own.answer = Some(Box::new(edit_of(answer.clone())));
                     }
                     Some(_) => {}
                     None if !asked.heard => {
@@ -278,20 +278,22 @@ impl Edits {
                     }
                     None => {}
                 }
-                own.unsure = !known;
-                let saved_since = own.saves != asked.saves && own.discord != own.want;
-                if own.want != asked.content || saved_since {
-                    return EditOutcome::Again;
-                }
+            }
+            // A lost request may have reached Discord; a refusal changed nothing there.
+            Err(EditError::Request(_)) => {}
+            Err(_) => own.unsure = asked.was_unsure,
+        }
+        // The answer is for the newest save only: after another save, the next ask decides.
+        if own.saves != asked.saves {
+            return EditOutcome::Again;
+        }
+        match outcome {
+            Ok(_) => {
                 let own = self.edits.remove(index);
                 self.confirm(&own);
                 EditOutcome::Done(own.settled())
             }
-            Err(EditError::Request(_)) if own.want != asked.content => EditOutcome::Again,
-            Err(error) if own.want == asked.content => {
-                if !matches!(error, EditError::Request(_)) {
-                    own.unsure = asked.was_unsure;
-                }
+            Err(error) => {
                 own.failed = Some(error.clone());
                 let discord = match &own.answer {
                     Some(answer) => Shown::Answer(answer.clone()),
@@ -302,10 +304,6 @@ impl Edits {
                 self.edits.push(refused);
                 let gone = self.keep_failed(channel, message);
                 EditOutcome::Refused(error, discord, gone)
-            }
-            Err(_) => {
-                own.unsure = asked.was_unsure;
-                EditOutcome::Again
             }
         }
     }
