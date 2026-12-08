@@ -718,6 +718,26 @@ final class EditModelTests {
         #expect(self.list().editor.editing == nil, "gone for the channel")
     }
 
+    // An empty page in an empty window changes nothing the core would tell.
+    @Test
+    func aKeptEditEndsWhenItsChannelsPageLoadsEmptyWithoutABatch() async throws {
+        let first = list()
+        first.editor.start(try row(103, in: first))
+        store.update { state in
+            for message: UInt64 in [100, 101, 102, 103] {
+                state.messages[id(message)] = nil
+            }
+            state.windows[id(10)] = nil
+        }
+        let back = list()
+        #expect(back.editor.editing?.messageId == id(103))
+        account.windowAfterLoad.withLock { $0 = window([], oldest: true) }
+
+        await back.open()
+
+        #expect(back.editor.editing == nil)
+    }
+
     // The disk's copy may be older than the message, which the page then brings.
     @Test
     func aKeptEditStaysWhileTheChannelShowsTheDisksCopyWithoutItsMessage() throws {
