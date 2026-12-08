@@ -1419,7 +1419,12 @@ public final class SessionModel {
             }
         }
         drafts.forget(batch.deletedMessages)
-        if let asked = deleteQuestion?.row, deleted(asked, in: batch) {
+        if let asked = deleteQuestion?.row,
+            deleted(asked, in: batch)
+                || [asked.message.channelId, asked.shown.channelId].contains(where: {
+                    ageGate(of: $0) != .open
+                })
+        {
             deleteQuestion = nil
         }
         if let peeked {

@@ -718,6 +718,20 @@ final class SessionMessageActionsTests {
     }
 
     @Test
+    func aDeleteQuestionClosesWhenItsChannelGoesBehindTheAgeGate() throws {
+        let list = try ownMessages()
+        session.messageActions(for: list) { _ in }.perform(.delete, on: try #require(list.rows.first))
+        session.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+        #expect(session.deleteQuestion != nil, "still open")
+
+        store.update { $0.ageGates[id(11)] = .ask(server: false) }
+        session.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+
+        #expect(session.deleteQuestion == nil)
+        session.close()
+    }
+
+    @Test
     func aStarterRowsQuestionClosesWhenTheParentChannelIsDeleted() throws {
         store.update { state in
             state.channels[id(31)] = thread(31, in: 11)
