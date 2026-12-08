@@ -1545,6 +1545,7 @@ public final class SessionModel {
         }
         if let asked = pinQuestion,
             deleted(asked.row, in: batch) || outlived(asked, in: batch)
+                || asked.guildId.map(batch.removedGuilds.contains) == true
                 || [asked.row.message.channelId, asked.row.shown.channelId].contains(where: {
                     ageGate(of: $0) != .open
                 })

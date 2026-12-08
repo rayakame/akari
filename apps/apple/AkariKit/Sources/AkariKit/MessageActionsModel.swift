@@ -98,6 +98,8 @@ public final class MessageActionsModel {
     public struct PinQuestion: Identifiable {
         public let id = UUID()
         public let row: MessageListModel.Row
+        /// The message's server, which takes its channels along when the user leaves it.
+        public let guildId: GuildId?
         /// Pins the message; unpins it otherwise.
         public let pins: Bool
         public let title: String
@@ -112,10 +114,11 @@ public final class MessageActionsModel {
         public var destructive: Bool { !pins }
 
         public init(
-            row: MessageListModel.Row, pins: Bool, channelName: String?,
+            row: MessageListModel.Row, guildId: GuildId? = nil, pins: Bool, channelName: String?,
             run: @escaping @MainActor () -> Void
         ) {
             self.row = row
+            self.guildId = guildId
             self.pins = pins
             self.run = run
             cancel = "Cancel"
@@ -400,7 +403,8 @@ public final class MessageActionsModel {
         let channel = store.channel(id: row.shown.channelId)
         let isPrivate = channel?.kind == .dm || channel?.kind == .groupDm
         let name = isPrivate ? nil : channel?.name ?? ""
-        let question = PinQuestion(row: row, pins: pins, channelName: name) { @MainActor in
+        let guild = channel?.guildId
+        let question = PinQuestion(row: row, guildId: guild, pins: pins, channelName: name) { @MainActor in
             _ = Task {
                 await request(
                     row, pins: pins, channelName: name, account: account, confirm: confirm,
