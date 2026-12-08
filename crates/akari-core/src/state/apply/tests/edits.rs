@@ -1370,6 +1370,15 @@ fn a_refusal_past_the_limit_keeps_itself_and_tells_the_row_whose_refusal_goes() 
     assert!(edit_of(&state, GENERAL, last).starts_with("failed"));
     events.sort();
     assert_eq!(events, [updated(10), updated(11)]);
+
+    // 10 began first but was refused last: the next refusal takes 12, the oldest refusal.
+    let next = last + 1;
+    apply(&mut state, "MESSAGE_CREATE", mine(next, GENERAL));
+    save(&mut state, GENERAL, next, "saved");
+    asked(&mut state, GENERAL, next);
+    answer(&mut state, GENERAL, next, Err(EditError::Forbidden));
+    assert!(edit_of(&state, GENERAL, 10).starts_with("failed"));
+    assert_eq!(edit_of(&state, GENERAL, 12), "none");
 }
 
 #[test]

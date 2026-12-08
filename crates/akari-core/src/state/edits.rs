@@ -292,6 +292,9 @@ impl Edits {
                     Some(answer) => Shown::Answer(answer.clone()),
                     None => Shown::Content(own.discord.clone(), own.edited),
                 };
+                // Last in line: the refusals past the limit go oldest first.
+                let refused = self.edits.remove(index);
+                self.edits.push(refused);
                 let gone = self.keep_failed(channel, message);
                 EditOutcome::Refused(error, discord, gone)
             }
