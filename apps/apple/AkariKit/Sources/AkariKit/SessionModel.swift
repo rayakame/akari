@@ -1543,7 +1543,12 @@ public final class SessionModel {
         {
             deleteQuestion = nil
         }
-        if let asked = pinQuestion, deleted(asked.row, in: batch) || outlived(asked, in: batch) {
+        if let asked = pinQuestion,
+            deleted(asked.row, in: batch) || outlived(asked, in: batch)
+                || [asked.row.message.channelId, asked.row.shown.channelId].contains(where: {
+                    ageGate(of: $0) != .open
+                })
+        {
             pinQuestion = nil
         }
         if let peeked {

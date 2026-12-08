@@ -587,6 +587,25 @@ final class PinsModelTests {
     }
 
     @Test
+    func aPinQuestionClosesWhenItsChannelGoesBehindTheAgeGate() async throws {
+        store.update { state in
+            state.pins[id(11)] = self.pins([103, 102])
+            state.allow(allowed(unpin: true), message: 103, in: 11)
+        }
+        let session = session()
+        let pins = try await opened(session)
+        pins.unpin(try #require(pins.rows.first), shift: false)
+        session.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+        #expect(session.pinQuestion != nil, "still open")
+
+        store.update { $0.ageGates[id(11)] = .ask(server: false) }
+        session.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+
+        #expect(session.pinQuestion == nil)
+        session.close()
+    }
+
+    @Test
     func anUnpinOnItsWayKeepsItsButtonBusy() async throws {
         store.update { state in
             state.pins[id(11)] = self.pins([103])
