@@ -1473,6 +1473,34 @@ fn a_page_of_only_a_reply_loaded_while_a_save_of_its_target_waits_shows_the_save
     }
 }
 
+// The echo came first and the edit's answer before the send's: that answer is older than both.
+#[test]
+fn a_sends_late_answer_leaves_an_edit_of_the_message_made_since() {
+    let mut state = viewing(GENERAL);
+    let pending = Message::pending(
+        id(78),
+        id(GENERAL),
+        Arc::new(state.entities.current_user.clone().unwrap().user.clone()),
+        "hi".into(),
+        0,
+    );
+    let now = state.now_millis();
+    assert!(state.queue(id(GENERAL), pending, None, now, &mut Vec::new()));
+    let mut sent = mine(10, GENERAL);
+    sent["nonce"] = "78".into();
+    apply(&mut state, "MESSAGE_CREATE", sent.clone());
+    save(&mut state, GENERAL, 10, "edited");
+    asked(&mut state, GENERAL, 10);
+    let answered = edited(10, GENERAL, "edited", EARLIER);
+    assert!(done(&answer(&mut state, GENERAL, 10, Ok(Some(answered))).0));
+
+    let mut events = Vec::new();
+    state.confirm(id(GENERAL), id(78), wire(&sent), &mut events);
+
+    assert_eq!(text(&state, GENERAL, 10), "edited");
+    assert!(events.is_empty());
+}
+
 #[test]
 fn a_reply_heard_while_a_save_of_its_target_waits_shows_the_saved_text_in_its_reply_line() {
     let mut state = general();

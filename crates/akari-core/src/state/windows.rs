@@ -851,7 +851,12 @@ impl Windows {
         users: &HashMap<UserId, Arc<User>>,
         events: &mut Vec<StoreEvent>,
     ) {
-        if message.channel_id == channel {
+        // Without its pending row the echo placed it, and the row may have changed since.
+        let queued = self
+            .windows
+            .get(&channel)
+            .is_some_and(|window| window.outbox.iter().any(|queued| queued.id == pending_id));
+        if message.channel_id == channel && queued {
             self.receive(message, Some(pending_id), users, events);
         }
     }
