@@ -722,6 +722,11 @@ public final class MessageListModel {
     }
 
     func apply(_ batch: EventBatch) {
+        // Before the rows are read: their system lines and a post's first message depend on it.
+        if !placed, let channel = store.channel(id: channelId) {
+            place = Self.place(of: channel, in: store)
+            placed = true
+        }
         // A cache restored after the list opened still has the read position from before this
         // session's acks, which only start with READY.
         if batch.restored, !readUpToKnown {
@@ -765,10 +770,6 @@ public final class MessageListModel {
                 || batch.replyTargetsChanged[channelId]?.contains(target) == true
         {
             nameReplyAuthor(of: target)
-        }
-        if !placed, let channel = store.channel(id: channelId) {
-            place = Self.place(of: channel, in: store)
-            placed = true
         }
         readPost()
     }

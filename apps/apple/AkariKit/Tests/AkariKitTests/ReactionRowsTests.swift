@@ -243,6 +243,29 @@ struct ReactionRowsTests {
         #expect(list.postBar?.defaultReaction == nil)
     }
 
+    // A launch opens the list before the cache brings its channel.
+    @Test
+    func aPostTheStoreLearnsOfLaterHasItsFirstMessagesReactionsInTheBarAlone() {
+        post()
+        let (forum, post) = (store.channel(id: id(13)), store.channel(id: id(41)))
+        store.update { state in
+            state.reactions[id(41)] = [reaction("👍", 2)]
+            state.channels[id(13)] = nil
+            state.channels[id(41)] = nil
+        }
+        let list = list(41)
+        #expect(pills(list) == [["👍 2"], nil])
+
+        store.update { state in
+            state.channels[id(13)] = forum
+            state.channels[id(41)] = post
+        }
+        list.apply(EventBatch([.restored]))
+
+        #expect(pills(list) == [nil, nil])
+        #expect(list.postBar?.reactions.map(\.name) == ["👍"])
+    }
+
     @Test
     func theBarFollowsItsMessagesReactions() {
         post()
