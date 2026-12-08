@@ -967,6 +967,63 @@ final class SessionReactionsTests {
         session.close()
     }
 
+    // The core drops a removed channel's messages without a window event.
+    @Test
+    func theWindowClosesWhenItsChannelIsDeleted() throws {
+        session.viewReactions(of: try row())
+        store.update { state in
+            state.channelLists[id(1)] = []
+            state.channels[id(11)] = nil
+            state.windows[id(11)] = nil
+            state.messages[id(100)] = nil
+            state.reactions[id(100)] = nil
+        }
+
+        session.apply(EventBatch([.channelRemoved(channelId: id(11), guildId: id(1))]))
+
+        #expect(session.reactors == nil)
+        session.close()
+    }
+
+    @Test
+    func theWindowClosesWhenItsServerIsLeft() throws {
+        session.viewReactions(of: try row())
+        store.update { state in
+            state.guildIds = []
+            state.guilds[id(1)] = nil
+            state.channelLists[id(1)] = nil
+            state.channels[id(11)] = nil
+            state.windows[id(11)] = nil
+            state.messages[id(100)] = nil
+            state.reactions[id(100)] = nil
+        }
+
+        session.apply(EventBatch([.guildRemoved(guildId: id(1))]))
+
+        #expect(session.reactors == nil)
+        session.close()
+    }
+
+    @Test
+    func theWindowStaysWhileItsServerIsDown() throws {
+        session.viewReactions(of: try row())
+        store.update { state in
+            state.guildIds = []
+            state.guilds[id(1)] = nil
+            state.unavailableGuildIds = [id(1)]
+            state.channelLists[id(1)] = nil
+            state.channels[id(11)] = nil
+            state.windows[id(11)] = nil
+            state.messages[id(100)] = nil
+            state.reactions[id(100)] = nil
+        }
+
+        session.apply(EventBatch([.guildUnavailable(guildId: id(1))]))
+
+        #expect(session.reactors?.tabs.map(\.count) == [2])
+        session.close()
+    }
+
     // The store answers for a starter row under the row's own IDs.
     @Test
     func aStarterRowsWindowIsOpenedWithTheRowsOwnIDs() {

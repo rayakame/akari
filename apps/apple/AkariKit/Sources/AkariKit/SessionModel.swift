@@ -1381,7 +1381,10 @@ public final class SessionModel {
         threadBrowser?.apply(batch)
         if let window = reactors {
             window.apply(batch)
-            if window.isEmpty {
+            // A deleted channel or a left server takes the message along without an event of its own.
+            if window.isEmpty || batch.removedChannels.contains(window.channelId)
+                || window.guildId.map(batch.removedGuilds.contains) == true
+            {
                 reactors = nil
             }
         }

@@ -21,6 +21,7 @@ public final class ReactorsModel: Identifiable {
     /// The row's own IDs, as the list asked the store with.
     public let channelId: ChannelId
     public let messageId: MessageId
+    let guildId: GuildId?
     /// One per emoji, the most reactions first.
     public private(set) var tabs: [ReactionPill] = []
     public private(set) var selected: ReactionPill.ID?
@@ -88,6 +89,7 @@ public final class ReactorsModel: Identifiable {
     ) {
         self.channelId = channelId
         self.messageId = messageId
+        guildId = store.channel(id: channelId)?.guildId
         self.userId = userId
         self.store = store
         self.account = account
