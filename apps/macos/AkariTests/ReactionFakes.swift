@@ -44,8 +44,6 @@ nonisolated final class ReactionsStore: Store, @unchecked Sendable {
         return actions
     }
 
-    override func channel(id: ChannelId) -> Channel? { nil }
-
     override func guild(id: GuildId) -> Guild? {
         picker.withLock { picker in
             picker.names[id].map { Guild(id: id, name: $0, icon: picker.icons[id]) }
