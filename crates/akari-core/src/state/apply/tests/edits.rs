@@ -2105,6 +2105,40 @@ fn a_page_newer_than_a_settled_save_keeps_its_edit_in_the_reply_line_too() {
     }
 }
 
+// The echo brought the mention, the answer wasn't a message: a page read before the edit gets
+// the mention with the text.
+#[test]
+fn a_page_older_than_a_save_the_gateway_confirmed_gets_its_mentions_too() {
+    let mut state = viewing(GENERAL);
+    let mut plain = mine(10, GENERAL);
+    plain["mentions"] = json!([]);
+    apply(&mut state, "MESSAGE_CREATE", plain);
+    save(&mut state, GENERAL, 10, "hi <@2>");
+    asked(&mut state, GENERAL, 10);
+    apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": "10", "channel_id": GENERAL.to_string(), "content": "hi <@2>",
+            "edited_timestamp": EARLIER,
+            "mentions": [{"id": "2", "username": "ray", "discriminator": "0"}],
+        }),
+    );
+    assert!(done(&answer(&mut state, GENERAL, 10, Ok(None)).0));
+
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(id(GENERAL), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    let mut before = mine(10, GENERAL);
+    before["mentions"] = json!([]);
+    state.finish_load(ticket, vec![wire(&before)], true, &mut events);
+
+    let shown = state.message(id(GENERAL), id(10)).unwrap();
+    assert_eq!(&*shown.content, "hi <@2>");
+    assert_eq!(shown.mentions.len(), 1);
+}
+
 // Without the target in the page, the reply line has only the copy inside the reply.
 #[test]
 fn a_page_of_only_a_reply_loaded_while_a_save_of_its_target_waits_shows_the_saved_text() {

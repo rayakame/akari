@@ -69,7 +69,8 @@ struct OwnEdit {
     // Discord's text and edit time as last heard, from the gateway or an answer.
     discord: Box<str>,
     edited: Option<Timestamp>,
-    // The newest word was an answer: the copies take its edit at the end.
+    // The newest word's edit, an answer's, the gateway's or a page's, with its mentions: the
+    // copies take it at the end, and it is kept as the message's confirmed edit.
     answer: Option<Box<MessageUpdate>>,
     asked: Option<Asked>,
     // The gateway showed `want`: the copies show what it says from then on.
@@ -343,7 +344,7 @@ impl Edits {
         }
         own.discord = content.into();
         own.edited = edited;
-        own.answer = None;
+        own.answer = Some(Box::new(edit_fields(&update)));
         if let Some(asked) = &mut own.asked {
             asked.heard = true;
             asked.seen |= *asked.content == *content;
@@ -356,20 +357,15 @@ impl Edits {
     }
 
     // A copy read at any time, maybe before what the gateway said since: newer is Discord's.
-    pub(crate) fn read(
-        &mut self,
-        channel: ChannelId,
-        message: MessageId,
-        content: &str,
-        edited: Option<Timestamp>,
-    ) {
-        let Some(own) = self.find(channel, message) else {
+    pub(crate) fn read(&mut self, copy: &model::Message) {
+        let Some(own) = self.find(copy.channel_id, copy.id) else {
             return;
         };
+        let (content, edited) = (copy.content.as_str(), copy.edited_timestamp);
         if edited > own.edited {
             own.discord = content.into();
             own.edited = edited;
-            own.answer = None;
+            own.answer = Some(Box::new(edit_of(copy.clone())));
             // As the gateway's word: what Discord had after the request went.
             if let Some(asked) = &mut own.asked {
                 asked.heard = true;
@@ -379,14 +375,8 @@ impl Edits {
     }
 
     fn confirm(&mut self, own: &OwnEdit) {
-        let newest = match (&own.answer, own.edited) {
-            (Some(answer), _) => (**answer).clone(),
-            // The gateway showed the save: what it said since is Discord's.
-            (None, Some(edited)) if own.shown => MessageUpdate {
-                edited_timestamp: Some(Some(edited)),
-                ..content_of(own.channel, own.message, &own.discord)
-            },
-            _ => return,
+        let Some(newest) = own.answer.as_deref().cloned() else {
+            return;
         };
         self.confirmed
             .retain(|known| (known.channel_id, known.id) != (own.channel, own.message));
@@ -549,6 +539,20 @@ fn edit_of(message: model::Message) -> MessageUpdate {
         flags: None,
         call: None,
         thread: None,
+    }
+}
+
+fn edit_fields(update: &MessageUpdate) -> MessageUpdate {
+    MessageUpdate {
+        edited_timestamp: update.edited_timestamp,
+        mention_everyone: update.mention_everyone,
+        mentions: update.mentions.clone(),
+        mention_roles: update.mention_roles.clone(),
+        ..content_of(
+            update.channel_id,
+            update.id,
+            update.content.as_deref().unwrap_or(""),
+        )
     }
 }
 

@@ -312,12 +312,7 @@ impl State {
     // A page may have been read before Discord took the save, and its copies show the save.
     pub(super) fn show_saved_text(&mut self, message: &mut model::Message) {
         self.edits.newest_onto(message);
-        self.edits.read(
-            message.channel_id,
-            message.id,
-            &message.content,
-            message.edited_timestamp,
-        );
+        self.edits.read(message);
         if let Some(text) = self.edits.saved_text(message.channel_id, message.id) {
             text.clone_into(&mut message.content);
         }
