@@ -690,6 +690,24 @@ struct MessageEditorTests {
         #expect(list.window.firstResponder !== editor.textView, "only when it first comes")
     }
 
+    // The row comes in the same update as a larger limit that takes the edit's too-long reason.
+    @Test
+    func aKeptEditWhoseRowComesWithAChangedReasonIsRevealedAndFocused() {
+        let rows = list.many(40)
+        list.actions.editing = "message 8"
+        list.editing = EditModel.Editing(
+            messageId: MessageId(rawValue: 8), problem: .tooLong(by: 1, limit: 2000), opening: 1)
+        list.show(Array(rows.dropFirst(10)))
+
+        list.editing = EditModel.Editing(messageId: MessageId(rawValue: 8), opening: 1)
+        list.editLimit = 4000
+        list.show(rows)
+
+        #expect(list.window.firstResponder === editor.textView)
+        let rect = list.table.rect(ofRow: list.index(of: 8))
+        #expect(rect.minY >= list.clip.bounds.minY - 0.5)
+    }
+
     @Test
     func anEditOpenedAwayFromItsRowScrollsItIntoViewWithRoomAround() {
         list.show(list.many(40))

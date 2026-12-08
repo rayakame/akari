@@ -318,15 +318,17 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         reload(revealedNow)
         if previous.editing != state.editing {
             editingChanged(from: previous.editing)
-        } else if let owed = revealOwed, state.editing?.opening == owed, let index = editedIndex {
-            revealOwed = nil
-            revealRow(index)
-            editor.takeFocus()
         }
         // Also when the same update asked the editor's focus, which leaves its counter as it was.
         if previous.editLimit != state.editLimit, state.editing != nil {
             editor.limitChanged()
             editorResized()
+        }
+        // Whatever else the update changed of the edit, its row may have come with it.
+        if let owed = revealOwed, state.editing?.opening == owed, let index = editedIndex {
+            revealOwed = nil
+            revealRow(index)
+            editor.takeFocus()
         }
         if previous.showsReactions != state.showsReactions {
             barStale = true
