@@ -6,7 +6,7 @@ use crate::gateway::MessageUpdate;
 use crate::model::{self, ChannelId, MessageId, Timestamp};
 
 pub(crate) const FAILED_KEPT: usize = 16;
-const SETTLED_KEPT: usize = 16;
+const CONFIRMED_KEPT: usize = 16;
 
 /// Why Discord didn't take an edit: see [`Account::edit_message`](crate::Account::edit_message).
 #[derive(Debug, Clone, thiserror::Error)]
@@ -127,8 +127,9 @@ pub(crate) enum EditOutcome {
 pub(crate) struct Edits {
     edits: Vec<OwnEdit>,
     deleting: Vec<(ChannelId, MessageId)>,
-    // Saves Discord answered, by their edit time, until the gateway's echo of them comes.
-    settled: Vec<(ChannelId, MessageId, Timestamp)>,
+    // The newest edit of the last messages whose save Discord took: a copy read or heard before
+    // it, by a page, a fetch or a late gateway update, is older than what the user saw settle.
+    confirmed: Vec<MessageUpdate>,
 }
 
 // The state's comparisons in tests; a refusal's error has no equality of its own.
@@ -275,15 +276,9 @@ impl Edits {
                 if own.want != asked.content || saved_since {
                     return EditOutcome::Again;
                 }
-                if let Some(edited) = own.edited {
-                    self.settled
-                        .retain(|(c, m, _)| (*c, *m) != (channel, message));
-                    if self.settled.len() == SETTLED_KEPT {
-                        self.settled.remove(0);
-                    }
-                    self.settled.push((channel, message, edited));
-                }
-                EditOutcome::Done(self.edits.remove(index).settled())
+                let own = self.edits.remove(index);
+                self.confirm(&own);
+                EditOutcome::Done(own.settled())
             }
             Err(EditError::Request(_)) if own.want != asked.content => EditOutcome::Again,
             Err(error) if own.want == asked.content => {
@@ -324,7 +319,7 @@ impl Edits {
 
     // While the saved text is still to show, the copies keep it over Discord's.
     pub(crate) fn heard(&mut self, mut update: MessageUpdate) -> MessageUpdate {
-        self.after_settled(&mut update);
+        self.after_confirmed(&mut update);
         let Some(own) = self.find(update.channel_id, update.id) else {
             return update;
         };
@@ -369,19 +364,74 @@ impl Edits {
         }
     }
 
-    // Another device's edit that Discord took before a settled save may be heard after its answer.
-    fn after_settled(&mut self, update: &mut MessageUpdate) {
-        let key = (update.channel_id, update.id);
-        let Some(index) = self.settled.iter().position(|(c, m, _)| (*c, *m) == key) else {
-            return;
+    fn confirm(&mut self, own: &OwnEdit) {
+        let newest = match (&own.answer, own.edited) {
+            (Some(answer), _) => (**answer).clone(),
+            // The gateway showed the save: what it said since is Discord's.
+            (None, Some(edited)) if own.shown => MessageUpdate {
+                edited_timestamp: Some(Some(edited)),
+                ..content_of(own.channel, own.message, &own.discord)
+            },
+            _ => return,
         };
+        self.confirmed
+            .retain(|known| (known.channel_id, known.id) != (own.channel, own.message));
+        if self.confirmed.len() == CONFIRMED_KEPT {
+            self.confirmed.remove(0);
+        }
+        self.confirmed.push(newest);
+    }
+
+    fn confirmed(&mut self, channel: ChannelId, message: MessageId) -> Option<&mut MessageUpdate> {
+        self.confirmed
+            .iter_mut()
+            .find(|known| (known.channel_id, known.id) == (channel, message))
+    }
+
+    // Another device's edit that Discord took before a settled save may be heard after its answer.
+    fn after_confirmed(&mut self, update: &mut MessageUpdate) {
         let Some(Some(edited)) = update.edited_timestamp else {
             return;
         };
-        if edited < self.settled[index].2 {
+        let Some(known) = self.confirmed(update.channel_id, update.id) else {
+            return;
+        };
+        if Some(edited) < known.edited_timestamp.flatten() {
             without_edit(update);
-        } else {
-            self.settled.remove(index);
+        } else if update.content.is_some() {
+            known.content.clone_from(&update.content);
+            known.edited_timestamp = update.edited_timestamp;
+            known.mention_everyone = update.mention_everyone;
+            known.mentions.clone_from(&update.mentions);
+            known.mention_roles.clone_from(&update.mention_roles);
+        }
+    }
+
+    // A copy read before the newest edit Discord took of a message the user saved gets that edit.
+    pub(crate) fn newest_onto(&self, message: &mut model::Message) {
+        let known = self
+            .confirmed
+            .iter()
+            .find(|known| (known.channel_id, known.id) == (message.channel_id, message.id));
+        let Some(known) = known else {
+            return;
+        };
+        let edited = known.edited_timestamp.flatten();
+        if edited <= message.edited_timestamp {
+            return;
+        }
+        message.edited_timestamp = edited;
+        if let Some(content) = &known.content {
+            content.clone_into(&mut message.content);
+        }
+        if let Some(everyone) = known.mention_everyone {
+            message.mention_everyone = everyone;
+        }
+        if let Some(mentions) = &known.mentions {
+            mentions.clone_into(&mut message.mentions);
+        }
+        if let Some(roles) = &known.mention_roles {
+            roles.clone_into(&mut message.mention_roles);
         }
     }
 
@@ -437,7 +487,7 @@ impl Edits {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.edits.is_empty()
+        self.edits.is_empty() && self.confirmed.is_empty()
     }
 }
 

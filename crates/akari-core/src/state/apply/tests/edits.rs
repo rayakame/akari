@@ -476,6 +476,28 @@ fn a_thread_page_read_before_its_starters_delete_shows_the_starter_unavailable()
     }
 }
 
+// The thread's page read the starter before the save, and lands after Discord's answer.
+#[test]
+fn a_thread_page_read_before_a_settled_save_of_its_starter_keeps_the_saved_text() {
+    let mut copy = copies().remove(3);
+    assert_eq!(copy.name, "fetched starter");
+    let state = &mut copy.state;
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(id(THREAD), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    save(state, THREAD, STARTER_ROW, "saved");
+    asked(state, GENERAL, ORIGIN);
+    let saved = edited(ORIGIN, GENERAL, "saved", LATER);
+    assert!(done(&answer(state, GENERAL, ORIGIN, Ok(Some(saved))).0));
+    assert_eq!(starter_text(state), "saved");
+
+    let page = starter_row(Some(mine(ORIGIN, GENERAL)));
+    state.finish_load(ticket, vec![wire(&page)], true, &mut events);
+
+    assert_eq!(starter_text(state), "saved");
+}
+
 #[test]
 fn an_edit_from_the_gateway_reaches_a_fetched_starter_and_tells_its_row() {
     let mut copy = copies().remove(3);
