@@ -7,6 +7,7 @@ use crate::state::edits::{Ask, EditError, EditOutcome, MessageEdit, Shown, conte
 use crate::state::events::StoreEvent;
 use crate::state::replies::ReplyTarget;
 use crate::state::types::{Delivery, Message};
+use crate::state::windows::CachedMessages;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WantedEdit {
@@ -292,6 +293,25 @@ impl State {
         }
         if let Some(Some(referenced)) = &mut message.referenced_message {
             self.show_saved_text(referenced);
+        }
+    }
+
+    // The disk has Discord's text, written while the save waited.
+    pub(super) fn show_saved_text_in_cache(&self, cached: &mut CachedMessages) {
+        for message in &mut cached.messages {
+            if let Some(text) = self.edits.saved_text(message.channel_id, message.id)
+                && *message.content != *text
+            {
+                Arc::make_mut(message).content = text.into();
+            }
+        }
+        for (&(channel, message), target) in &mut cached.targets {
+            if let ReplyTarget::Loaded(preview) = target
+                && let Some(text) = self.edits.saved_text(channel, message)
+                && *preview.content != *text
+            {
+                Arc::make_mut(preview).content = text.into();
+            }
         }
     }
 

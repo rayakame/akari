@@ -1729,9 +1729,12 @@ impl State {
     pub(crate) fn fill_from_cache(
         &mut self,
         ticket: LoadTicket,
-        cached: CachedMessages,
+        mut cached: CachedMessages,
         events: &mut Vec<StoreEvent>,
     ) {
+        if !self.edits.is_empty() {
+            self.show_saved_text_in_cache(&mut cached);
+        }
         self.windows.fill_from_cache(ticket, cached, events);
     }
 

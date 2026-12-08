@@ -1421,6 +1421,40 @@ fn a_message_with_a_pending_edit_is_cached_with_discords_text() {
     );
 }
 
+// The file has Discord's text; while the save waits the channel's rows from it show the saved one.
+#[test]
+fn a_window_from_the_disk_while_a_save_waits_shows_the_saved_text_in_its_rows_and_reply_lines() {
+    let mut state = viewing(GENERAL);
+    load_page(&mut state, GENERAL, LoadKind::Latest, &[], true);
+    apply(&mut state, "MESSAGE_CREATE", mine(10, GENERAL));
+    apply(&mut state, "MESSAGE_CREATE", reply_to_ten(11));
+    save(&mut state, GENERAL, 10, "saved");
+    asked(&mut state, GENERAL, 10);
+    let (_, mut windows) = state.cache_parts(50);
+    let cached = windows.remove(0).1;
+    for other in 0..10 {
+        state.view_channel(id(900 + other), &mut Vec::new());
+    }
+    assert!(state.messages(id(GENERAL)).is_none(), "the window went");
+
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(id(GENERAL), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    let cached = crate::state::CachedMessages {
+        messages: cached.messages,
+        targets: cached.targets,
+    };
+    state.fill_from_cache(ticket, cached, &mut events);
+
+    assert_eq!(text(&state, GENERAL, 10), "saved");
+    match state.reply_target(id(GENERAL), id(10)) {
+        ReplyTarget::Loaded(preview) => assert_eq!(&*preview.content, "saved"),
+        other => panic!("expected a loaded target, got {other:?}"),
+    }
+}
+
 // D162: every copy shows the saved text until Discord answers, also one a page brings meanwhile.
 #[test]
 fn a_page_loaded_while_a_save_waits_shows_the_saved_text_in_its_rows_and_reply_lines() {
