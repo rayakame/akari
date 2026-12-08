@@ -239,6 +239,11 @@ impl Edits {
         let Some(asked) = own.asked.take() else {
             return EditOutcome::Again;
         };
+        // Whatever the gateway showed or a newer save wants, the message is gone.
+        if let Err(EditError::Deleted) = outcome {
+            let own = self.edits.remove(index);
+            return EditOutcome::Refused(EditError::Deleted, Shown::Content(own.discord), None);
+        }
         let outcome = match outcome {
             Err(_) if asked.seen => Ok(None),
             outcome => outcome,

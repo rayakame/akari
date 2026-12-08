@@ -1004,6 +1004,29 @@ fn an_edit_refused_as_deleted_takes_the_message_away() {
     assert_eq!(edit_of(&state, GENERAL, 10), "none");
 }
 
+// The echo showed the save, or a newer save has Discord's text: 10008 still says it's gone.
+#[test]
+fn an_edit_refused_as_deleted_takes_the_message_away_whatever_came_before() {
+    let mut seen = general();
+    save(&mut seen, GENERAL, 10, "saved");
+    asked(&mut seen, GENERAL, 10);
+    update(&mut seen, GENERAL, 10, "saved", EARLIER);
+    let mut back = general();
+    save(&mut back, GENERAL, 10, "saved");
+    asked(&mut back, GENERAL, 10);
+    save(&mut back, GENERAL, 10, "hi");
+
+    for (name, mut state) in [("seen", seen), ("saved back", back)] {
+        let (outcome, _) = answer(&mut state, GENERAL, 10, Err(EditError::Deleted));
+
+        assert!(
+            matches!(outcome, EditOutcome::Refused(EditError::Deleted, ..)),
+            "{name}"
+        );
+        assert_eq!(text(&state, GENERAL, 10), "(gone)", "{name}");
+    }
+}
+
 #[test]
 fn a_refused_edit_keeps_the_saved_text_until_saved_again_or_dismissed() {
     let mut state = general();
