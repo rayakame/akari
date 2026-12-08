@@ -709,6 +709,25 @@ struct MessageEditorTests {
         #expect(abs(rect.maxY + MessageEditorView.revealPadding - bottom) <= 0.5)
     }
 
+    // Less room than the row and both margins: the whole row shows, with what room is left.
+    @Test
+    func anEditOpenedBelowTheViewWithLittleRoomShowsItsWholeRow() {
+        list.show(list.many(40))
+        scroll(to: 0)
+        edit(20, text: "message 20")
+        let height = list.table.rect(ofRow: list.index(of: 20)).height
+        let insets = list.controller.scrollView.contentInsets
+        list.window.setContentSize(NSSize(width: 600, height: height + 40 + insets.top + insets.bottom))
+        list.window.layoutIfNeeded()
+        scroll(to: 0)
+
+        edit(20, text: "message 20", opening: 2)
+
+        let rect = list.table.rect(ofRow: list.index(of: 20))
+        #expect(rect.minY >= list.clip.bounds.minY - 0.5)
+        #expect(rect.maxY <= list.clip.bounds.maxY - insets.bottom + 0.5)
+    }
+
     @Test
     func anEditOpenedAboveTheViewShowsItsRowBelowTheStartsRoom() {
         list.show(list.many(40))

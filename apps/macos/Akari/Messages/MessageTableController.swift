@@ -1771,9 +1771,10 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
     // The official client scrolls the edited row into view with 64 around it.
     private func revealRow(_ index: Int) {
         let rect = tableView.rect(ofRow: index)
-        let padding = MessageEditorView.revealPadding
         let top = clipView.bounds.minY + state.startRoom
         let shown = clipView.bounds.height - state.startRoom - scrollView.contentInsets.bottom
+        // The whole row before the room around it; a row taller than the list shows its top.
+        let padding = min(MessageEditorView.revealPadding, max(0, (shown - rect.height) / 2))
         var y = clipView.bounds.minY
         if rect.minY - padding < top {
             y = rect.minY - padding - state.startRoom
