@@ -321,7 +321,11 @@ final class EditModelTests {
         #expect(list.editor.editing == nil)
         try await eventually { self.edits == [.edit(self.here, id(101), "my first, edited")] }
         account.editReplies.send(())
-        try await eventually { self.store.messages(channelId: self.here, ids: [id(101)]).first?.edit == nil }
+        // Before the save starts the edit is nil too; only the answer leaves the text with it.
+        try await eventually {
+            let message = self.store.messages(channelId: self.here, ids: [id(101)]).first
+            return message?.content == "my first, edited" && message?.edit == nil
+        }
         list.apply(updated(101))
         #expect(list.editor.editing == nil, "nothing opens after Discord took it")
     }
