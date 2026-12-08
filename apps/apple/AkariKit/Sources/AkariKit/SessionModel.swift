@@ -1427,7 +1427,7 @@ public final class SessionModel {
                     channelId: question.row.message.channelId, messageId: question.row.message.id
                 ).delete
                 || [question.row.message.channelId, question.row.shown.channelId].contains(where: {
-                    ageGate(of: $0) != .open
+                    ageGate(of: $0) != .open || store.channel(id: $0).map { !canView($0) } == true
                 })
         {
             deleteQuestion = nil

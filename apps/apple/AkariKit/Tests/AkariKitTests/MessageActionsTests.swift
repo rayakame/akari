@@ -733,6 +733,30 @@ final class SessionMessageActionsTests {
         session.close()
     }
 
+    // Removed from a private thread without Manage Threads: Discord sends no delete of it.
+    @Test
+    func aQuestionInAPrivateThreadTheUserLeftCloses() throws {
+        store.update { state in
+            var secret = thread(31, in: 11)
+            secret.thread?.private = true
+            state.channels[id(31)] = secret
+            state.permissions[id(31)] = [.viewChannel, .sendMessages, .manageMessages]
+            state.show(message(40, in: 31, content: "mine"))
+            state.windows[id(31)] = window([40], oldest: true)
+            state.allow(allowed(edit: true, delete: true), message: 40, in: 31)
+        }
+        session.open(channel: id(31))
+        let list = try #require(session.messages)
+        session.messageActions(for: list) { _ in }.perform(.delete, on: try #require(list.rows.first))
+        #expect(session.deleteQuestion != nil)
+
+        store.update { $0.channels[id(31)]?.thread?.joined = false }
+        session.apply(EventBatch([.channelUpdated(channelId: id(31), guildId: id(1))]))
+
+        #expect(session.deleteQuestion == nil)
+        session.close()
+    }
+
     // A left server takes its channels along without an event for each.
     @Test
     func aQuestionWhoseServerIsLeftCloses() throws {
