@@ -605,6 +605,26 @@ final class PinsModelTests {
         session.close()
     }
 
+    // A channel overwrite took View Channel (nothing left) or Pin Messages (the rest left).
+    @Test(arguments: [allowed(), allowed(reply: true, react: true)])
+    func aPinQuestionClosesOnceItsMessageMayNoLongerBeUnpinned(left: MessageActions) async throws {
+        store.update { state in
+            state.pins[id(11)] = self.pins([103, 102])
+            state.allow(allowed(unpin: true), message: 103, in: 11)
+        }
+        let session = session()
+        let pins = try await opened(session)
+        pins.unpin(try #require(pins.rows.first), shift: false)
+        session.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+        #expect(session.pinQuestion != nil, "still open")
+
+        store.update { $0.allow(left, message: 103, in: 11) }
+        session.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+
+        #expect(session.pinQuestion == nil)
+        session.close()
+    }
+
     // A left server takes its channels along without an event for each.
     @Test
     func aPinQuestionClosesWhenItsServerIsLeft() async throws {
