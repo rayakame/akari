@@ -613,9 +613,10 @@ fn reconcile(
         if paged.contains(&pin.message.id) {
             continue;
         }
-        if pin.live {
+        let below = low.is_some_and(|low| pin.pinned_at.unix_millis() < low);
+        if pin.live && !(pin.named && below) {
             kept.push(pin.clone());
-        } else if low.is_some_and(|low| pin.pinned_at.unix_millis() < low) {
+        } else if below {
             if reached && newer.len() + index < confirmed && older_confirmed == older.len() {
                 older_confirmed += 1;
             }
@@ -628,12 +629,15 @@ fn reconcile(
         .cloned()
         .collect();
     list.confirmed = kept.len() + newer.len() + page.len() + older_confirmed;
-    list.items = kept
-        .into_iter()
-        .chain(newer)
-        .chain(page)
-        .chain(older)
-        .collect();
+    // Discord named their times: they go where those times are, not before newer pins.
+    let (named, unnamed): (Vec<Pin>, Vec<Pin>) = kept.into_iter().partition(|pin| pin.named);
+    let mut listed: Vec<Pin> = newer.into_iter().chain(page).collect();
+    for pin in named {
+        let at = listed
+            .partition_point(|other| other.pinned_at.unix_millis() > pin.pinned_at.unix_millis());
+        listed.insert(at, pin);
+    }
+    list.items = unnamed.into_iter().chain(listed).chain(older).collect();
     list.more = more;
     list.fresh = true;
     list.newest = latest([list.newest, first, ask.seen]);

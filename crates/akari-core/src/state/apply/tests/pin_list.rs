@@ -1574,3 +1574,25 @@ fn a_reload_ending_on_a_pin_without_a_time_keeps_the_older_pins_it_didnt_reach()
 
     assert_eq!(listed(&state), [3, 2, 1]);
 }
+
+#[test]
+fn a_refreshed_first_page_that_doesnt_reach_a_gateway_pin_keeps_it_in_pin_time_order() {
+    let mut state = ready_state();
+    load(&mut state, PinsLoad::First, &[], false);
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    apply(&mut state, "MESSAGE_CREATE", message(10, GENERAL));
+    whole(&mut state, 10, true, "hi");
+    last_pin(&mut state, 5);
+    last_pin(&mut state, 9);
+
+    load(
+        &mut state,
+        PinsLoad::First,
+        &[pin(9, 9), pin(8, 8), pin(7, 7)],
+        true,
+    );
+
+    assert_eq!(listed(&state), [9, 8, 7, 10]);
+    let (ask, _) = begin(&mut state, PinsLoad::More);
+    assert_eq!(ask.unwrap().before.map(Timestamp::unix_millis), Some(at(7)));
+}
