@@ -1,11 +1,11 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio_tungstenite::WebSocketStream;
 use wiremock::matchers::{method, path_regex};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 use super::fake::{FakeGateway, GENERAL, MESSAGE, events_until, fixture, online};
 use super::gateway::send;
@@ -207,24 +207,37 @@ fn every_pin_error_crosses_with_what_the_ui_says() {
     }
 }
 
+// Answers once the test lets it, on the server's own thread; a dropped sender lets it too.
+struct Held(Mutex<mpsc::Receiver<()>>, ResponseTemplate);
+
+impl Respond for Held {
+    fn respond(&self, _: &Request) -> ResponseTemplate {
+        if let Ok(gate) = self.0.lock() {
+            let _ = gate.recv();
+        }
+        self.1.clone()
+    }
+}
+
 #[tokio::test]
 async fn a_page_on_its_way_reads_loading() {
     let pinning = pinning().await;
-    pinning
-        .answer(
-            "GET",
-            "/pins$",
-            listed(false).set_delay(Duration::from_secs(1)),
-        )
+    let (release, gate) = mpsc::channel();
+    Mock::given(method("GET"))
+        .and(path_regex("/pins$"))
+        .respond_with(Held(Mutex::new(gate), listed(false)))
+        .mount(&pinning.server)
         .await;
     let account = Arc::clone(&pinning.account);
 
     let loading = tokio::spawn(async move { account.load_pins(GENERAL).await });
     pinning.pins_changed().await;
+    let state = pinning.pins().state;
+    release.send(()).unwrap();
 
-    assert_eq!(pinning.pins().state, PinsState::Loading);
     // Akari's runtime runs the load past an abort: it ends here, while this test has the server.
     loading.await.unwrap().unwrap();
+    assert_eq!(state, PinsState::Loading);
     pinning.account.close();
 }
 
