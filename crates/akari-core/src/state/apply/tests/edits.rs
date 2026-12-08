@@ -1428,6 +1428,27 @@ fn a_page_loaded_while_a_save_waits_shows_the_saved_text_in_its_rows_and_reply_l
     assert_eq!(text(&state, GENERAL, 10), "saved");
 }
 
+// Without the target in the page, the reply line has only the copy inside the reply.
+#[test]
+fn a_page_of_only_a_reply_loaded_while_a_save_of_its_target_waits_shows_the_saved_text() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "saved");
+    asked(&mut state, GENERAL, 10);
+    let mut reply = reply_to_ten(11);
+    reply["referenced_message"] = mine(10, GENERAL);
+
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(id(GENERAL), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    state.finish_load(ticket, vec![wire(&reply)], true, &mut events);
+
+    match state.reply_target(id(GENERAL), id(10)) {
+        ReplyTarget::Loaded(preview) => assert_eq!(&*preview.content, "saved"),
+        other => panic!("expected a loaded target, got {other:?}"),
+    }
+}
+
 #[test]
 fn a_reply_heard_while_a_save_of_its_target_waits_shows_the_saved_text_in_its_reply_line() {
     let mut state = general();
