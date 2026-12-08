@@ -430,6 +430,8 @@ final class EditModelTests {
         list.editor.text = "rude words"
         account.editError.withLock { $0 = .Forbidden }
         account.holdEdits.withLock { $0 = true }
+        // A failed requirement below would leave the held save waiting for good.
+        defer { account.editReplies.finish() }
         list.editor.save()
         // The fake writes `.pending` after it logs the call and before it waits.
         await account.editReplies.pulled(1)
