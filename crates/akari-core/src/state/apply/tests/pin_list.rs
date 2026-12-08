@@ -1660,3 +1660,24 @@ fn a_pinned_reply_answers_from_the_pins_list_whichever_page_or_place_has_its_mes
         );
     }
 }
+
+#[test]
+fn a_pinned_copy_fills_a_reply_target_but_never_replaces_a_loaded_one() {
+    let mut state = ready_state();
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    load(&mut state, PinsLoad::First, &[pin(3, 3)], false);
+    let mut reply = message(20, GENERAL);
+    reply["type"] = 19.into();
+    reply["message_reference"] = json!({"message_id": "3", "channel_id": GENERAL.to_string()});
+    reply["referenced_message"] = message(3, GENERAL);
+    reply["referenced_message"]["content"] = "edited".into();
+    apply(&mut state, "MESSAGE_CREATE", reply);
+    last_pin(&mut state, 5);
+
+    load(&mut state, PinsLoad::First, &[pinned_reply(21, 5, 3)], true);
+
+    match state.reply_target(id(GENERAL), id(3)) {
+        ReplyTarget::Loaded(preview) => assert_eq!(&*preview.content, "edited"),
+        other => panic!("{other:?}"),
+    }
+}

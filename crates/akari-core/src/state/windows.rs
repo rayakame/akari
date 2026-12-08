@@ -1008,10 +1008,11 @@ impl Windows {
                 ReplyTarget::Loaded(Arc::new(preview))
             }
             Some(None) => ReplyTarget::Deleted,
-            None => match self
-                .message(channel, id)
-                .or_else(|| self.pinned(channel, id))
-            {
+            // The pins list's copy may be older: it fills a target, never replaces one.
+            None => match self.message(channel, id).or_else(|| {
+                self.pinned(channel, id)
+                    .filter(|_| self.targets.get(channel, id) == ReplyTarget::NotLoaded)
+            }) {
                 Some(loaded) => ReplyTarget::Loaded(Arc::new(ReplyPreview::of(&loaded))),
                 None => {
                     self.targets.name(channel, id);
