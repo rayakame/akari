@@ -357,7 +357,8 @@ final class EditModelTests {
         account.editError.withLock { $0 = .Forbidden }
         account.holdEdits.withLock { $0 = true }
         list.editor.save()
-        try await eventually { !self.edits.isEmpty }
+        // The fake writes `.pending` after it logs the call and before it waits.
+        await account.editReplies.pulled(1)
 
         // The core's event comes before its answer.
         store.update { state in
@@ -383,7 +384,7 @@ final class EditModelTests {
         account.editError.withLock { $0 = .Forbidden }
         account.holdEdits.withLock { $0 = true }
         list.editor.save()
-        try await eventually { !self.edits.isEmpty }
+        await account.editReplies.pulled(1)
         store.update { state in
             state.messages[id(101)]?.edit = .failed(content: "rude words", error: .Forbidden)
         }
@@ -516,7 +517,7 @@ final class EditModelTests {
         list.editor.text = "rude again"
         account.holdEdits.withLock { $0 = true }
         list.editor.save()
-        try await eventually { self.edits.filter { if case .edit = $0 { true } else { false } }.count == 2 }
+        await account.editReplies.pulled(1)
         store.update { state in
             state.messages[id(101)]?.edit = .failed(content: "rude again", error: .Forbidden)
         }
