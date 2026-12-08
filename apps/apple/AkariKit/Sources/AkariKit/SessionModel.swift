@@ -1435,6 +1435,10 @@ public final class SessionModel {
         if batch.deletedMessages[own.channelId]?.contains(own.id) == true {
             return true
         }
+        // A deleted channel takes its messages along without a delete of each.
+        if batch.removedChannels.contains(own.channelId) || batch.removedChannels.contains(row.shown.channelId) {
+            return true
+        }
         // A thread's starter row stays when the message it shows goes.
         guard row.starter != nil, batch.updatedMessages[own.channelId]?.contains(own.id) == true else {
             return false

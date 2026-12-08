@@ -702,6 +702,40 @@ final class SessionMessageActionsTests {
         session.close()
     }
 
+    // A deleted channel takes its messages along without a delete of each.
+    @Test
+    func aQuestionWhoseChannelIsDeletedMeanwhileCloses() throws {
+        let list = try ownMessages()
+        session.messageActions(for: list) { _ in }.perform(.delete, on: try #require(list.rows.first))
+        #expect(session.deleteQuestion != nil)
+
+        session.apply(EventBatch([.channelRemoved(channelId: id(12), guildId: id(1))]))
+        #expect(session.deleteQuestion != nil, "another channel's removal leaves it")
+        session.apply(EventBatch([.channelRemoved(channelId: id(11), guildId: id(1))]))
+
+        #expect(session.deleteQuestion == nil)
+        session.close()
+    }
+
+    @Test
+    func aStarterRowsQuestionClosesWhenTheParentChannelIsDeleted() throws {
+        store.update { state in
+            state.channels[id(31)] = thread(31, in: 11)
+            state.show(message(31, in: 31, kind: .threadStarterMessage))
+            state.windows[id(31)] = window([31], oldest: true)
+            state.starters[id(31)] = .loaded(message: message(7, in: 11, content: "the start"))
+            state.allow(allowed(edit: true, delete: true), message: 31, in: 31)
+        }
+        session.open(channel: id(31))
+        let list = try #require(session.messages)
+        session.messageActions(for: list) { _ in }.perform(.delete, on: try #require(list.rows.first))
+
+        session.apply(EventBatch([.channelRemoved(channelId: id(11), guildId: id(1))]))
+
+        #expect(session.deleteQuestion == nil)
+        session.close()
+    }
+
     @Test
     func aStarterRowsQuestionClosesWhenTheMessageItShowsGoes() throws {
         store.update { state in
