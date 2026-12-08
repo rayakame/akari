@@ -35,6 +35,8 @@ enum ReactorsLayout {
 struct ReactorsPanel: View {
     let reactors: ReactorsModel
     let size: CGSize
+    /// The hovered row, the others not: fixed for tests; otherwise the pointer's.
+    var hoveredRow: UserId?
     let close: () -> Void
 
     var body: some View {
@@ -96,7 +98,7 @@ struct ReactorsPanel: View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 ForEach(reactors.reactors) { reactor in
-                    ReactorRow(reactor: reactor) {
+                    ReactorRow(reactor: reactor, hovered: hoveredRow.map { $0 == reactor.id }) {
                         Task { await reactors.remove(reactor) }
                     }
                 }
@@ -164,10 +166,10 @@ struct ReactorsTab: View {
 /// the reaction while the row is hovered.
 struct ReactorRow: View {
     let reactor: ReactorsModel.Reactor
-    let remove: () -> Void
     /// Fixed for tests; otherwise the pointer's.
-    var hoveredLook: Bool?
-    @State private var hovered = false
+    var hovered: Bool?
+    let remove: () -> Void
+    @State private var pointerOver = false
     @FocusState private var removeFocused: Bool
 
     /// The ✕ shows under the pointer and while the keyboard's focus is on it.
@@ -177,7 +179,7 @@ struct ReactorRow: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            UserAvatar(reactor.user, size: ReactorsLayout.avatar, hovered: hovered)
+            UserAvatar(reactor.user, size: ReactorsLayout.avatar, hovered: hovered ?? pointerOver)
             VStack(alignment: .leading, spacing: 0) {
                 Text(reactor.user.displayName)
                     .font(TypeScale.formTitle.font)
@@ -202,7 +204,7 @@ struct ReactorRow: View {
                 .background(CursorArea(.pointingHand))
                 .focused($removeFocused)
                 .opacity(
-                    Self.showsRemove(hovered: hoveredLook ?? hovered, focused: removeFocused) ? 1 : 0)
+                    Self.showsRemove(hovered: hovered ?? pointerOver, focused: removeFocused) ? 1 : 0)
                 .help(ReactionWords.remove)
                 .accessibilityLabel(ReactionWords.remove)
             }
@@ -211,7 +213,7 @@ struct ReactorRow: View {
         .padding(.trailing, 16)
         .frame(height: ReactorsLayout.rowHeight)
         .contentShape(Rectangle())
-        .onHover { hovered = $0 }
+        .onHover { pointerOver = $0 }
         .accessibilityElement(children: .contain)
     }
 }

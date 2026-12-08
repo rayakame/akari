@@ -282,13 +282,16 @@ struct ReactorsPanelClickTests {
     // The users' column starts after the tabs' 24, 98 and 16 and the divider.
     static let users: CGFloat = 1 + 24 + 98 + 16 + 1
 
-    func shown(_ account: ReactionsAccount, open: Bool = true) async throws -> (ReactorsModel, ShownView) {
+    func shown(
+        _ account: ReactionsAccount, open: Bool = true, hovered: UserId? = nil
+    ) async throws -> (ReactorsModel, ShownView) {
         let session = account.window()
         let reactors = try #require(session.reactors)
         if open {
             await reactors.open()
         }
-        let view = ShownView(ReactorsPanel(reactors: reactors, size: Self.size, close: {}), size: Self.size)
+        let view = ShownView(
+            ReactorsPanel(reactors: reactors, size: Self.size, hoveredRow: hovered, close: {}), size: Self.size)
         return (reactors, view)
     }
 
@@ -323,19 +326,17 @@ struct ReactorsPanelClickTests {
         let account = ReactionsAccount(
             [reaction("👍", 3, me: true)],
             people: ["👍": [person(1, "Chris", "chris"), person(2, "Ray", "ray"), person(3, "Mira", "mira")]])
-        let (reactors, view) = try await shown(account)
+        // The ✕ shows, and takes a press, only while its row is hovered.
+        let (reactors, view) = try await shown(account, hovered: ReactionsAccount.me)
         let xs = view.hands().filter { $0.minX >= Self.users && $0.minY >= ReactorsLayout.headerHeight }
         #expect(xs.count == 1, "\(xs)")
         let x = try #require(xs.first)
         #expect(x.midY < 64 + 52, "in the first row")
 
-        let mine = try #require(reactors.reactors.first)
-        #expect(mine.user.displayName == "Chris")
+        #expect(reactors.reactors.first?.user.displayName == "Chris")
 
-        // The ✕'s action, not a click: AppKit drops a press while another test's is still held.
-        await reactors.remove(mine)
+        try await view.click(at: center(x)) { account.removed.withLock { $0 } == [ReactionsAccount.me] }
 
-        try await view.waitUntil("the removal") { account.removed.withLock { $0 } == [UserId(rawValue: 1)] }
         #expect(reactors.reactors.map(\.user.displayName) == ["Ray", "Mira"])
     }
 
