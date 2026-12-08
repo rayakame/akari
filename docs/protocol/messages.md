@@ -469,7 +469,8 @@ Akari shows the saved text at once and keeps it when Discord refuses.
   the copies show the newer of the answer and the gateway's text, so another device's later
   edit wins. For the last 16 messages whose save settled, the newest edit Discord took is kept:
   an update older than it leaves the text, edit time and mentions alone, and a copy read before
-  it (a page, a thread's starter, a fetch) gets it.
+  it (a page, a thread's starter, a fetch, the disk) gets it. A save settled by a 2xx that isn't
+  a message, with no echo or page before it, has no edit to keep.
 - **A failure after the gateway showed the saved text** counts as done: Discord has it, the
   answer was lost.
 - **A refusal** puts Discord's text back on every copy, and `Store::message_edit` is
