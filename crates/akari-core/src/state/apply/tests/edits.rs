@@ -2054,6 +2054,41 @@ fn a_thread_sync_while_a_save_waits_shows_the_saved_text_in_the_box() {
     assert_eq!(&*latest.content, "saved");
 }
 
+// The save settled while the page loaded; the page has a newer edit, in the row and the reply line.
+#[test]
+fn a_page_newer_than_a_settled_save_keeps_its_edit_in_the_reply_line_too() {
+    for with_row in [true, false] {
+        let mut state = general();
+        let mut events = Vec::new();
+        let ticket = state
+            .begin_load(id(GENERAL), LoadKind::Latest, 1, &mut events)
+            .unwrap();
+        save(&mut state, GENERAL, 10, "mine");
+        asked(&mut state, GENERAL, 10);
+        let saved = edited(10, GENERAL, "mine", EARLIER);
+        assert!(done(&answer(&mut state, GENERAL, 10, Ok(Some(saved))).0));
+
+        let mut newest = mine(10, GENERAL);
+        newest["content"] = "newest".into();
+        newest["edited_timestamp"] = LATER.into();
+        let mut reply = reply_to_ten(11);
+        reply["referenced_message"] = newest.clone();
+        let page = if with_row {
+            vec![wire(&newest), wire(&reply)]
+        } else {
+            vec![wire(&reply)]
+        };
+        state.finish_load(ticket, page, true, &mut events);
+
+        match state.reply_target(id(GENERAL), id(10)) {
+            ReplyTarget::Loaded(preview) => {
+                assert_eq!(&*preview.content, "newest", "row {with_row}")
+            }
+            other => panic!("expected a loaded target, got {other:?}"),
+        }
+    }
+}
+
 // Without the target in the page, the reply line has only the copy inside the reply.
 #[test]
 fn a_page_of_only_a_reply_loaded_while_a_save_of_its_target_waits_shows_the_saved_text() {

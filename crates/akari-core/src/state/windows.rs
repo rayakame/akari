@@ -1334,10 +1334,19 @@ impl Windows {
                 PageOutcome::Overtaken
             };
         }
+        // The edit time of each message the page has, as a row or in a reply, for the replay.
+        let mut page_edits = HashMap::new();
         let (mut page, referenced): (Vec<Arc<Message>>, Vec<Referenced>) = page
             .into_iter()
             .map(|mut message| {
                 let referenced = message.referenced_message.take();
+                if let Some(Some(original)) = &referenced {
+                    page_edits.insert(
+                        (original.channel_id, original.id),
+                        original.edited_timestamp,
+                    );
+                }
+                page_edits.insert((message.channel_id, message.id), message.edited_timestamp);
                 let message =
                     Message::from_wire(message, &mut |user| intern(user, users, &window.messages));
                 (Arc::new(message), referenced)
@@ -1391,6 +1400,16 @@ impl Windows {
                     }
                 }
                 Missed::Updated(update) => {
+                    let page_edit = page_edits.get(&(update.channel_id, update.id)).copied();
+                    let page_is_newer = match (update.edited_timestamp, page_edit.flatten()) {
+                        (Some(Some(edit)), Some(shown)) => shown > edit,
+                        // Edits only move forward: an update of an unedited message is older.
+                        (Some(None), Some(_)) => true,
+                        _ => false,
+                    };
+                    if page_is_newer {
+                        continue;
+                    }
                     self.targets.update(
                         update,
                         &mut |user| intern(user, users, &window.messages),
@@ -1399,19 +1418,9 @@ impl Windows {
                     let Ok(index) = Window::position(&page, update.id) else {
                         continue;
                     };
-                    let page_is_newer =
-                        match (update.edited_timestamp, page[index].edited_timestamp) {
-                            (Some(Some(edit)), Some(shown)) => shown > edit,
-                            // Edits only move forward: an update of an unedited message is older.
-                            (Some(None), Some(_)) => true,
-                            _ => false,
-                        };
-                    if !page_is_newer {
-                        page[index] =
-                            Arc::new(page[index].patch((**update).clone(), &mut |user| {
-                                intern(user, users, &window.messages)
-                            }));
-                    }
+                    page[index] = Arc::new(page[index].patch((**update).clone(), &mut |user| {
+                        intern(user, users, &window.messages)
+                    }));
                 }
             }
         }
