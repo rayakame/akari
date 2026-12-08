@@ -802,6 +802,16 @@ impl Store {
         })
     }
 
+    // Whether saving `content` would show or ask for anything; `None` for a message not shown.
+    pub(crate) fn edit_changes(
+        &self,
+        channel: ChannelId,
+        row: MessageId,
+        content: &str,
+    ) -> Option<bool> {
+        self.read(|inner| inner.state.edit_changes(channel, row, content))
+    }
+
     pub(crate) fn ask_edit(&self, channel: ChannelId, message: MessageId) -> Option<EditAsk> {
         self.write("edit", |inner, events| {
             inner.state.ask_edit(channel, message, events)

@@ -828,6 +828,20 @@ async fn a_delete_while_an_edit_runs_answers_the_edit_with_discords_word() {
     assert_eq!(online.edit(), "none", "nothing kept for a deleted message");
 }
 
+// The editor asks even for the text the message shows, so the core can tell a lost request's
+// doubt; that needs no connection.
+#[tokio::test]
+async fn an_edit_to_the_text_the_message_shows_is_ok_without_a_request_also_when_closed() {
+    let online = editing().await;
+    online.account.close();
+
+    let edit = online.edit_to("hi").await;
+
+    assert!(edit.is_ok(), "{edit:?}");
+    assert!(online.lines().await.is_empty());
+    assert_eq!(online.edit(), "none");
+}
+
 #[tokio::test]
 async fn a_closed_account_refuses_edits_and_deletes() {
     let online = editing().await;

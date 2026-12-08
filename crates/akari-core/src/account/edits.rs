@@ -128,7 +128,12 @@ impl Shared {
         row: MessageId,
         content: &str,
     ) -> Result<(), EditError> {
-        self.rest.usable().map_err(EditError::Request)?;
+        // A save that changes nothing needs no connection.
+        if let Err(err) = self.rest.usable()
+            && self.store.edit_changes(channel, row, content) != Some(false)
+        {
+            return Err(EditError::Request(err));
+        }
         let limit = self.store.message_length_limit();
         if message_length(content) > limit {
             return Err(EditError::Request(RequestError::TooLong { limit }));

@@ -63,6 +63,20 @@ impl State {
             .map(|message| message.id)
     }
 
+    // `None` where no row shows the message.
+    pub(crate) fn edit_changes(
+        &self,
+        channel: ChannelId,
+        row: MessageId,
+        content: &str,
+    ) -> Option<bool> {
+        let shown = self
+            .windows
+            .shown_by_row(channel, row)
+            .or_else(|| self.acted_on(channel, row))?;
+        Some(self.edits.changes(&shown, content))
+    }
+
     // `None` where the message's actions don't offer it, or for blank text on its own.
     pub(crate) fn want_edit(
         &mut self,

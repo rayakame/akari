@@ -165,16 +165,28 @@ impl Edits {
         }
     }
 
+    // Whether saving `content` would show anything or ask for anything: Discord may lack it.
+    pub(crate) fn changes(&self, shown: &Message, content: &str) -> bool {
+        let (channel, message) = (shown.channel_id, shown.id);
+        match self.edits.iter().find(|own| own.is(channel, message)) {
+            None => *shown.content != *content || self.unsure.contains(&(channel, message)),
+            Some(own) if own.failed.is_some() => own.unsure || *own.discord != *content,
+            // The copies show another device's edit since the gateway showed the saved text.
+            Some(own) => *own.want != *content || (own.shown && *own.discord != *content),
+        }
+    }
+
     pub(crate) fn save(&mut self, shown: &Message, content: &str) -> Saved {
         let (channel, message) = (shown.channel_id, shown.id);
+        let changed = self.changes(shown, content);
         let Some(index) = self.position(channel, message) else {
-            let unsure = self.unsure.contains(&(channel, message));
-            if *shown.content == *content && !unsure {
+            if !changed {
                 return Saved {
                     changed: false,
                     show: None,
                 };
             }
+            let unsure = self.unsure.contains(&(channel, message));
             self.unsure.retain(|kept| *kept != (channel, message));
             self.edits.push(OwnEdit {
                 channel,
@@ -195,16 +207,13 @@ impl Edits {
             };
         };
         let own = &mut self.edits[index];
-        if own.failed.is_some() && !own.unsure && *own.discord == *content {
+        if own.failed.is_some() && !changed {
             self.edits.remove(index);
             return Saved {
                 changed: false,
                 show: None,
             };
         }
-        // The copies show another device's edit since the gateway showed the saved text.
-        let over_discord = own.shown && *own.discord != *content;
-        let changed = own.failed.is_some() || *own.want != *content || over_discord;
         own.saves += 1;
         if changed {
             own.failed = None;

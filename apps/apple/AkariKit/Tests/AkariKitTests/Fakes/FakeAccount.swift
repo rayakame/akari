@@ -370,6 +370,12 @@ final class FakeAccount: Account, @unchecked Sendable {
 
     override func editMessage(channelId: ChannelId, messageId: MessageId, content: String) async throws {
         log.append(.edit(channelId, messageId, content))
+        // As the core: the text the message shows changes nothing.
+        if fakeStore.messages(channelId: channelId, ids: [messageId]).first?.content == content,
+            editRefusedEarly.current == nil
+        {
+            return
+        }
         if let error = editRefusedEarly.current {
             if holdEdits.current {
                 _ = await editReplies.next()

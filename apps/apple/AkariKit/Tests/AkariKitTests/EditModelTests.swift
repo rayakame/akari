@@ -148,8 +148,9 @@ final class EditModelTests {
         #expect(edits.isEmpty)
     }
 
+    // The core knows whether a lost request may have changed Discord's text meanwhile.
     @Test(arguments: ["my first", "  my first\n"])
-    func anUnchangedSaveSendsNothingAndCloses(text: String) async throws {
+    func anUnchangedSaveLeavesItToTheCoreAndCloses(text: String) async throws {
         let list = list()
         list.editor.start(try row(101, in: list))
         list.editor.text = text
@@ -158,7 +159,7 @@ final class EditModelTests {
         await finished(list.editor.saving)
 
         #expect(list.editor.editing == nil)
-        #expect(edits.isEmpty)
+        #expect(edits == [.edit(here, id(101), "my first")])
         #expect(deleteAsked.isEmpty)
     }
 

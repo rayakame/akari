@@ -193,8 +193,9 @@ public final class EditModel {
         end()
     }
 
-    /// Return and "save": unchanged text sends nothing, emptied text asks to delete the message,
-    /// and text past the limit stays with the reason.
+    /// Return and "save": emptied text asks to delete the message, text past the limit stays
+    /// with the reason; unchanged text goes to the core too, which sends it only if Discord may
+    /// have something else.
     public func save() {
         guard let editing else {
             return
@@ -205,19 +206,17 @@ public final class EditModel {
         }
         let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let shown = row.shown
-        if content == shown.content {
-            end()
-            return
-        }
-        if content.isEmpty, shown.attachments.isEmpty, shown.stickers.isEmpty {
-            end()
-            askDelete(row)
-            return
-        }
-        let length = Self.length(of: content)
-        guard length <= lengthLimit else {
-            show(.tooLong(by: length - lengthLimit, limit: lengthLimit))
-            return
+        if content != shown.content {
+            if content.isEmpty, shown.attachments.isEmpty, shown.stickers.isEmpty {
+                end()
+                askDelete(row)
+                return
+            }
+            let length = Self.length(of: content)
+            guard length <= lengthLimit else {
+                show(.tooLong(by: length - lengthLimit, limit: lengthLimit))
+                return
+            }
         }
         end()
         let own = row.message
