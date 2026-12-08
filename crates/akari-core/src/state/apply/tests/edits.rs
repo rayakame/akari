@@ -2343,3 +2343,19 @@ fn a_pins_page_loaded_while_a_save_waits_shows_the_saved_text_in_its_pins_and_re
     }
     assert_eq!(edit_of(&state, GENERAL, 10), "pending");
 }
+
+#[test]
+fn a_pins_page_loaded_while_a_save_waits_shows_the_saved_text_in_a_reply_line_alone() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "saved");
+    asked(&mut state, GENERAL, 10);
+    let mut reply = reply_to_ten(11);
+    reply["referenced_message"] = mine(10, GENERAL);
+
+    pinned_only(&mut state, GENERAL, &[reply]);
+
+    match state.reply_target(id(GENERAL), id(10)) {
+        ReplyTarget::Loaded(preview) => assert_eq!(&*preview.content, "saved"),
+        other => panic!("expected a loaded target, got {other:?}"),
+    }
+}
