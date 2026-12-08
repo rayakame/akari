@@ -328,6 +328,15 @@ impl State {
                 events.push(StoreEvent::MessageUpdated(row));
             }
         }
+        let listed = self.windows.pinned(channel, message).is_some();
+        let told = events.iter().any(|event| {
+            matches!(event, StoreEvent::PinsChanged { channel_id } if *channel_id == channel)
+        });
+        if listed && !told {
+            events.push(StoreEvent::PinsChanged {
+                channel_id: channel,
+            });
+        }
     }
 
     // A page may have been read before Discord took the save, and its copies show the save.

@@ -1714,14 +1714,15 @@ impl Store {
     /// copy shows the saved text and Discord hasn't confirmed it, `Failed` after a refusal (the
     /// message shows Discord's text again) until the next save,
     /// [`Account::dismiss_edit`](crate::Account::dismiss_edit) or the message's deletion. By the
-    /// message's own IDs. A change comes as `MessageUpdated` for its row.
+    /// message's own IDs. A change comes as `MessageUpdated` for its row, and `PinsChanged`
+    /// where the pins list has it.
     pub fn message_edit(&self, channel: ChannelId, message: MessageId) -> Option<MessageEdit> {
         self.read(|inner| inner.state.message_edit(channel, message))
     }
 
     /// Whether the user's delete of the message waits for Discord's answer: the row dims. By
-    /// the message's own IDs. A change comes as `MessageUpdated` for its row, or
-    /// `MessageDeleted`.
+    /// the message's own IDs. A change comes as `MessageUpdated` for its row and `PinsChanged`
+    /// where the pins list has it, or `MessageDeleted`.
     pub fn deleting(&self, channel: ChannelId, message: MessageId) -> bool {
         self.read(|inner| inner.state.deleting(channel, message))
     }

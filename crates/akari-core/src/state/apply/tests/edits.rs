@@ -1521,6 +1521,25 @@ fn a_reply_only_the_pins_list_has_is_edited_without_the_ping_it_was_sent_without
     assert!(ask(&mut state, GENERAL, 11).unwrap().quiet_reply);
 }
 
+#[test]
+fn a_status_change_of_a_message_only_the_pins_list_has_tells_the_list() {
+    let mut state = viewing(GENERAL);
+    pinned_only(&mut state, GENERAL, &[mine(10, GENERAL)]);
+    let pins = format!("PinsChanged({GENERAL})");
+
+    let (_, started) = begin_delete(&mut state, GENERAL, 10);
+    let refused = delete_answered(&mut state, GENERAL, 10, false);
+    save(&mut state, GENERAL, 10, "saved");
+    asked(&mut state, GENERAL, 10);
+    answer(&mut state, GENERAL, 10, Err(EditError::Forbidden));
+    let mut dismissed = Vec::new();
+    state.dismiss_edit(id(GENERAL), id(10), &mut dismissed);
+
+    assert_eq!(started, std::slice::from_ref(&pins));
+    assert_eq!(refused, std::slice::from_ref(&pins));
+    assert_eq!(dismissed.iter().map(describe).collect::<Vec<_>>(), [pins]);
+}
+
 fn begin_delete(state: &mut State, channel: u64, row: u64) -> (Option<DeleteStart>, Vec<String>) {
     let mut events = Vec::new();
     let now = state.now_millis();

@@ -488,10 +488,10 @@ the newest loaded one that `MessageActions.edit` allows, wherever the list is
 the newest pin first; `has_more`; and `state`, a `PinsState`: `NotLoaded` (not asked for in this
 connection, items an earlier connection's; or Discord named a pin the list couldn't place),
 `Loading`, `Loaded` or `Failed` (without items the first page failed, which isn't an empty
-list). `PinsChanged { channel_id }` says to read it
-again: a page began, came or failed, a pin came or went, a pinned message changed (its text, its
-reactions), a new session or a pin the list couldn't place left it `NotLoaded`, or the list was
-let go (10 lists are kept).
+list). `PinsChanged { channel_id }` says to read it again: a page began, came or failed, a pin
+came or went, a pinned message changed (its text, its reactions, the user's edit or delete on its
+way), a new session or a pin the list couldn't place left it `NotLoaded`, or the list was let go
+(10 lists are kept).
 
 - `Account.load_pins(channel_id)` asks for the first page (25 pins) when the list is `NotLoaded`,
   its first page failed or Discord named a newer pin than it has; otherwise it returns at once.
