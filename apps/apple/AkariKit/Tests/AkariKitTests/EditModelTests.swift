@@ -189,6 +189,22 @@ final class EditModelTests {
         #expect(deleteAsked.isEmpty)
     }
 
+    // Nitro bought meanwhile: the reason would name a limit that no longer holds.
+    @Test
+    func aTooLongReasonGoesWhenTheLimitGrowsPastTheText() throws {
+        let list = list()
+        list.editor.start(try row(101, in: list))
+        list.editor.text = String(repeating: "a", count: 2001)
+        list.editor.save()
+        #expect(list.editor.editing?.problem == .tooLong(by: 1, limit: 2000))
+
+        store.update { $0.lengthLimit = 4000 }
+        list.apply(EventBatch([.currentUserUpdated]))
+
+        #expect(list.editor.editing?.problem == nil)
+        #expect(list.editor.text.count == 2001)
+    }
+
     @Test
     func aSaveTooLongStaysOpenWithTheReasonAndSendsNothing() throws {
         let list = list()

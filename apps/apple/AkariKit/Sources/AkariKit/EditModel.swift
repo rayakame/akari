@@ -251,6 +251,10 @@ public final class EditModel {
             let limit = Int(store.messageLengthLimit())
             if limit != lengthLimit {
                 lengthLimit = limit
+                if case .tooLong = editing?.problem {
+                    let length = Self.length(of: text)
+                    show(length <= limit ? nil : .tooLong(by: length - limit, limit: limit))
+                }
             }
         }
         let updated = batch.updatedMessages[channelId] ?? []
