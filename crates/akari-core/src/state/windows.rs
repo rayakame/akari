@@ -59,6 +59,8 @@ pub(crate) struct LoadTicket {
     newest: Option<MessageId>,
     // The window's missed changes when the load began; its page has those.
     missed: u64,
+    // `Windows::deletes` when the load began.
+    deletes: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -126,6 +128,8 @@ struct Window {
     // The outbox's replies that don't ping their target's author.
     quiet: Vec<MessageId>,
     loading: u32,
+    // `Windows::deletes` when each running load began.
+    reading: Vec<u64>,
     // Edits, deletes and reactions while a load runs, each with its number; a page may predate
     // those that came after its load began.
     missed: Vec<(u64, Missed)>,
@@ -176,6 +180,12 @@ impl Window {
         if self.loading > 0 {
             self.misses += 1;
             self.missed.push((self.misses, missed));
+        }
+    }
+
+    fn stop_reading(&mut self, deletes: u64) {
+        if let Some(index) = self.reading.iter().position(|&began| began == deletes) {
+            self.reading.swap_remove(index);
         }
     }
 
@@ -465,9 +475,10 @@ pub(crate) struct Windows {
     targets: ReplyTargets,
     // The message each channel's pending reply answers: its target stays without the window.
     holds: HashMap<ChannelId, MessageId>,
-    // Deletes heard while a page or a starter's fetch runs, which may have read the message
-    // before; let go once a delete comes with nothing running.
-    deleted: Vec<(ChannelId, MessageId)>,
+    // Deletes by number, kept while a page or a starter's fetch that began before them runs:
+    // it may have read the message.
+    deleted: Vec<(u64, ChannelId, MessageId)>,
+    deletes: u64,
     fetches: u64,
 }
 
@@ -485,8 +496,9 @@ type Referenced = Option<Option<Box<model::Message>>>;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Starter {
-    // The fetch's number: only its own answer settles it.
-    Fetching(u64),
+    // The fetch's number, so only its own answer settles it, and `Windows::deletes` when it
+    // began.
+    Fetching(u64, u64),
     Found(Arc<Message>),
     Gone,
     // A request that failed; the thread's next page asks again.
@@ -515,6 +527,7 @@ impl Windows {
             targets: ReplyTargets::default(),
             holds: HashMap::new(),
             deleted: Vec::new(),
+            deletes: 0,
             fetches: 0,
         }
     }
@@ -546,8 +559,8 @@ impl Windows {
             Some(Starter::Found(message)) => StarterMessage::Loaded(fresh(message)),
             Some(Starter::Gone) => StarterMessage::Unavailable,
             Some(Starter::Failed) => StarterMessage::Failed,
-            Some(Starter::Fetching(_)) | None if origin.is_none() => StarterMessage::Unavailable,
-            Some(Starter::Fetching(_)) | None => StarterMessage::Loading,
+            Some(Starter::Fetching(..)) | None if origin.is_none() => StarterMessage::Unavailable,
+            Some(Starter::Fetching(..)) | None => StarterMessage::Loading,
         })
     }
 
@@ -602,7 +615,7 @@ impl Windows {
         let row = self.starter_row(thread)?;
         match self.starters.get(&thread) {
             None | Some(Starter::Failed) => Self::origin(row),
-            Some(Starter::Fetching(_) | Starter::Found(_) | Starter::Gone) => None,
+            Some(Starter::Fetching(..) | Starter::Found(_) | Starter::Gone) => None,
         }
     }
 
@@ -611,7 +624,7 @@ impl Windows {
         let (channel, message) = self.wanted_starter(thread)?;
         self.fetches += 1;
         self.starters
-            .insert(thread, Starter::Fetching(self.fetches));
+            .insert(thread, Starter::Fetching(self.fetches, self.deletes));
         Some(StarterAsk {
             thread,
             channel,
@@ -629,21 +642,20 @@ impl Windows {
     ) {
         let thread = ask.thread;
         // Dropped with its thread meanwhile, or asked for again since: another fetch's answer.
-        if self.starters.get(&thread) != Some(&Starter::Fetching(ask.fetch)) {
+        let Some(&Starter::Fetching(fetch_id, since)) = self.starters.get(&thread) else {
+            return;
+        };
+        if fetch_id != ask.fetch {
             return;
         }
         let settled = match fetch {
-            StarterFetch::Found(message)
-                if self.deleted.contains(&(message.channel_id, message.id)) =>
-            {
-                Starter::Gone
-            }
+            StarterFetch::Found(message) if self.deleted_since(since, &message) => Starter::Gone,
             StarterFetch::Found(mut message) => {
                 let referenced = message.referenced_message.take();
                 let found = Arc::new(Message::from_wire(*message, &mut |user| {
                     intern(user, users, &[])
                 }));
-                self.keep_referenced(&found, referenced, users, events);
+                self.keep_referenced(&found, referenced, since, users, events);
                 Starter::Found(found)
             }
             StarterFetch::Gone => Starter::Gone,
@@ -920,7 +932,7 @@ impl Windows {
             intern(user, users, &window.messages)
         }));
         let starter = self.starter_shown(channel_id);
-        self.keep_referenced(&message, referenced, users, events);
+        self.keep_referenced(&message, referenced, self.deletes, users, events);
         self.targets.arrived(&message, events);
         let Some(window) = self.windows.get_mut(&channel_id) else {
             return;
@@ -945,18 +957,18 @@ impl Windows {
         self.trim_targets(channel_id);
     }
 
+    // `read_at`: `deletes` when the copy was read; a delete since may be newer than it.
     fn keep_referenced(
         &mut self,
         message: &Message,
         referenced: Referenced,
+        read_at: u64,
         users: &HashMap<UserId, Arc<User>>,
         events: &mut Vec<StoreEvent>,
     ) {
         if message.kind == MessageType::ThreadStarterMessage {
             match referenced {
-                Some(Some(original))
-                    if self.deleted.contains(&(original.channel_id, original.id)) =>
-                {
+                Some(Some(original)) if self.deleted_since(read_at, &original) => {
                     self.starters.insert(message.channel_id, Starter::Gone);
                 }
                 Some(Some(mut original)) => {
@@ -964,7 +976,7 @@ impl Windows {
                     let original = Arc::new(Message::from_wire(*original, &mut |user| {
                         intern(user, users, &[])
                     }));
-                    self.keep_referenced(&original, answered, users, events);
+                    self.keep_referenced(&original, answered, read_at, users, events);
                     self.starters
                         .insert(message.channel_id, Starter::Found(original));
                 }
@@ -1008,6 +1020,17 @@ impl Windows {
 
     pub(crate) fn reply_target(&self, channel: ChannelId, id: MessageId) -> ReplyTarget {
         self.targets.get(channel, id)
+    }
+
+    fn deleted_since(&self, read_at: u64, message: &model::Message) -> bool {
+        self.deleted.iter().any(|&(number, channel, id)| {
+            number > read_at && channel == message.channel_id && id == message.id
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deleted_len(&self) -> usize {
+        self.deleted.len()
     }
 
     #[cfg(test)]
@@ -1220,6 +1243,7 @@ impl Windows {
         if matches!(kind, LoadKind::Latest | LoadKind::Around(_)) {
             self.view(channel, events);
         }
+        let deletes = self.deletes;
         let window = self.windows.get_mut(&channel)?;
         let first = window.messages.first().map(|message| message.id);
         let last = window.messages.last().map(|message| message.id);
@@ -1246,6 +1270,7 @@ impl Windows {
             window.around_placing = window.around_placing.max(placing);
         }
         window.loading += 1;
+        window.reading.push(deletes);
         Some(LoadTicket {
             channel,
             kind,
@@ -1255,6 +1280,7 @@ impl Windows {
             holds,
             newest,
             missed: window.misses,
+            deletes,
         })
     }
 
@@ -1287,6 +1313,7 @@ impl Windows {
             window.holding = window.holding.saturating_sub(1);
         }
         window.loading = window.loading.saturating_sub(1);
+        window.stop_reading(ticket.deletes);
         // A trim or delete at the end the page continues from would leave a gap.
         let moved = match ticket.cursor {
             Cursor::Before(first) => {
@@ -1317,7 +1344,7 @@ impl Windows {
             .unzip();
         let starter = self.starter_shown(channel_id);
         for (message, referenced) in page.iter().zip(referenced) {
-            self.keep_referenced(message, referenced, users, events);
+            self.keep_referenced(message, referenced, ticket.deletes, users, events);
         }
         for message in &page {
             self.targets.arrived(message, events);
@@ -1572,6 +1599,7 @@ impl Windows {
             return;
         };
         window.loading = window.loading.saturating_sub(1);
+        window.stop_reading(ticket.deletes);
         window.forget_missed();
         if !ticket.holds {
             return;
@@ -1721,15 +1749,21 @@ impl Windows {
     ) {
         self.targets.delete(channel_id, id, events);
         self.starters_gone(channel_id, id, events);
-        let running = self.windows.values().any(|window| window.loading > 0)
-            || self
-                .starters
-                .values()
-                .any(|starter| matches!(starter, Starter::Fetching(_)));
-        if running {
-            self.deleted.push((channel_id, id));
-        } else {
-            self.deleted.clear();
+        let oldest = self
+            .windows
+            .values()
+            .flat_map(|window| window.reading.iter().copied())
+            .chain(self.starters.values().filter_map(|starter| match starter {
+                Starter::Fetching(_, since) => Some(*since),
+                _ => None,
+            }))
+            .min();
+        // What began after a delete has it; what began before may not.
+        self.deleted
+            .retain(|(number, ..)| oldest.is_some_and(|oldest| *number > oldest));
+        if oldest.is_some() {
+            self.deletes += 1;
+            self.deleted.push((self.deletes, channel_id, id));
         }
         let Some(window) = self.windows.get_mut(&channel_id) else {
             return;
@@ -1760,7 +1794,7 @@ impl Windows {
             .filter(|(thread, starter)| match starter {
                 Starter::Found(message) => message.channel_id == channel && message.id == id,
                 // A late answer may have read the message before the delete.
-                Starter::Fetching(_) => {
+                Starter::Fetching(..) => {
                     self.starter_row(**thread).and_then(|row| Self::origin(row))
                         == Some((channel, id))
                 }

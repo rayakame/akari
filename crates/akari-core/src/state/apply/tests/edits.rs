@@ -512,6 +512,36 @@ fn a_thread_page_read_before_its_starters_delete_lands_after_many_deletes_unavai
     assert_eq!(starter_text(&state), "(unavailable)");
 }
 
+// Each delete comes while some page loads, but no page runs long: none needs the old deletes.
+#[test]
+fn deletes_are_let_go_once_no_running_page_began_before_them() {
+    let mut state = viewing(GENERAL);
+    state.view_channel(id(THREAD), &mut Vec::new());
+    let mut events = Vec::new();
+    let mut running = state
+        .begin_load(id(GENERAL), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    for n in 0..20_u64 {
+        apply(
+            &mut state,
+            "MESSAGE_DELETE",
+            json!({"id": (500 + n).to_string(), "channel_id": GENERAL.to_string()}),
+        );
+        let channel = if n % 2 == 0 { THREAD } else { GENERAL };
+        let next = state
+            .begin_load(id(channel), LoadKind::Latest, 2 + n, &mut events)
+            .unwrap();
+        state.finish_load(running, Vec::new(), true, &mut events);
+        running = next;
+    }
+
+    assert!(
+        state.windows.deleted_len() <= 1,
+        "{}",
+        state.windows.deleted_len()
+    );
+}
+
 // The starter row went while its fetch ran, so the delete found no row that shows it.
 #[test]
 fn a_starter_fetched_before_its_delete_without_its_row_comes_back_unavailable() {
