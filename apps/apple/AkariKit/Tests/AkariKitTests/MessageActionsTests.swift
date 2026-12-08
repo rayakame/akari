@@ -850,6 +850,21 @@ final class SessionMessageActionsTests {
         session.close()
     }
 
+    // The thread was locked while the editor was open: emptying the text asks nothing then.
+    @Test
+    func anEmptiedEditOfAMessageThatMayNoLongerBeDeletedAsksNothing() throws {
+        let list = try ownMessages()
+        list.editor.start(try #require(list.rows.last))
+        store.update { $0.allow(allowed(edit: true, delete: false), message: 101, in: 11) }
+        list.editor.text = ""
+
+        list.editor.save()
+
+        #expect(session.deleteQuestion == nil)
+        #expect(list.editor.editing == nil)
+        session.close()
+    }
+
     @Test
     func anEmptiedEditsRefusedDeleteAlerts() async throws {
         let list = try ownMessages()

@@ -1717,7 +1717,12 @@ public final class SessionModel {
         list.jumpElsewhere = { [weak self] channel, message in
             self?.jump(to: message, in: channel)
         }
-        list.editor.askDelete = { [weak self, account] row in
+        list.editor.askDelete = { [weak self, account, store] row in
+            // As the menu: no question for a message that may no longer be deleted.
+            guard store.messageActions(channelId: row.message.channelId, messageId: row.message.id).delete
+            else {
+                return
+            }
             self?.askDelete(
                 MessageActionsModel.deleteQuestion(row, showsTip: false, account: account) {
                     [weak self] in self?.messageActionFailure = $0
