@@ -269,11 +269,23 @@ public final class EditModel {
 
     // A delete while the channel was closed, or before the list loaded, said nothing to it.
     func opened() {
-        if let editing, lost(editing.messageId) || row(editing.messageId)?.starter == .unavailable {
-            end(byUser: false)
-        } else {
+        if !endIfGone() {
             reopenRefused()
         }
+    }
+
+    // A page with no batch brings no refusal: its rows may be ones held from before a retry.
+    func loaded() {
+        endIfGone(reopening: false)
+    }
+
+    @discardableResult private func endIfGone(reopening: Bool = true) -> Bool {
+        guard let editing, lost(editing.messageId) || row(editing.messageId)?.starter == .unavailable
+        else {
+            return false
+        }
+        end(byUser: false, reopening: reopening)
+        return true
     }
 
     func reopenRefused() {
@@ -344,7 +356,7 @@ public final class EditModel {
             messageId: editing.messageId, problem: problem, opening: editing.opening, focus: editing.focus)
     }
 
-    private func end(byUser: Bool = true) {
+    private func end(byUser: Bool = true, reopening: Bool = true) {
         editing = nil
         drafts.edits[channelId] = nil
         text = ""
@@ -352,7 +364,9 @@ public final class EditModel {
             ended()
         }
         editorFocused = false
-        reopenRefused()
+        if reopening {
+            reopenRefused()
+        }
     }
 
     // What a save sends: the text without the whitespace at its ends.

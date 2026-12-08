@@ -800,6 +800,27 @@ final class EditModelTests {
         #expect(self.list().editor.text == "typing")
     }
 
+    // The retry's own batch hasn't come; the load reuses the row that still shows the refusal.
+    @Test
+    func aPageAfterARetryDoesntReopenTheRefusalTheRetryAnswered() async throws {
+        let list = list()
+        store.update { state in
+            state.messages[id(101)]?.edit = .failed(content: "rude words", error: .Forbidden)
+        }
+        list.apply(updated(101))
+        #expect(list.editor.editing?.messageId == id(101))
+        list.editor.text = "kind words"
+        account.holdEdits.withLock { $0 = true }
+        list.editor.save()
+        #expect(list.editor.editing == nil)
+
+        await list.jumpToPresent()
+
+        #expect(list.editor.editing == nil)
+        account.editReplies.send(())
+        await finished(list.editor.saving)
+    }
+
     // The disk's copy may be older than the message, which the page then brings.
     @Test
     func aKeptEditStaysWhileTheChannelShowsTheDisksCopyWithoutItsMessage() throws {
