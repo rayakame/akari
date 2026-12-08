@@ -179,6 +179,21 @@ struct MessageEditorTests {
         #expect(editor.textView.string == "first")
     }
 
+    @Test
+    func aReasonThatComesTogetherWithAFocusRequestMakesItsRoom() throws {
+        threeMessages()
+        edit(1, text: "first")
+        let plain = height(of: 1)
+
+        list.editing = EditModel.Editing(
+            messageId: MessageId(rawValue: 1), problem: .tooLong(by: 1, limit: 2000), opening: 1, focus: 1)
+        list.show(list.rows)
+
+        #expect(height(of: 1) > plain + 7)
+        #expect(abs(height(of: 1) - (try fittingHeight(of: 1))) <= 0.5)
+        #expect(editor.textView.string == "first")
+    }
+
     // Held past the top, the table still shows the edit it had: what is done there is that edit's.
     @Test
     func typingReturnAndEscapeInAnEditorHeldPastTheTopAreForTheShownEdit() throws {

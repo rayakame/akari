@@ -1727,6 +1727,9 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         }
         editor.show(problem: new?.problem?.text)
         if !opened, let new, new.messageId == old?.messageId, new.focus != old?.focus, let index = editedIndex {
+            if new.problem != old?.problem {
+                editorResized()
+            }
             revealRow(index)
             editor.takeFocus()
             return
