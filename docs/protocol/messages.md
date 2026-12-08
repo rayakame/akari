@@ -549,8 +549,7 @@ client was looked at in a network tab. Answers are read leniently.
   "…", "message": {…}}], "has_more": …}`, the newest pin first. A pin whose message doesn't read
   is left out, a missing or broken `pinned_at` takes the message's own time to show (the next
   page goes on from the page's last pin time Discord gave), a missing or broken `has_more` is
-  false; an answer that isn't such an object is
-  `UnexpectedResponse`.
+  false; an answer that isn't such an object, or has no `items`, is `UnexpectedResponse`.
 - **Pin:** `PUT /channels/{channel}/messages/pins/{message}`; **unpin:** `DELETE` on the same
   path. No body, no query; the answer isn't read.
 - **Ack:** `POST /channels/{channel}/pins/ack`, the read state's old path, no body.

@@ -332,7 +332,7 @@ pub struct MessageReference {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[non_exhaustive]
 pub struct MessagePins {
-    #[serde(default, deserialize_with = "skip_invalid")]
+    #[serde(deserialize_with = "skip_invalid")]
     pub items: Vec<MessagePin>,
     #[serde(default, deserialize_with = "default_on_error")]
     pub has_more: bool,

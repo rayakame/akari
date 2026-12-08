@@ -116,14 +116,17 @@ async fn a_pin_that_does_not_read_is_left_out_and_a_missing_time_or_more_is_none
 
 #[tokio::test]
 async fn an_answer_that_is_no_page_of_pins_is_unexpected() {
-    let server = answering(ResponseTemplate::new(200).set_body_json(json!([created()]))).await;
+    // An object without `items` would read as an empty last page and take every pin listed.
+    for answer in [json!([created()]), json!({}), json!({"has_more": false})] {
+        let server = answering(ResponseTemplate::new(200).set_body_json(answer.clone())).await;
 
-    let failed = rest(&server).await.list_pins(channel(), None, 25).await;
+        let failed = rest(&server).await.list_pins(channel(), None, 25).await;
 
-    assert!(
-        matches!(failed, Err(RequestError::UnexpectedResponse)),
-        "{failed:?}"
-    );
+        assert!(
+            matches!(failed, Err(RequestError::UnexpectedResponse)),
+            "{answer}: {failed:?}"
+        );
+    }
 }
 
 #[tokio::test]
