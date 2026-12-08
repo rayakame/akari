@@ -827,6 +827,27 @@ final class PinsButtonTests {
         session.close()
     }
 
+    // Removed from a private thread without Manage Threads: Discord sends no delete of it.
+    @Test
+    func thePopoutClosesAndStaysShutInAPrivateThreadTheUserLeft() {
+        store.update { state in
+            state.channels[id(31)]?.thread?.private = true
+            state.permissions[id(31)] = [.viewChannel, .sendMessages]
+        }
+        session.open(channel: id(31))
+        session.togglePins()
+        #expect(session.pins != nil)
+
+        store.update { $0.channels[id(31)]?.thread?.joined = false }
+        session.apply(EventBatch([.channelUpdated(channelId: id(31), guildId: id(1))]))
+        #expect(session.pins == nil)
+        session.togglePins()
+
+        #expect(session.pins == nil)
+        #expect(session.pinsDisabled)
+        session.close()
+    }
+
     @Test
     func thePinsAndTheThreadsPopoutsTakeEachOthersPlace() {
         session.openThreadBrowser(of: id(11), as: .popout)

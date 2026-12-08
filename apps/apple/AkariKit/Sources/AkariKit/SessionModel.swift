@@ -933,9 +933,14 @@ public final class SessionModel {
         return open
     }
 
-    /// The pins button can't be used: its channel waits behind the age gate.
+    /// The pins button can't be used: its channel waits behind the age gate, or the user can't
+    /// see it any more (a private thread they were removed from).
     public var pinsDisabled: Bool {
-        pinsChannel.map { ageGate(of: $0) != .open } ?? false
+        pinsChannel.map { pinsShut($0) } ?? false
+    }
+
+    private func pinsShut(_ channel: ChannelId) -> Bool {
+        ageGate(of: channel) != .open || store.channel(id: channel).map { !canView($0) } == true
     }
 
     /// The header's pins button and ⌘P: opens the popout of `pinsChannel` (closing the Threads
@@ -1509,7 +1514,7 @@ public final class SessionModel {
             form.apply(batch)
         }
         threadBrowser?.apply(batch)
-        if let shown = pins, ageGate(of: shown.channelId) != .open {
+        if let shown = pins, pinsShut(shown.channelId) {
             closePins()
         }
         pins?.apply(batch)
