@@ -40,6 +40,20 @@ impl State {
             .map(|message| (message.channel_id, message.id))
     }
 
+    pub(crate) fn message_link(&self, channel: ChannelId, message: MessageId) -> String {
+        let guild = self
+            .entities
+            .channels
+            .get(&channel)
+            .and_then(|channel| channel.guild_id)
+            .map_or_else(|| "@me".to_owned(), |guild| guild.get().to_string());
+        format!(
+            "https://discord.com/channels/{guild}/{}/{}",
+            channel.get(),
+            message.get()
+        )
+    }
+
     pub(crate) fn message_actions_of(&self, message: &Message, now_millis: i64) -> MessageActions {
         let none = MessageActions::default();
         // The client gives a thread's starter row only its Jump (module 875282).

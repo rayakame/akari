@@ -145,6 +145,18 @@ Discord refuses can bring a channel's badge back (`BadgeChanged`). The host
 decides when the user is reading; the core never infers it
 ([read-states.md](../../docs/protocol/read-states.md#how-akari-acks)).
 
+`mark_unread(channel_id, message_id)` (async) marks a channel unread from a message on, where
+`MessageActions.mark_unread` allows it (`InvalidRequest` otherwise, before asking). The badge
+and the read position move at once (`BadgeChanged`), and the call resolves on Discord's answer,
+which can take as long as Discord is unreachable: a host doesn't wait on it. An error means the
+read state already went back. `MarkOutcome.Replaced` instead of `Marked` means something later
+took the mark's place (an ack, another mark, another device, a READY): the store shows that,
+nothing failed, and the host takes back what it showed for the mark without an alert. `set_open_channels(channel_ids)` names the channels whose lists
+the host shows (the open channel and the thread beside it, read or not): a channel marked
+unread while it is open isn't read again, whatever `set_reading` names, until it leaves them,
+the user marks it read or writes there, or it is read on another device. Name every open list
+on each call, and none once the last one closes.
+
 ## Formatted messages
 
 `Message.formatted` is the content as Discord formats it (`FormattedText`), flat so it maps
@@ -245,6 +257,9 @@ and `view_thread`, all false for a message the store doesn't have. The rules are
 ([message-actions.md](../../docs/ui/message-actions.md)); a host asks when its bar or menu
 opens and decides nothing itself. No event reports a change: the answer moves with the
 message, its channel, the user's roles and the end of a timeout.
+`Store.message_link(channel_id, message_id)` is the link Copy Message Link copies
+(`https://discord.com/channels/{guild}/{channel}/{message}`, `@me` outside a guild), asked with
+the row's own IDs like the actions.
 
 A thread's starter row offers nothing, as in the official client: asked with the thread's ID
 and the row's, `message_actions` is all false, whether `starter_message(thread_id)` is
@@ -275,8 +290,8 @@ read.
   `StoreSubscription.next`) are polled directly.
 - Sync methods are cheap. A store read takes one read lock, and akari-core warns when a
   write holds the lock for more than 4 ms. `connect`, `disconnect`, `close` and
-  `view_channel`, `set_reading`, `set_browsing`, `mark_read` and `mark_guilds_read` only
-  signal.
+  `view_channel`, `set_open_channels`, `set_reading`, `set_browsing`, `mark_read` and
+  `mark_guilds_read` only signal.
 - The host's `TokenStore` runs on a blocking thread, never on the main thread or a runtime
   worker, so it may block or show a dialog.
 - Markdown is parsed on the runtime where it can be: each account registers its documents as
