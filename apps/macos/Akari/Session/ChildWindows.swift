@@ -194,11 +194,11 @@ final class PanelHostingView: NSHostingView<AnyView> {
 }
 
 /// A panel, and for the browser the shield under it, attached to the session's window: they move
-/// with it, follow its size (each layout places them), and go when it closes, minimizes, enters
-/// or leaves full screen. They stay while another app is active, and the press on the shield that
-/// brings Akari back does only that. A key panel also goes when another window of the app takes
-/// the key: not one it raised (a child, a sheet), nor a modal panel over the same window (a
-/// question asked over it).
+/// with it and look as it does, the shield follows its size (the panel stands where it was last
+/// shown), and they go when it closes, minimizes, enters or leaves full screen. They stay while
+/// another app is active, and the press on the shield that brings Akari back does only that. A
+/// key panel also goes when another window of the app takes the key: not one it raised (a child,
+/// a sheet), nor a modal panel over the same window (a question asked over it).
 @MainActor
 final class ChildWindows {
     private(set) var panel: ContainerPanel?
@@ -236,27 +236,44 @@ final class ChildWindows {
         if let host {
             host.rootView = content
         } else {
-            open(content, in: parent, dimmed: dimmed)
+            let host = PanelHostingView(rootView: content)
+            open(host, in: parent, dimmed: dimmed)
+            self.host = host
         }
         var frame = frame
         if fitsWidth, let host {
             frame.size.width = host.fittingSize.width
         }
-        if shield?.frame != parent.frame {
-            shield?.setFrame(parent.frame, display: true)
+        place(frame)
+    }
+
+    /// Shows an AppKit view at `frame` (screen coordinates), with the shield when `keyable`.
+    func show(_ view: NSView, at frame: NSRect, in parent: NSWindow, dimmed: Bool) {
+        if self.parent !== parent {
+            tearDown(refocus: false)
         }
+        if let panel {
+            if panel.contentView !== view {
+                panel.contentView = view
+            }
+        } else {
+            open(view, in: parent, dimmed: dimmed)
+        }
+        place(frame)
+    }
+
+    private func place(_ frame: NSRect) {
         if panel?.frame != frame {
             panel?.setFrame(frame, display: true)
             panel?.invalidateShadow()
         }
     }
 
-    private func open(_ content: AnyView, in parent: NSWindow, dimmed: Bool) {
+    private func open(_ content: NSView, in parent: NSWindow, dimmed: Bool) {
         self.parent = parent
         let panel = ContainerPanel(keyable: keyable, modal: dimmed)
         panel.appearanceSource = parent
-        let host = PanelHostingView(rootView: content)
-        panel.contentView = host
+        panel.contentView = content
         panel.onEscape = { [weak self] in self?.onClose() }
         if let label {
             panel.setAccessibilitySubrole(.dialog)
@@ -274,7 +291,6 @@ final class ChildWindows {
         }
         below.addChildWindow(panel, ordered: .above)
         self.panel = panel
-        self.host = host
         if keyable {
             focus.makeKey(panel)
         }
@@ -284,6 +300,19 @@ final class ChildWindows {
     private func watch(_ parent: NSWindow) {
         let center = NotificationCenter.default
         let appNotifications = focus.notifications
+        // AppKit moves a child with its window and leaves it where it is when the window resizes.
+        observers.append(
+            (
+                center,
+                center.addObserver(forName: NSWindow.didResizeNotification, object: parent, queue: nil) {
+                    [weak self, weak parent] _ in
+                    MainActor.assumeIsolated {
+                        if let parent, let shield = self?.shield, shield.frame != parent.frame {
+                            shield.setFrame(parent.frame, display: true)
+                        }
+                    }
+                }
+            ))
         let closing = { [weak self] (_: Notification) in
             MainActor.assumeIsolated {
                 guard let self, self.panel != nil else {

@@ -52,10 +52,15 @@ protocol MessageListActions: AnyObject {
     func perform(_ action: MessageAction, on row: MessageListModel.Row, shift: Bool)
     // An Option-click on a message.
     func markUnread(from row: MessageListModel.Row)
-    // The emoji before the bar's buttons and in the reaction menus, by where they are asked.
+    // The emoji before the bar's buttons.
     func quickReactions(
         for row: MessageListModel.Row, shift: Bool, from location: ReactionLocation
     ) -> [QuickReaction]
+    // The emoji of Add Reaction's submenu in the menu.
+    func menuReactions(for row: MessageListModel.Row) -> [QuickReaction]
+    // The emoji picker for the row's message, whose picks react from `location`; nil where Add
+    // Reaction isn't offered.
+    func emojiPicker(for row: MessageListModel.Row, from location: ReactionLocation) -> EmojiPickerModel?
     func react(_ quick: QuickReaction, on row: MessageListModel.Row, from location: ReactionLocation)
     // A click on a pill under a message or in a post's bar, and on a forum's default reaction.
     func toggleReaction(
@@ -106,6 +111,10 @@ extension MessageListActions {
     func quickReactions(
         for row: MessageListModel.Row, shift: Bool, from location: ReactionLocation
     ) -> [QuickReaction] { [] }
+    func menuReactions(for row: MessageListModel.Row) -> [QuickReaction] { [] }
+    func emojiPicker(for row: MessageListModel.Row, from location: ReactionLocation) -> EmojiPickerModel? {
+        nil
+    }
     func react(_ quick: QuickReaction, on row: MessageListModel.Row, from location: ReactionLocation) {}
     func toggleReaction(
         _ emoji: ReactionEmoji, of row: MessageListModel.Row, from location: ReactionLocation

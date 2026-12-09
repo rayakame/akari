@@ -1346,7 +1346,8 @@ struct MessageTableTests {
         /// A pill's tooltip by its emoji's name, as if its names had arrived.
         var names: [String: String] = [:]
         var rested: [String] = []
-        /// The row each reaction call was last handed: "quick", "react", "remove", "tooltip".
+        /// The row each reaction call was last handed: "quick", "react", "picker", "remove",
+        /// "tooltip".
         var handed: [String: MessageListModel.Row] = [:]
         /// Where the quick reactions were asked from, in order.
         var quickFrom: [ReactionLocation] = []
@@ -1365,6 +1366,21 @@ struct MessageTableTests {
         func react(_ quick: QuickReaction, on row: MessageListModel.Row, from location: ReactionLocation) {
             handed["react"] = row
             calls.append("react \(quick.name) on \(row.message.id.rawValue) from \(location)")
+        }
+
+        /// Add Reaction's submenu's emoji, by message.
+        var menuEmoji: [UInt64: [QuickReaction]] = [:]
+        /// Set: the emoji picker opens on its models.
+        var picking: ReactionsModel?
+
+        func menuReactions(for row: MessageListModel.Row) -> [QuickReaction] {
+            model?.menuReactions(for: row) ?? menuEmoji[row.id.rawValue] ?? []
+        }
+
+        func emojiPicker(for row: MessageListModel.Row, from location: ReactionLocation) -> EmojiPickerModel? {
+            handed["picker"] = row
+            calls.append("picker for \(row.message.id.rawValue) from \(location)")
+            return picking?.openPicker(for: row, from: location)
         }
 
         func toggleReaction(
