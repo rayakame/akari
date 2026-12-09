@@ -27,7 +27,7 @@ struct Editing {
 }
 
 async fn editing() -> Editing {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     let gateway = FakeGateway::start().await;
     let account = gateway
         .client_with_api(&format!("{}/api/v9/", server.uri()))

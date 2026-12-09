@@ -209,6 +209,8 @@ fn copies() -> Vec<Copy> {
     held.windows.mark_stale(&mut Vec::new());
     apply(&mut held, "MESSAGE_CREATE", mine(ORIGIN, GENERAL));
     assert_eq!(held.windows.held(id(GENERAL)).len(), 1);
+    let mut pins = ready_state();
+    pinned_only(&mut pins, GENERAL, &[mine(10, GENERAL)]);
 
     let mut target = general();
     apply(&mut target, "MESSAGE_CREATE", reply_to_ten(11));
@@ -278,6 +280,13 @@ fn copies() -> Vec<Copy> {
                 ReplyTarget::Loaded(preview) => preview.content.to_string(),
                 other => panic!("expected a loaded target, got {other:?}"),
             },
+        },
+        Copy {
+            name: "pins list",
+            state: pins,
+            row: (GENERAL, 10),
+            message: (GENERAL, 10),
+            read: |state| state.pins(id(GENERAL)).items[0].message.content.to_string(),
         },
     ]
 }
@@ -349,6 +358,7 @@ fn each_copy_tells_what_shows_it_of_a_save() {
                 "reply target",
                 vec![updated(10), format!("ReplyTargetChanged({GENERAL}, 10)")]
             ),
+            ("pins list", vec![format!("PinsChanged({GENERAL})")]),
         ]
     );
 }
@@ -1991,6 +2001,43 @@ fn a_reply_whose_target_isnt_loaded_is_edited_as_the_official_client_does() {
     assert!(!ask(&mut state, GENERAL, 11).unwrap().quiet_reply);
 }
 
+#[test]
+fn a_reply_only_the_pins_list_has_is_edited_without_the_ping_it_was_sent_without() {
+    let mut state = viewing(GENERAL);
+    let mut reply = reply_to_ten(11);
+    reply["author"]["id"] = ME.to_string().into();
+    reply["mentions"] = json!([]);
+    reply["referenced_message"] = message(10, GENERAL);
+    pinned_only(&mut state, GENERAL, &[reply]);
+    assert!(matches!(
+        state.reply_target(id(GENERAL), id(10)),
+        ReplyTarget::Loaded(_)
+    ));
+
+    save(&mut state, GENERAL, 11, "edited");
+
+    assert!(ask(&mut state, GENERAL, 11).unwrap().quiet_reply);
+}
+
+#[test]
+fn a_status_change_of_a_message_only_the_pins_list_has_tells_the_list() {
+    let mut state = viewing(GENERAL);
+    pinned_only(&mut state, GENERAL, &[mine(10, GENERAL)]);
+    let pins = format!("PinsChanged({GENERAL})");
+
+    let (_, started) = begin_delete(&mut state, GENERAL, 10);
+    let refused = delete_answered(&mut state, GENERAL, 10, false);
+    save(&mut state, GENERAL, 10, "saved");
+    asked(&mut state, GENERAL, 10);
+    answer(&mut state, GENERAL, 10, Err(EditError::Forbidden));
+    let mut dismissed = Vec::new();
+    state.dismiss_edit(id(GENERAL), id(10), &mut dismissed);
+
+    assert_eq!(started, std::slice::from_ref(&pins));
+    assert_eq!(refused, std::slice::from_ref(&pins));
+    assert_eq!(dismissed.iter().map(describe).collect::<Vec<_>>(), [pins]);
+}
+
 fn begin_delete(state: &mut State, channel: u64, row: u64) -> (Option<DeleteStart>, Vec<String>) {
     let mut events = Vec::new();
     let now = state.now_millis();
@@ -2140,6 +2187,7 @@ fn a_confirmed_delete_takes_the_message_from_every_copy_at_once() {
                 state.reply_target(id(GENERAL), id(10)),
                 ReplyTarget::Deleted
             ),
+            "pins list" => assert!(state.pins(id(GENERAL)).items.is_empty()),
             _ => unreachable!(),
         }
     }
@@ -3810,4 +3858,44 @@ fn live_starter_row_releases_missed_changes_its_fetch_held() {
         starter_row(Some(mine(ORIGIN, GENERAL))),
     );
     assert_eq!(state.windows.kept_len(), 0);
+}
+
+#[test]
+fn a_pins_page_loaded_while_a_save_waits_shows_the_saved_text_in_its_pins_and_reply_lines() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "saved");
+    asked(&mut state, GENERAL, 10);
+    let mut reply = reply_to_ten(11);
+    reply["referenced_message"] = mine(10, GENERAL);
+
+    pinned_only(&mut state, GENERAL, &[reply, mine(10, GENERAL)]);
+
+    let pinned = state.pins(id(GENERAL));
+    let ten = pinned
+        .items
+        .iter()
+        .find(|item| item.message.id == id(10))
+        .unwrap();
+    assert_eq!(&*ten.message.content, "saved");
+    match state.reply_target(id(GENERAL), id(10)) {
+        ReplyTarget::Loaded(preview) => assert_eq!(&*preview.content, "saved"),
+        other => panic!("expected a loaded target, got {other:?}"),
+    }
+    assert_eq!(edit_of(&state, GENERAL, 10), "pending");
+}
+
+#[test]
+fn a_pins_page_loaded_while_a_save_waits_shows_the_saved_text_in_a_reply_line_alone() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "saved");
+    asked(&mut state, GENERAL, 10);
+    let mut reply = reply_to_ten(11);
+    reply["referenced_message"] = mine(10, GENERAL);
+
+    pinned_only(&mut state, GENERAL, &[reply]);
+
+    match state.reply_target(id(GENERAL), id(10)) {
+        ReplyTarget::Loaded(preview) => assert_eq!(&*preview.content, "saved"),
+        other => panic!("expected a loaded target, got {other:?}"),
+    }
 }

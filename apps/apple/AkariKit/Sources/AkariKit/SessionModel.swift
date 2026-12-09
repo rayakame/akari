@@ -67,6 +67,8 @@ public final class SessionModel {
             channels?.setOpen(openChannelId)
             if oldValue?.channelId != messages?.channelId {
                 threadBrowser = nil
+                pins = nil
+                rereadPinsDot()
             }
             syncSplit()
             syncForm()
@@ -129,6 +131,11 @@ public final class SessionModel {
             }
         }
     }
+    /// The open pins popout, under the header's pins button. Opening another channel or the
+    /// Threads browser closes it.
+    public private(set) var pins: PinsModel?
+    /// The dot on the header's pins button: the channel has pins the user hasn't seen.
+    public private(set) var pinsUnread = false
     /// The channel list's "More Active Threads" popout's threads, following the store while
     /// `peek(at:)` names a channel; empty otherwise.
     public private(set) var peekedThreads: [ThreadPeek] = []
@@ -144,6 +151,15 @@ public final class SessionModel {
     /// What Delete asks, with the message, until `answerDeleteQuestion(_:)` or the message's
     /// deletion.
     public private(set) var deleteQuestion: MessageActionsModel.DeleteQuestion?
+    /// What Pin and Unpin ask, with the message, until `answerPinQuestion(_:)`, the message's
+    /// deletion, or a pin or unpin elsewhere that leaves nothing to ask.
+    public private(set) var pinQuestion: MessageActionsModel.PinQuestion?
+    /// Something modal is up (a question about a message, an alert, the reactions window): ⌘P
+    /// neither opens nor closes the pins popout meanwhile, as in the official client.
+    public var showsModal: Bool {
+        deleteQuestion != nil || pinQuestion != nil || messageConfirmation != nil
+            || messageActionFailure != nil || membershipError != nil || reactors != nil
+    }
     /// The open reactions window ("View Reactions"); it closes itself when its message has no
     /// reactions left.
     public private(set) var reactors: ReactorsModel? {
@@ -902,6 +918,7 @@ public final class SessionModel {
             return
         }
         engage()
+        pins = nil
         threadBrowser = ThreadBrowserModel(
             parentId: parent, presentation: presentation, userId: userId, store: store,
             account: account)
@@ -909,6 +926,80 @@ public final class SessionModel {
 
     public func closeThreadBrowser() {
         threadBrowser = nil
+    }
+
+    /// The channel whose pins the header's button shows: the open message list's, not the system
+    /// DM's; `nil` where the button doesn't show.
+    public var pinsChannel: ChannelId? {
+        guard let open = messages?.channelId else {
+            return nil
+        }
+        let conversation = directMessages.conversations.first { $0.id == open }
+        if conversation?.channel.kind == .dm, conversation?.recipients.first?.system == true {
+            return nil
+        }
+        return open
+    }
+
+    /// The pins button can't be used: its channel waits behind the age gate, or the user can't
+    /// see it any more (a private thread they were removed from).
+    public var pinsDisabled: Bool {
+        pinsChannel.map { pinsShut($0) } ?? false
+    }
+
+    private func pinsShut(_ channel: ChannelId) -> Bool {
+        ageGate(of: channel) != .open || store.channel(id: channel).map { !canView($0) } == true
+    }
+
+    /// The header's pins button and ⌘P: opens the popout of `pinsChannel` (closing the Threads
+    /// browser) or closes the open one; nothing while `showsModal`.
+    public func togglePins() {
+        guard !showsModal else {
+            return
+        }
+        if pins != nil {
+            closePins()
+            return
+        }
+        guard let channel = pinsChannel, !pinsDisabled else {
+            return
+        }
+        engage()
+        threadBrowser = nil
+        pins = PinsModel(
+            channelId: channel, store: store, account: account,
+            jump: { [weak self] message, shift in
+                if !shift {
+                    self?.closePins()
+                }
+                self?.jump(to: message, in: channel)
+            },
+            ask: { [weak self] in self?.askPin($0) },
+            confirm: { [weak self] in self?.messageConfirmation = $0 },
+            failed: { [weak self] in self?.messageActionFailure = $0 })
+    }
+
+    /// "pinned messages" in a pin's line: toggles the popout of the line's channel, which opens
+    /// first where it isn't the open one, as in the official client.
+    public func togglePins(of channel: ChannelId) {
+        if messages?.channelId != channel {
+            go(to: channel)
+        }
+        guard messages?.channelId == channel else {
+            return
+        }
+        togglePins()
+    }
+
+    public func closePins() {
+        pins = nil
+    }
+
+    private func rereadPinsDot() {
+        let unread = pinsChannel.map { store.pinsUnread(channelId: $0) } ?? false
+        if unread != pinsUnread {
+            pinsUnread = unread
+        }
     }
 
     /// A row of the Threads browser or the channel list's "More Active Threads": closes the
@@ -1016,6 +1107,7 @@ public final class SessionModel {
             edit: { [weak list] row in list?.editor.start(row) },
             askDelete: { [weak self] in self?.askDelete($0) },
             beginDelete: { [weak self] in self?.beginDelete($0) },
+            askPin: { [weak self] in self?.askPin($0) },
             failed: { [weak self] in self?.messageActionFailure = $0 })
     }
 
@@ -1027,6 +1119,20 @@ public final class SessionModel {
             deleteQuestion = nil
         }
         return finish
+    }
+
+    /// The answer to `pinQuestion`: its yes pins or unpins the message.
+    public func answerPinQuestion(_ confirmed: Bool) {
+        let asked = pinQuestion
+        pinQuestion = nil
+        if confirmed {
+            asked?.run()
+        }
+    }
+
+    private func askPin(_ question: MessageActionsModel.PinQuestion) {
+        engage()
+        pinQuestion = question
     }
 
     /// The answer to `deleteQuestion`: "Delete" deletes the message.
@@ -1463,6 +1569,17 @@ public final class SessionModel {
             form.apply(batch)
         }
         threadBrowser?.apply(batch)
+        if let shown = pins, pinsShut(shown.channelId) {
+            closePins()
+        }
+        pins?.apply(batch)
+        if let open = pinsChannel,
+            batch.everythingChanged || batch.pinsUnreadChanged.contains(open)
+                || !batch.guildSettingsChanged.isEmpty
+                || batch.channelsChanged.values.contains(where: { $0.contains(open) })
+        {
+            rereadPinsDot()
+        }
         if let window = reactors {
             window.apply(batch)
             if window.isEmpty {
@@ -1475,6 +1592,12 @@ public final class SessionModel {
             !stands(question.row, guild: question.guildId, in: batch, allowed: \.delete)
         {
             deleteQuestion = nil
+        }
+        // Pinned or unpinned elsewhere, or a lost View Channel or Pin Messages: its yes would fail.
+        if let asked = pinQuestion,
+            !stands(asked.row, guild: asked.guildId, in: batch, allowed: { asked.pins ? $0.pin : $0.unpin })
+        {
+            pinQuestion = nil
         }
         if let peeked {
             let threads = moreActiveThreads(of: peeked)
@@ -1502,6 +1625,19 @@ public final class SessionModel {
         return allowed(store.messageActions(channelId: own.channelId, messageId: own.id))
             && ageGate(of: own.channelId) == .open
             && store.channel(id: own.channelId).map({ !canView($0) }) != true
+    }
+
+    private func stands(
+        _ row: MessageListModel.Row, guild: GuildId?, in batch: EventBatch,
+        allowed: (MessageActions) -> Bool
+    ) -> Bool {
+        let own = row.message
+        return !deleted(row, in: batch)
+            && guild.map(batch.removedGuilds.contains) != true
+            && allowed(store.messageActions(channelId: own.channelId, messageId: own.id))
+            && ![own.channelId, row.shown.channelId].contains(where: {
+                ageGate(of: $0) != .open || store.channel(id: $0).map { !canView($0) } == true
+            })
     }
 
     private func keepSplits(where keep: (ChannelId, AccountMemory.Split) -> Bool) {

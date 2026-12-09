@@ -30,8 +30,8 @@ use super::types::{
 #[cfg(test)]
 use super::windows::DEFAULT_LIMITS;
 use super::windows::{
-    CachedMessages, CachedWindow, LoadKind, LoadTicket, MessageWindow, Outgoing, StarterAsk,
-    StarterFetch, WindowLimits,
+    CachedMessages, CachedWindow, LoadKind, LoadTicket, MessageWindow, Outgoing, PinsAsk, PinsLoad,
+    PinsPage, StarterAsk, StarterFetch, WindowLimits,
 };
 use crate::backlog::Backlog;
 use crate::emoji::{EmojiVersion, Query};
@@ -563,6 +563,41 @@ impl Store {
         self.write("older threads", |inner, events| {
             inner.state.abandon_older_threads(parent, page, events);
         });
+    }
+
+    // Read first: a host asks each time its pins popout opens.
+    pub(crate) fn begin_pins(&self, channel: ChannelId, load: PinsLoad) -> Option<PinsAsk> {
+        if !self.read(|inner| inner.state.wants_pins(channel, load)) {
+            return None;
+        }
+        self.write("pins", |inner, events| {
+            inner.state.begin_pins(channel, load, events)
+        })
+    }
+
+    pub(crate) fn finish_pins(&self, ask: PinsAsk, page: model::MessagePins) {
+        self.write("pins", |inner, events| {
+            inner.state.finish_pins(ask, page, events);
+        });
+    }
+
+    pub(crate) fn fail_pins(&self, ask: PinsAsk) {
+        self.write("pins", |inner, events| inner.state.fail_pins(ask, events));
+    }
+
+    pub(crate) fn abandon_pins(&self, ask: PinsAsk) {
+        self.write("pins", |inner, events| {
+            inner.state.abandon_pins(ask, events);
+        });
+    }
+
+    pub(crate) fn ack_pins(&self, channel: ChannelId) -> bool {
+        if !self.pins_unread(channel) {
+            return false;
+        }
+        self.write("pins ack", |inner, events| {
+            inner.state.ack_pins(channel, events)
+        })
     }
 
     // The connection a search is asked in, for `keep_found_threads`.
@@ -1637,8 +1672,11 @@ impl Store {
     /// type, flags and delivery, the user's permissions in its channel (a DM or group DM asks
     /// none, its system DM allows next to nothing), their timeout, and a thread's archived and
     /// locked state. Nothing for a message the store doesn't have, nor for a thread's starter row,
-    /// which offers only the client's Jump to the message it shows. Read again when the
-    /// message, its channel or the user's permissions change.
+    /// which offers only the client's Jump to the message it shows. A message only the pins list
+    /// has answers there. The list decides Pin and Unpin where this connection listed the
+    /// message, or lacks it while complete; otherwise the message's copy does. Read again when
+    /// the message, its channel, the user's permissions or the channel's pins (`PinsChanged`)
+    /// change.
     pub fn message_actions(&self, channel: ChannelId, message: MessageId) -> MessageActions {
         let now = self.now_millis();
         self.read(|inner| inner.state.message_actions(channel, message, now))
@@ -1663,7 +1701,7 @@ impl Store {
     }
 
     /// [`Store::message_actions`] for a message the caller holds, which the store may have let
-    /// go of: a pinned message of the pins list, a reply's target, a row a jump trimmed away.
+    /// go of: a reply's target, a row a jump trimmed away.
     pub fn message_actions_of(&self, message: &Message) -> MessageActions {
         let now = self.now_millis();
         self.read(|inner| inner.state.message_actions_of(message, now))
@@ -1734,14 +1772,15 @@ impl Store {
     /// copy shows the saved text and Discord hasn't confirmed it, `Failed` after a refusal (the
     /// message shows Discord's text again) until the next save,
     /// [`Account::dismiss_edit`](crate::Account::dismiss_edit) or the message's deletion. By the
-    /// message's own IDs. A change comes as `MessageUpdated` for its row.
+    /// message's own IDs. A change comes as `MessageUpdated` for its row, and `PinsChanged`
+    /// where the pins list has it.
     pub fn message_edit(&self, channel: ChannelId, message: MessageId) -> Option<MessageEdit> {
         self.read(|inner| inner.state.message_edit(channel, message))
     }
 
     /// Whether the user's delete of the message waits for Discord's answer: the row dims. By
-    /// the message's own IDs. A change comes as `MessageUpdated` for its row, or
-    /// `MessageDeleted`.
+    /// the message's own IDs. A change comes as `MessageUpdated` for its row and `PinsChanged`
+    /// where the pins list has it, or `MessageDeleted`.
     pub fn deleting(&self, channel: ChannelId, message: MessageId) -> bool {
         self.read(|inner| inner.state.deleting(channel, message))
     }
@@ -1756,7 +1795,8 @@ impl Store {
     /// The message's reactions, in Discord's order, new emoji at the end; empty when it has
     /// none or isn't loaded. Read again on `MessageReactionsChanged`, and with the message
     /// itself on `MessageUpdated`. A thread's starter row shows none; a forum post's ID in both
-    /// places answers for its first message.
+    /// places answers for its first message, and a message only the pins list has answers there
+    /// too (read again on `PinsChanged`).
     pub fn reactions(&self, channel: ChannelId, message: MessageId) -> Arc<[Reaction]> {
         self.read(|inner| inner.state.reactions(channel, message))
     }
@@ -1779,6 +1819,12 @@ impl Store {
     pub fn pins_unread(&self, channel: ChannelId) -> bool {
         let now = Timestamp::from_unix_millis(self.now_millis());
         self.read(|inner| inner.state.pins_unread(channel, now))
+    }
+
+    /// The channel's pinned messages, the newest pin first, a page at a time from
+    /// [`Account::load_pins`](crate::Account::load_pins); read it again on `PinsChanged`.
+    pub fn pins(&self, channel: ChannelId) -> PinsPage {
+        self.read(|inner| inner.state.pins(channel))
     }
 
     /// The message a reply answers, by the IDs [`Message::replied_to`] gives (the target's

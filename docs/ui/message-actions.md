@@ -55,7 +55,7 @@ offers nothing: the client gives it no bar and no menu. For every other message:
 | `edit` | not the system DM; the user's own; a user message other than type 68; not a sticker alone (a sticker with text is edited); not a voice message; not a forward; writable; Send Messages, which in a locked thread only a moderator has. A message of attachments or embeds alone is edited |
 | `delete` | the user's own, or Manage Messages; writable; not an undeletable type; an AutoMod action (24) only with Manage Messages. A locked thread that is still active doesn't stop it |
 | `edit`, `delete` while deleting | *Akari:* neither, while the user's delete of the message waits for Discord's answer (`Store::deleting`) |
-| `pin` / `unpin` | not the system DM; a user message; Pin Messages (bit 51) and Read Message History, both a private channel's; writable; not a voice or stage channel's chat. `pin` for a message that isn't pinned, `unpin` for one that is; never both. Manage Messages no longer pins |
+| `pin` / `unpin` | not the system DM; a user message; Pin Messages (bit 51) and Read Message History, both a private channel's; writable; not a voice or stage channel's chat. `pin` for a message that isn't pinned, `unpin` for one that is; never both. *Akari:* the channel's pins list decides where this connection's pages or the gateway put the message in it, or lacks it while it has every pin up to Discord's last page and Discord named no newer one; else the message's copy decides (a pin an earlier connection listed shows until the reload, but doesn't outrank it). Manage Messages no longer pins |
 | `react` | a new emoji on the message: not the system DM; Add Reactions and Read Message History; writable. System messages take reactions like any other |
 | `toggle_reaction` | joining or leaving an emoji already on the message: not the system DM; Read Message History; writable; not silenced. Add Reactions isn't asked: "Members can still react using reactions already added to messages without this permission." |
 | `remove_reactions` | others' reactions (one user's in the reactors list, one emoji's, all of them): Manage Messages; writable |
@@ -218,7 +218,7 @@ With **Shift held**, the bar changes at once, the pointer still, and back when S
 | 3 | Configure (a join line, for Manage Server) | | left out |
 | 4 | Mark Unread | `mark_unread` | yes |
 | 5 | Bookmark Message | | left out |
-| 6 | Pin Message or Unpin Message | `pin`, `unpin`; no question asked | with pins |
+| 6 | Pin Message or Unpin Message | `pin`, `unpin`; no question asked | yes: the pushpin or the slashed pushpin; with Shift let go at the click it asks ([pins.md](pins.md#pinning-and-unpinning)) |
 | 7 | Reply | `reply` and `edit`: the user's own editable message; the reply starts without the ping | yes |
 | 8 | Add Reaction, Reply, Edit, Create Thread, View Thread | as without Shift; no quick reactions | as above |
 | 9 | Delete | `delete`; no question asked | yes: deletes at once; with Shift let go at the click it asks first ([edit-delete.md](edit-delete.md#deleting)) |
@@ -249,7 +249,7 @@ client's order, with what Akari has in bold:
 |---|---|
 | Reactions | **Add Reaction** (its submenu: up to twelve emoji, then "View More", the picker), **View Reactions** (a message with reactions) |
 | Writing | **Edit Message**, **Reply**, Forward, **Create Thread**, ***View Thread*** |
-| The message | **Copy Text** (a message with text), Pin Message or Unpin Message, **Resend message** (a failed send), **Mark Unread**, **Copy Message Link** |
+| The message | **Copy Text** (a message with text), **Pin Message** or **Unpin Message** (not for a failed send: asks first unless Shift is held, [pins.md](pins.md#pinning-and-unpinning)), **Resend message** (a failed send), **Mark Unread**, **Copy Message Link** |
 | Removing | **Remove Reactions**, **Remove All Reactions** (red, for those who may remove reactions, on a message with some; [reactions.md](reactions.md#removing-reactions)), **Delete Message** (red: asks first, with the Shift tip, unless Shift is held; a failed send goes at once; [edit-delete.md](edit-delete.md#deleting)) |
 | Developer | Copy Message ID (developer mode) |
 

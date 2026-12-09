@@ -396,6 +396,7 @@ impl State {
                         .filter(|known| known.id == id)
                         .cloned()
                 })
+                .or_else(|| self.windows.pinned(channel, id))
         };
         message
             // The client draws a thread's starter row without reactions (module 875282).

@@ -130,6 +130,9 @@ nonisolated final class FormattedAccount: Account, @unchecked Sendable {
 
     override func dismissEdit(channelId: ChannelId, messageId: MessageId) {}
 
+    override func pin(channelId: ChannelId, messageId: MessageId) async throws {}
+    override func unpin(channelId: ChannelId, messageId: MessageId) async throws {}
+
     override func fetchThread(parentId: ChannelId, threadId: ChannelId) async throws -> Bool {
         formattedStore.channel(id: threadId) != nil
     }
@@ -421,15 +424,21 @@ nonisolated final class FormattedStore: Store, @unchecked Sendable {
     /// Set: every message is the user's to edit and delete.
     let editable = OSAllocatedUnfairLock(initialState: false)
 
+    /// Set: every message offers Pin and Unpin.
+    let pinnable = OSAllocatedUnfairLock(initialState: false)
+
     override func newestEditableMessage(channelId: ChannelId) -> MessageId? {
         editable.withLock { $0 } && has(channelId) ? newest(of: channelId) : nil
     }
 
+    override func pinsUnread(channelId: ChannelId) -> Bool { false }
+
     override func messageActions(channelId: ChannelId, messageId: MessageId) -> MessageActions {
         let edits = editable.withLock { $0 }
+        let pins = pinnable.withLock { $0 }
         var actions = testMessageActions(
             createThread: canStartThread(channelId: channelId, messageId: messageId),
-            reply: answerable.withLock { $0 }, edit: edits, delete: edits)
+            reply: answerable.withLock { $0 }, edit: edits, delete: edits, pin: pins, unpin: pins)
         let reacts = reactable.withLock { $0 }
         actions.react = reacts
         actions.toggleReaction = reacts
