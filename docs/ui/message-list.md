@@ -300,6 +300,13 @@ Active Threads) the list does nothing.* A click on a link follows it even when t
 a selection (a double click on it selects its word), where a text view would start dragging the
 selection.
 
+*Akari: until the mouse button is up, the table gives the cell a press began in to no other row.
+So a row's own buttons (the reactions and the add button after them, a thread's box, Retry and
+Delete under a failed send, the line over a reply, a forum post's bar) act on the message they
+were pressed on, or on none, never on a message that came in during the press, however many land
+at once. The hover bar keeps its row through a press as well
+([message-actions.md](message-actions.md#where-and-how-it-shows)).*
+
 ## Loading history
 
 - The list holds up to 200 messages of a channel. Beyond the loaded messages, while older ones

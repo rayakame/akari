@@ -216,6 +216,8 @@ final class ChildWindows {
     var onClose: () -> Void = {}
     /// After the browser's panel went and its window has the key back: the composer's focus.
     var refocus: () -> Void = {}
+    /// What had the keyboard in the window has it again; `refocus` acts only when nothing did.
+    var restoresFocus = false
     var focus = WindowFocus()
     // Another window took the key: the panel's closing leaves it there.
     private var keyLeft = false
@@ -378,7 +380,9 @@ final class ChildWindows {
         host = nil
         if refocus, hadKey, let parent, parent.isVisible, !parent.isMiniaturized {
             focus.makeKey(parent)
-            self.refocus()
+            if !restoresFocus || (parent.firstResponder as? NSView)?.window !== parent {
+                self.refocus()
+            }
         }
     }
 }
@@ -394,6 +398,7 @@ struct ChildWindowsHost: NSViewRepresentable {
     var dimmed = false
     var label: String?
     var fitsWidth = false
+    var restoresFocus = false
     var onClose: () -> Void = {}
     var refocus: () -> Void = {}
 
@@ -424,6 +429,7 @@ struct ChildWindowsHost: NSViewRepresentable {
         windows.refocus = refocus
         windows.label = label
         windows.fitsWidth = fitsWidth
+        windows.restoresFocus = restoresFocus
         let content = content
         let frame = frame
         let dimmed = dimmed

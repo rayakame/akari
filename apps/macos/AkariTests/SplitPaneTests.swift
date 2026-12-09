@@ -545,6 +545,63 @@ extension SessionScreenTests {
         #expect(focused() == FormattedStore.channelIds[0])
     }
 
+    // Which composer has the keyboard: the channel's on the left, the split's on the right.
+    func focusedPane(in host: NSView, of window: NSWindow) -> ChannelId? {
+        guard let responder = window.firstResponder as? ComposerTextView else {
+            return nil
+        }
+        let composers = views(ComposerTextView.self, in: host).sorted { frame(of: $0).minX < frame(of: $1).minX }
+        return composers.firstIndex(of: responder).map {
+            $0 == 0 ? FormattedStore.channelIds[0] : FormattedStore.threadId
+        }
+    }
+
+    func keyPanel(of window: NSWindow) -> ContainerPanel? {
+        window.childWindows?.compactMap { $0 as? ShieldWindow }.first?
+            .childWindows?.compactMap { $0 as? ContainerPanel }.first
+    }
+
+    // Thread 1003 beside channel 1001, its composer with the keyboard.
+    func openFocusedSplit(_ session: SessionModel, in host: NSView, of window: NSWindow) async throws
+        -> MessageListModel
+    {
+        try await waitUntil(host) { views(ComposerTextView.self, in: host).count == 1 }
+        await session.openBeside(thread: FormattedStore.threadId, from: FormattedStore.channelIds[0])
+        try await waitUntil(host) {
+            focusedPane(in: host, of: window) == FormattedStore.threadId && !session.focusChannel
+        }
+        return try #require(session.split)
+    }
+
+    // Closed with Escape or the ✕ (a press outside closes it as the ✕ does), the reactions window
+    // leaves the keyboard where it was.
+    @Test(arguments: [false, true])
+    func theReactionsWindowOpenedInTheSplitLeavesTheFocusInTheSplitsComposer(escape: Bool) async throws {
+        let account = FormattedAccount(contents: ["test"], thread: true)
+        account.formattedStore.shownReactions.withLock { $0 = [reaction("👍", 1)] }
+        let session = formattedSession(account)
+        // A screen test run keeps the app active: another suite's window taking the key would close it.
+        let host = NSHostingView(
+            rootView: SessionScreen(session: session).environment(\.windowFocus, WindowFocus(keyWindow: { nil })))
+        let window = keyWindow(host, width: 1440)
+        defer { window.orderOut(nil) }
+        let split = try await openFocusedSplit(session, in: host, of: window)
+        let row = try #require(split.rows.last)
+
+        session.messageActions(for: split) { _ in }.perform(.viewReactions, on: row)
+        try await waitUntil(host) { keyPanel(of: window) != nil }
+        if escape {
+            try #require(keyPanel(of: window)).sendEvent(try #require(escapeKey()))
+        } else {
+            session.closeReactors()
+        }
+
+        // A request for the channel's composer is cleared only after its focus call ran.
+        try await waitUntil(host) { keyPanel(of: window) == nil && !session.focusChannel }
+        let focused = focusedPane(in: host, of: window)
+        #expect(focused == FormattedStore.threadId, "focused: \(String(describing: focused))")
+    }
+
     func keyWindow(_ host: NSView, width: CGFloat) -> NSWindow {
         // A test's window never becomes key on its own.
         let window = TestWindow.hide(
