@@ -526,6 +526,50 @@ struct ThreadFormKeysTests {
         #expect(session.threadForm == nil)
     }
 
+    enum EscapePlace: CaseIterable {
+        case name, formComposer, channelComposer
+    }
+
+    func press(_ key: NSEvent, in place: EscapePlace, _ host: NSView, _ window: NSWindow) throws {
+        switch place {
+        case .name:
+            let field = try nameField(host)
+            window.makeFirstResponder(field)
+            field.currentEvent = { key }
+            (field.currentEditor() as? NSTextView)?.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        case .formComposer, .channelComposer:
+            let composers = screen.views(ComposerTextView.self, in: host).sorted {
+                $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX
+            }
+            let composer = try #require(place == .formComposer ? composers.last : composers.first)
+            composer.currentEvent = { key }
+            composer.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        }
+    }
+
+    @Test(arguments: EscapePlace.allCases)
+    func escapeCancelsAPendingReplyBeforeItClosesTheForm(in place: EscapePlace) async throws {
+        let (session, account, host, window) = try await shown()
+        defer { window.close() }
+        account.formattedStore.answerable.withLock { $0 = true }
+        let list = try #require(session.messages)
+        list.composer.startReply(to: try #require(list.rows.last), shift: false)
+        try await screen.waitUntil(host) { !screen.views(ReplyBarView.self, in: host).isEmpty }
+        let key = try #require(escapeKey())
+
+        try press(key, in: place, host, window)
+
+        #expect(list.composer.reply == nil)
+        #expect(session.threadForm != nil)
+        try await screen.waitUntil(host) { screen.views(ReplyBarView.self, in: host).isEmpty }
+        #expect(!ThreadFormFieldTests.fields(in: host).isEmpty, "the form still shows")
+
+        try press(key, in: place, host, window)
+
+        #expect(session.threadForm == nil)
+        #expect(account.markedRead.withLock { $0 }.isEmpty)
+    }
+
     @Test(arguments: [false, true])
     func shiftEscapeMarksTheServerReadAndKeepsTheForm(inName: Bool) async throws {
         let (session, account, host, window) = try await shown()
@@ -799,5 +843,32 @@ struct ThreadFormPreviewTests {
         #expect(
             try emojiAttachment(in: swapped) !== beforeSwap,
             "a new image cache must reconfigure the preview")
+    }
+}
+
+// The New Thread form from a reply: its preview has the line, not a button there.
+@MainActor
+struct ReplyThreadFormTests {
+    @Test
+    func theFormsPreviewOfAReplyShowsWhatItAnswers() throws {
+        let account = FormattedAccount(contents: ["test"], thread: true)
+        account.formattedStore.replies.withLock { $0 = [40: 5] }
+        account.formattedStore.startsThreads.withLock { $0 = true }
+        let channel = FormattedStore.channelIds[0]
+        let session = SessionScreenTests().formattedSession(account)
+        session.openThreadForm(in: channel, from: MessageId(rawValue: channel.rawValue * 1000 + 40), location: .message)
+        let form = try #require(session.threadForm)
+        try #require(form.sourceReply != nil)
+        let host = NSHostingView(rootView: ThreadFormView(form: form, session: session).frame(width: 480, height: 468))
+        let window = TestWindow.make(size: NSSize(width: 480, height: 468))
+        defer { window.close() }
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+
+        let preview = try #require(SessionScreenTests().views(MessagePreviewView.self, in: host).first)
+        #expect(!preview.cell.replyLine.isHidden)
+        #expect(preview.cell.replyLine.shownName == "User 3")
+        #expect(preview.cell.replyLine.content.shownText.string == "test 5")
+        #expect(!preview.cell.replyLine.content.isEnabled)
     }
 }

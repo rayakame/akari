@@ -131,6 +131,8 @@ nonisolated enum TypeScale {
     static let formNote = TextStyle(12, line: 16)
     static let formAlert = TextStyle(14, .medium, line: 18)
     static let formStrip = TextStyle(12, .medium, line: 16)
+    // A thread's starter row's Jump: the official body-xs/medium.
+    static let starterJump = TextStyle(12, .medium, line: 16)
     // An embed's card (Discord's embed CSS): text-xs provider and footer, text-sm description
     // and fields; title and author on the markup's 22 line.
     static let embedProvider = TextStyle(12, line: 16)

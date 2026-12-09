@@ -13,6 +13,13 @@ pub(crate) struct Names<'a> {
     guild: Option<Arc<state::Guild>>,
 }
 
+// A message names the users it mentions; a preview without it only its author, not a webhook.
+#[derive(Clone, Copy)]
+pub(crate) enum Speaker<'a> {
+    Message(&'a state::Message),
+    Author(Option<&'a state::User>),
+}
+
 fn known(name: &str) -> MentionName {
     MentionName::Known {
         name: name.to_owned(),
@@ -60,6 +67,23 @@ impl<'a> Names<'a> {
             state::Delivery::Sent => MentionName::Missing,
             _ => MentionName::NotLoaded,
         }
+    }
+
+    // Without the message that mentions them: the user themself, the author, or a user the
+    // store keeps.
+    pub(crate) fn stored_user(&self, id: UserId, author: Option<&state::User>) -> MentionName {
+        let (Some(store), Some(current)) = (self.store, &self.current) else {
+            return MentionName::NotLoaded;
+        };
+        if current.user.id == id {
+            return known(current.user.display_name());
+        }
+        if let Some(author) = author.filter(|author| author.id == id) {
+            return known(author.display_name());
+        }
+        store
+            .user(id)
+            .map_or(MentionName::NotLoaded, |user| known(user.display_name()))
     }
 
     pub(crate) fn role(&self, id: RoleId) -> (MentionName, u32) {

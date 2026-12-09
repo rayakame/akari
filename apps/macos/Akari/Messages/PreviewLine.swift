@@ -19,7 +19,10 @@ final class PreviewLineView: NSView {
             guard !Self.same(text, oldValue) else {
                 return
             }
-            failed = []
+            // A hover recolors the line; its images failed all the same.
+            if !Self.same(text, oldValue, ignoringColor: true) {
+                failed = []
+            }
             show()
         }
     }
@@ -89,7 +92,9 @@ final class PreviewLineView: NSView {
         Self.same(line, text) ? textWidth : ceil(line.size().width)
     }
 
-    private static func same(_ line: NSAttributedString, _ other: NSAttributedString) -> Bool {
+    private static func same(
+        _ line: NSAttributedString, _ other: NSAttributedString, ignoringColor: Bool = false
+    ) -> Bool {
         guard line.string == other.string else {
             return false
         }
@@ -100,6 +105,10 @@ final class PreviewLineView: NSView {
             _ = other.attributes(at: range.location, longestEffectiveRange: &covered, in: range)
             mine[.attachment] = nil
             others[.attachment] = nil
+            if ignoringColor {
+                mine[.foregroundColor] = nil
+                others[.foregroundColor] = nil
+            }
             if covered != range || !(mine as NSDictionary).isEqual(to: others) {
                 same = false
                 stop.pointee = true

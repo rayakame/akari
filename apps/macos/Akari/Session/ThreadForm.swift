@@ -59,7 +59,7 @@ struct ThreadFormView: View {
                     // A tall one scrolls, so the name and its error stay in view.
                     let height = previewHeight.height(of: source, width: card.size.width)
                     ScrollView(.vertical) {
-                        MessagePreview(message: source)
+                        MessagePreview(message: source, reply: form.sourceReply)
                     }
                     .frame(
                         height: min(height, card.size.height * ThreadFormLayout.previewShare))
@@ -593,6 +593,8 @@ private final class PreviewHeightCache {
 /// The message a thread starts from, as the list draws it.
 struct MessagePreview: NSViewRepresentable {
     let message: Message
+    /// The line over it when it answers a message; shown, not clickable.
+    var reply: ReplyLine?
     var now: Date?
     @Environment(\.imageCache) private var images
 
@@ -621,10 +623,12 @@ struct MessagePreview: NSViewRepresentable {
         coordinator.images = images
         coordinator.now = now
         view.cell.images = images
-        Self.configure(view.cell, with: message, now: now ?? Date())
+        Self.configure(view.cell, with: message, reply: reply, now: now ?? Date())
     }
 
-    static func configure(_ cell: MessageCell, with message: Message, now: Date) {
+    static func configure(
+        _ cell: MessageCell, with message: Message, reply: ReplyLine? = nil, now: Date
+    ) {
         cell.menuItems = { MessageMenu.copyText(message) }
         let calendar = Calendar.current
         let locale = Locale.current
@@ -634,7 +638,12 @@ struct MessagePreview: NSViewRepresentable {
                 message.timestamp, now: now, calendar: calendar, locale: locale),
             shortTime: MessageFormat.shortTime(message.timestamp, calendar: calendar, locale: locale),
             fullDate: MessageFormat.fullDate(message.timestamp, calendar: calendar, locale: locale),
-            embeds: embeds(message, now: now))
+            embeds: embeds(message, now: now),
+            reply: reply.map { line in
+                let times = TimestampText(
+                    locale: locale, timeZone: calendar.timeZone, calendar: calendar)
+                return (line, ReplyLineView.text(of: line, now: now, times: times))
+            }, replyJumps: false)
     }
 
     // As the list shows them, nothing revealed.
@@ -656,14 +665,14 @@ struct MessagePreview: NSViewRepresentable {
         -> CGSize?
     {
         let width = proposal.width ?? SplitWidth.standard
-        return CGSize(width: width, height: Self.height(of: message, width: width))
+        return CGSize(width: width, height: Self.height(of: message, reply: reply, width: width))
     }
 
-    static func height(of message: Message, width: CGFloat) -> CGFloat {
+    static func height(of message: Message, reply: ReplyLine? = nil, width: CGFloat) -> CGFloat {
         let now = Date()
         return MessageCell.height(
             message, body: text(message, now: now), startsGroup: true, embeds: embeds(message, now: now),
-            width: width)
+            hasReply: reply != nil, width: width)
     }
 
     private static func text(_ message: Message, now: Date) -> NSAttributedString {
@@ -683,16 +692,31 @@ final class MessagePreviewView: NSView, CursorAuthority {
     init() {
         super.init(frame: .zero)
         cell.expressionsEnabled = false
-        addSubview(cell)
     }
 
     required init?(coder: NSCoder) {
         nil
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        place()
+    }
+
     override func layout() {
         super.layout()
+        place()
+    }
+
+    // SwiftUI lays the view out before it has a size, where the cell's margins can't hold.
+    private func place() {
+        guard bounds.width > 0, bounds.height > 0 else {
+            return
+        }
         cell.frame = bounds
+        if cell.superview == nil {
+            addSubview(cell)
+        }
     }
 
     override func updateTrackingAreas() {

@@ -110,6 +110,9 @@ struct Window {
     holding: u32,
     // Live messages that arrived while stale or holding; appending them would leave a gap.
     held: Vec<Arc<Message>>,
+    // Held messages Discord confirmed as ours since the last reconnect: a page without one
+    // was read before it, even where it has a newer message.
+    sent: Vec<MessageId>,
     // Bumped whenever the messages are replaced, so a load for the old ones is dropped.
     generation: u64,
     // The newest placing, in the host's order, of a Latest or Around load or a supersede: an
@@ -125,6 +128,8 @@ struct Window {
     held_dropped: Option<MessageId>,
     // Pending and failed messages; never trimmed.
     outbox: Vec<Arc<Message>>,
+    // The outbox's replies that don't ping their target's author.
+    quiet: Vec<MessageId>,
     loading: u32,
     // Edits, deletes and reactions while a load runs, each with its number; a page may predate
     // those that came after its load began.
@@ -144,7 +149,26 @@ enum Missed {
     Reacted(MessageId, ReactionChange),
 }
 
+pub(crate) struct Outgoing {
+    pub(crate) message: Arc<Message>,
+    pub(crate) mention: bool,
+}
+
+pub(crate) struct Answered {
+    pub(crate) target: MessageId,
+    pub(crate) preview: Arc<ReplyPreview>,
+    // Kept beside the outbox for a retry.
+    pub(crate) mention: bool,
+}
+
 impl Window {
+    fn outgoing(&self, message: &Arc<Message>) -> Outgoing {
+        Outgoing {
+            message: message.clone(),
+            mention: !self.quiet.contains(&message.id),
+        }
+    }
+
     fn appends_live(&self) -> bool {
         self.latest && !self.stale && self.holding == 0
     }
@@ -191,6 +215,7 @@ impl Window {
                 .drain(..)
                 .filter_map(|message| message.replied_to().map(|(ch, _)| ch))
                 .collect();
+            self.sent.clear();
             self.held_deleted = None;
             self.held_dropped = None;
             loosened
@@ -244,10 +269,17 @@ impl Window {
         events: &mut Vec<StoreEvent>,
     ) -> Vec<ChannelId> {
         let newest = self.messages.last().map(|message| message.id);
+        let oldest = self.messages.first().map(|message| message.id);
+        let sent = std::mem::take(&mut self.sent);
         let mut loosened = Vec::new();
         let mut held = Vec::new();
         for message in std::mem::take(&mut self.held) {
-            if newest.is_none_or(|newest| message.id > newest) {
+            let keep = newest.is_none_or(|newest| message.id > newest)
+                // A page's copy of it is the newer one; before the oldest it would leave a gap.
+                || sent.contains(&message.id)
+                    && (self.oldest || oldest.is_some_and(|oldest| message.id > oldest))
+                    && Window::position(&self.messages, message.id).is_err();
+            if keep {
                 held.push(message);
             } else if let Some((ch, _)) = message.replied_to() {
                 loosened.push(ch);
@@ -503,6 +535,8 @@ pub(crate) struct Windows {
     // Sent along with the thread's first message, or what the fetch found.
     starters: HashMap<ChannelId, Starter>,
     targets: ReplyTargets,
+    // The message each channel's pending reply answers: its target stays without the window.
+    holds: HashMap<ChannelId, MessageId>,
 }
 
 // `Some(None)`: Discord sent it along as deleted.
@@ -537,6 +571,7 @@ impl Windows {
             generations: 0,
             starters: HashMap::new(),
             targets: ReplyTargets::default(),
+            holds: HashMap::new(),
         }
     }
 
@@ -736,11 +771,14 @@ impl Windows {
         }
         self.order.push_front(channel);
         while self.order.len() > self.limits.channels {
-            // Windows with our own unsent messages stay, so those messages aren't lost.
+            // Windows with our own unsent messages stay, so those messages aren't lost; the
+            // viewed one stays for the send that may follow.
             let Some(index) = self.order.iter().rposition(|viewed| {
-                self.windows
-                    .get(viewed)
-                    .is_none_or(|window| window.outbox.is_empty())
+                *viewed != channel
+                    && self
+                        .windows
+                        .get(viewed)
+                        .is_none_or(|window| window.outbox.is_empty())
             }) else {
                 break;
             };
@@ -833,13 +871,13 @@ impl Windows {
         messages.get(index).cloned()
     }
 
-    pub(crate) fn pending(&self, channel: ChannelId, id: MessageId) -> Option<Arc<Message>> {
-        self.windows
-            .get(&channel)?
+    pub(crate) fn pending(&self, channel: ChannelId, id: MessageId) -> Option<Outgoing> {
+        let window = self.windows.get(&channel)?;
+        window
             .outbox
             .iter()
             .find(|message| message.id == id && message.delivery == Delivery::Pending)
-            .cloned()
+            .map(|message| window.outgoing(message))
     }
 
     pub(crate) fn outbox_message(&self, channel: ChannelId, id: MessageId) -> Option<Arc<Message>> {
@@ -968,7 +1006,11 @@ impl Windows {
         let mut trimmed_targets = match pending {
             Some((pending_id, index)) => {
                 window.outbox.remove(index);
+                window.quiet.retain(|quiet| *quiet != pending_id);
                 let trimmed = window.place(channel_id, message.clone(), limit, false, events);
+                if Window::position(&window.held, message.id).is_ok() {
+                    window.sent.push(message.id);
+                }
                 events.push(StoreEvent::MessageReplaced {
                     channel_id,
                     pending_id,
@@ -1041,6 +1083,15 @@ impl Windows {
         Some(channel)
     }
 
+    pub(crate) fn target_gone(
+        &mut self,
+        channel: ChannelId,
+        id: MessageId,
+        events: &mut Vec<StoreEvent>,
+    ) {
+        self.targets.delete(channel, id, events);
+    }
+
     pub(crate) fn reply_target(&self, channel: ChannelId, id: MessageId) -> ReplyTarget {
         self.targets.get(channel, id)
     }
@@ -1066,9 +1117,56 @@ impl Windows {
             .filter_map(|message| message.replied_to())
             .filter(|(named, _)| *named == channel)
             .map(|(_, id)| id)
+            .chain(self.holds.get(&channel).copied())
             .collect()
     }
 
+    pub(crate) fn hold_reply(&mut self, target: &Message, events: &mut Vec<StoreEvent>) {
+        let channel = target.channel_id;
+        let preview = Arc::new(ReplyPreview::of(target));
+        self.targets.set(
+            channel,
+            target.id,
+            ReplyTarget::Loaded(preview),
+            target.edited_timestamp,
+            events,
+        );
+        self.holds.insert(channel, target.id);
+        self.loosen_targets(channel);
+    }
+
+    pub(crate) fn release_reply(&mut self, channel: ChannelId) {
+        if self.holds.remove(&channel).is_some() {
+            self.loosen_targets(channel);
+        }
+    }
+
+    pub(crate) fn release_replies(&mut self) {
+        let channels: Vec<ChannelId> = self.holds.drain().map(|(channel, _)| channel).collect();
+        for channel in channels {
+            self.loosen_targets(channel);
+        }
+    }
+
+    pub(crate) fn held_reply(&self, channel: ChannelId) -> Option<MessageId> {
+        self.holds.get(&channel).copied()
+    }
+
+    pub(crate) fn held_preview(
+        &self,
+        channel: ChannelId,
+        target: MessageId,
+    ) -> Option<(Arc<ReplyPreview>, Option<Timestamp>)> {
+        if self.held_reply(channel) != Some(target) {
+            return None;
+        }
+        match self.targets.get(channel, target) {
+            ReplyTarget::Loaded(preview) => {
+                Some((preview, self.targets.edited_timestamp(channel, target)))
+            }
+            ReplyTarget::Deleted | ReplyTarget::NotLoaded => None,
+        }
+    }
     fn loosen_targets(&mut self, channel: ChannelId) {
         if self.windows.contains_key(&channel) {
             self.trim_targets(channel);
@@ -1111,12 +1209,28 @@ impl Windows {
         &mut self,
         channel: ChannelId,
         message: Arc<Message>,
+        answers: Option<Answered>,
         events: &mut Vec<StoreEvent>,
-    ) {
-        if let Some(window) = self.windows.get_mut(&channel) {
+    ) -> bool {
+        let Some(window) = self.windows.get_mut(&channel) else {
+            return false;
+        };
+        let Some(answered) = answers else {
             window.outbox.push(message.clone());
             events.push(StoreEvent::MessageInserted(message));
+            return true;
+        };
+        if !answered.mention {
+            window.quiet.push(message.id);
         }
+        window.outbox.push(message.clone());
+        let target = ReplyTarget::Loaded(answered.preview);
+        self.targets.set(channel, answered.target, target, events);
+        events.push(StoreEvent::MessageInserted(message));
+        // The row names the target from here on.
+        self.holds.remove(&channel);
+        self.trim_targets(channel);
+        true
     }
 
     fn set_delivery(
@@ -1126,7 +1240,7 @@ impl Windows {
         from: Delivery,
         to: Delivery,
         events: &mut Vec<StoreEvent>,
-    ) -> Option<Arc<Message>> {
+    ) -> Option<Outgoing> {
         let window = self.windows.get_mut(&channel)?;
         let queued = window
             .outbox
@@ -1136,7 +1250,8 @@ impl Windows {
         next.delivery = to;
         *queued = Arc::new(next);
         events.push(StoreEvent::MessageUpdated(queued.clone()));
-        Some(queued.clone())
+        let queued = queued.clone();
+        Some(window.outgoing(&queued))
     }
 
     pub(crate) fn fail(&mut self, channel: ChannelId, id: MessageId, events: &mut Vec<StoreEvent>) {
@@ -1148,7 +1263,7 @@ impl Windows {
         channel: ChannelId,
         id: MessageId,
         events: &mut Vec<StoreEvent>,
-    ) -> Option<Arc<Message>> {
+    ) -> Option<Outgoing> {
         self.set_delivery(channel, id, Delivery::Failed, Delivery::Pending, events)
     }
 
@@ -1169,6 +1284,7 @@ impl Windows {
             return false;
         };
         let removed = window.outbox.remove(index);
+        window.quiet.retain(|quiet| *quiet != id);
         events.push(StoreEvent::MessageDeleted {
             channel_id: channel,
             message_id: id,
@@ -1475,6 +1591,7 @@ impl Windows {
                 );
                 let at_present = ticket.kind == LoadKind::Latest;
                 let held = std::mem::take(&mut window.held);
+                let sent = std::mem::take(&mut window.sent);
                 let held_deleted = window.held_deleted;
                 // As for a release: the page can't join held messages past a dropped one.
                 let past_dropped =
@@ -1483,9 +1600,11 @@ impl Windows {
                     page.clear();
                 }
                 let outbox = std::mem::take(&mut window.outbox);
+                let quiet = std::mem::take(&mut window.quiet);
                 *window = Window {
                     generation,
                     outbox,
+                    quiet,
                     placing: window.placing,
                     around_placing: window.around_placing,
                     stale_epoch: window.stale_epoch,
@@ -1502,12 +1621,18 @@ impl Windows {
                 window.present_through = through.max(held_deleted).filter(|_| at_present);
                 if at_present {
                     let newest = window.messages.last().map(|message| message.id);
-                    for message in held
-                        .into_iter()
-                        .filter(|message| newest.is_none_or(|newest| message.id > newest))
-                    {
-                        added.add(message.id);
-                        window.messages.push(message);
+                    // Past the page's oldest, a sent message would hide the history between.
+                    let oldest = window.messages.first().map(|message| message.id);
+                    let covered = |id| window.oldest || oldest.is_some_and(|oldest| id > oldest);
+                    let joining = held.into_iter().filter(|message| {
+                        newest.is_none_or(|newest| message.id > newest)
+                            || sent.contains(&message.id) && covered(message.id)
+                    });
+                    for message in joining {
+                        if let Err(index) = Window::position(&window.messages, message.id) {
+                            added.add(message.id);
+                            window.messages.insert(index, message);
+                        }
                     }
                 }
                 added.push(channel_id, events);
@@ -1721,6 +1846,7 @@ impl Windows {
                 message_id: id,
             });
         }
+        // A page shows a held message while another load still holds live ones: both copies go.
         if let Ok(index) = Window::position(&window.held, id) {
             let removed = window.held.remove(index);
             if let Some((target_channel, _)) = removed.replied_to() {
@@ -1728,6 +1854,7 @@ impl Windows {
             }
             window.held_deleted = window.held_deleted.max(Some(id));
         }
+        window.sent.retain(|sent| *sent != id);
         loosened.sort_unstable();
         loosened.dedup();
         for target_channel in loosened {
@@ -1769,6 +1896,7 @@ impl Windows {
             }
         }
         self.drop_starter(channel);
+        self.holds.remove(&channel);
         self.targets.drop_channel(channel);
         cross.sort_unstable();
         cross.dedup();
@@ -1838,6 +1966,8 @@ impl Windows {
                 window.unchecked_through = window.unchecked_through.max(newest);
                 window.stale = true;
                 window.stale_epoch += 1;
+                // A delete may have been missed since.
+                window.sent.clear();
                 events.push(StoreEvent::MessagesStale { channel_id });
             }
         }

@@ -349,9 +349,42 @@ async fn a_reply_preview_carries_what_its_special_texts_need() {
     assert!(preview.from_webhook);
     assert!(preview.edited);
     assert!(preview.voice_message);
+    assert!(!preview.components_v2);
     assert!(preview.has_attachments);
     assert!(preview.has_sticker);
     assert!(!preview.has_embeds);
+    viewing.account.close();
+}
+
+#[tokio::test]
+async fn a_reply_preview_tells_a_components_message_from_an_empty_one() {
+    let mut viewing = viewing().await;
+    let later = MessageId::new(REPLY.get() + 10);
+    let laid_out = MessageId::new(TARGET.get() + 10);
+    let mut message = reply();
+    message["id"] = later.get().to_string().into();
+    message["message_reference"]["message_id"] = laid_out.get().to_string().into();
+    let target = &mut message["referenced_message"];
+    target["id"] = laid_out.get().to_string().into();
+    target["content"] = "".into();
+    target["flags"] = (1 << 15).into();
+    viewing.dispatch("MESSAGE_CREATE", message).await;
+    viewing.until(inserted(later)).await;
+    let mut message = reply();
+    message["referenced_message"]["content"] = "".into();
+    viewing.dispatch("MESSAGE_CREATE", message).await;
+    viewing.until(inserted(REPLY)).await;
+    let store = viewing.account.store();
+
+    let ReplyTarget::Loaded { preview } = store.reply_target(GENERAL, laid_out) else {
+        panic!("the components message came with its reply");
+    };
+    assert!(preview.components_v2);
+    assert!(!preview.voice_message);
+    let ReplyTarget::Loaded { preview } = store.reply_target(GENERAL, TARGET) else {
+        panic!("the empty message came with its reply");
+    };
+    assert!(!preview.components_v2);
     viewing.account.close();
 }
 

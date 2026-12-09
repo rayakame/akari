@@ -92,6 +92,17 @@ Reactions, replies, voice, notifications and settings come later.
   (`docs/ui/composer.md`).
 - **Pending and failed messages:** pending ones are dimmed; failed ones are red with "Retry" and
   "Delete", and the reason shows under the composer.
+- **Replies** (`docs/ui/replies.md`): Reply in the hover bar and the menu starts one, Shift at
+  the click without the ping. `ReplyBarView` is the band in the composer's card ("Replying to
+  Name", the "@" switch, ✕); the answered row is tinted meanwhile, and Escape cancels the reply
+  before it marks anything read. `ReplyLineView` is the line over a reply (the small avatar or
+  the badge, the name, the text on one line as a `PreviewLineView`, symbols), `ReplySpineView`
+  the elbow beside it; both are buttons the list's pointer authority lights together, and a
+  click jumps to the answered message, which flashes. The line's height never depends on its
+  text, so a message that is edited, deleted or loaded later only redraws its replies' rows; a
+  relative time in the line is one more date for the list's timer, which rebuilds that line
+  alone. A failed reply's "Not sent" line names the deleted message only for a row with
+  `replyRefused`.
 - **History:** older pages load before the top is reached and newer ones near the bottom while
   older messages are shown; the text being read never moves when a page lands, an edit
   changes a message's height or a message is deleted. A bar above the composer jumps to the
@@ -343,7 +354,9 @@ What the Performance and cache milestone found, so later changes don't bring it 
 - **Buttons are expensive to build.** On current macOS every `NSButton`'s `sizeToFit` runs a
   SwiftUI layout pass. Each message cell built a hidden "Not sent." line with two buttons;
   it's built only for a failed message now, which made building a row about four times
-  cheaper (the first page's frame went from 56–60 to 37–41 ms in Release).
+  cheaper (the first page's frame went from 56–60 to 37–41 ms in Release). A reply's line and
+  its spine, two buttons among nine views, are built the same way, for the first reply a cell
+  shows (`CellBuildingTests`).
 - **No fixed height may be required in a cell.** While the table moves row views during an
   update, a cell can sit in a row of another height for a moment; a required height then
   conflicts, and AppKit logs a long message on that frame. Cell heights come from the

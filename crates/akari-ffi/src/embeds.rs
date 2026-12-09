@@ -6,7 +6,7 @@ use akari_core::state::{self, EmbedMediaRef};
 use crate::contents::{Contents, embed_parts};
 use crate::formatted::FormattedText;
 use crate::images::{EmbedSlot, ImageKey};
-use crate::names::Names;
+use crate::names::{Names, Speaker};
 use crate::records::{MediaCover, system_time};
 
 /// One embed as it shows, after Discord's merge, promotion and filters (D145).
@@ -160,7 +160,7 @@ fn record(
             &document,
             &part.text,
             context.names,
-            Some(message),
+            Speaker::Message(message),
             *spoilers,
         );
         *spoilers = spoilers.saturating_add(document.spoiler_count());

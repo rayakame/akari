@@ -268,6 +268,39 @@ struct ConstraintConflictTests {
         #expect(window.conflicts == 0)
     }
 
+    // SwiftUI puts the New Thread form's preview into the window before it gives it a size.
+    @Test
+    func aPreviewWithoutASizeYetConflictsWithNothing() {
+        let key = "NSConstraintBasedLayoutVisualizeMutuallyExclusiveConstraints"
+        let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.setVolatileDomain(
+            arguments.merging([key: true]) { $1 }, forName: UserDefaults.argumentDomain)
+        defer {
+            UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+        }
+        let window = TestWindow.hide(
+            RecordingWindow(
+                contentRect: NSRect(origin: .zero, size: NSSize(width: 600, height: 300)), styleMask: [.titled],
+                backing: .buffered, defer: false))
+        let message = row(1, by: author(2, "Ray"), at: noon, content: "the message a thread starts from").message
+        let preview = MessagePreviewView()
+        MessagePreview.configure(preview.cell, with: message, now: noon)
+
+        window.contentView?.addSubview(preview)
+        window.layoutIfNeeded()
+        #expect(window.conflicts == 0)
+
+        let height = MessagePreview.height(of: message, width: 480)
+        for size in [NSSize(width: 480, height: height), .zero, NSSize(width: 480, height: height)] {
+            preview.frame = NSRect(origin: .zero, size: size)
+            window.layoutIfNeeded()
+        }
+
+        #expect(window.conflicts == 0)
+        #expect(preview.cell.superview === preview && preview.cell.frame == preview.bounds)
+        #expect(preview.cell.frame.height > 20)
+    }
+
     @Test
     func anUnsatisfiableConstraintIsCounted() {
         #expect(
@@ -330,6 +363,25 @@ struct ConstraintConflictTests {
                 { _ in MessageTableState(rows: grouped.filter { $0.id.rawValue % 4 != 0 }) },
             ]) == 0)
     }
+
+    // Rows on screen turn into replies and back: cells that showed no line show one, and lose it.
+    @Test
+    func rowsGainingAndLosingAReplyLineConflictWithNothing() {
+        let plain = rows(1...12)
+        let answers = plain.map { row in
+            row.id.rawValue % 2 == 0
+                ? replyRow(
+                    row.id.rawValue, by: row.message.author, at: row.message.timestamp,
+                    content: row.message.content, target())
+                : row
+        }
+        #expect(
+            conflicts([
+                { _ in MessageTableState(rows: plain) },
+                { _ in MessageTableState(rows: answers) },
+                { _ in MessageTableState(rows: plain) },
+            ]) == 0)
+    }
 }
 
 // Building a cell is what a fling pays when the reuse pool runs dry, and a first page pays for
@@ -360,5 +412,102 @@ struct CellBuildingTests {
 
         configure(cell, .sent)
         #expect(buttons(in: cell).allSatisfy { $0.isHiddenOrHasHiddenAncestor })
+    }
+
+    func replyParts(in view: NSView) -> [NSView] {
+        view.subviews.flatMap { child in
+            (child is ReplyLineView || child is ReplySpineView ? [child] : []) + self.replyParts(in: child)
+        }
+    }
+
+    func configure(_ cell: MessageCell, answering target: ReplyTarget) throws {
+        let answer = replyRow(2, at: berlinTime(2026, 10, 10, 12, 0), content: "an answer", target)
+        let line = try #require(answer.reply)
+        let times = TimestampText(locale: .current, timeZone: .current, calendar: .current)
+        cell.configure(
+            answer.message, body: NSAttributedString(string: "an answer"), startsGroup: true,
+            groupTime: "12:00", shortTime: "12:00", fullDate: "Saturday, 10 October 2026 at 12:00",
+            reply: (line, ReplyLineView.text(of: line, now: Date(), times: times)))
+    }
+
+    // What the list sets on every cell builds no line; the first reply does, and the line stays.
+    @Test
+    func aMessageCellBuildsItsReplyLineOnlyForAReply() throws {
+        let cell = MessageCell()
+        cell.images = ImageCache(source: FakeImageSource.stalling())
+        cell.animatesEmoji = true
+        cell.isHovered = true
+        configure(cell, .sent)
+        cell.layoutSubtreeIfNeeded()
+        #expect(replyParts(in: cell).isEmpty)
+        #expect(buttons(in: cell).isEmpty)
+
+        try configure(cell, answering: target())
+        #expect(replyParts(in: cell).count == 2)
+        #expect(replyParts(in: cell).allSatisfy { !$0.isHidden })
+
+        configure(cell, .sent)
+        #expect(replyParts(in: cell).count == 2)
+        #expect(replyParts(in: cell).allSatisfy { $0.isHidden })
+    }
+
+    // The same in a list's cells, the row under the pointer included.
+    @Test
+    func aListWithoutRepliesBuildsNoReplyLine() throws {
+        let list = BarList()
+        list.show(list.many(8))
+        try list.hover(3)
+        list.window.layoutIfNeeded()
+
+        #expect(list.hovered == [3])
+        #expect(replyParts(in: list.table).isEmpty)
+    }
+
+    // The list sets both on every cell before it knows the row is a reply, and again on reuse.
+    @Test
+    func aCellsFirstReplyLineHasItsImagesAndItsEmojiSetting() throws {
+        let cell = MessageCell()
+        let cache = ImageCache(source: FakeImageSource.stalling())
+        cell.images = cache
+        cell.animatesEmoji = true
+        configure(cell, .sent)
+
+        try configure(cell, answering: target("hi <:wave:5>"))
+
+        let shown = try #require(replyParts(in: cell).compactMap { $0 as? ReplyLineView }.first)
+        #expect(shown.images === cache)
+        #expect(shown.content.line.images === cache)
+        #expect(shown.animatesEmoji)
+
+        let other = ImageCache(source: FakeImageSource.stalling())
+        cell.images = other
+        cell.animatesEmoji = false
+        #expect(shown.images === other)
+        #expect(!shown.animatesEmoji)
+    }
+
+    // The list reuses cells: one that showed a message without a reply has the next one's line
+    // and spine where a new cell has them.
+    @Test
+    func aReusedCellShowsAReplyWhereANewCellDoes() throws {
+        let window = TestWindow.make(size: NSSize(width: 600, height: 200))
+        func places(in cell: MessageCell) throws -> [NSRect] {
+            try configure(cell, answering: target())
+            window.layoutIfNeeded()
+            let parts = [cell.replyLine, cell.replyLine.content, cell.spine] as [NSView]
+            #expect(parts.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
+            return parts.map { $0.convert($0.bounds, to: cell) } + [try #require(cell.avatarFrame)]
+        }
+        let fresh = MessageCell()
+        window.contentView = fresh
+        let wanted = try places(in: fresh)
+        let reused = MessageCell()
+        window.contentView = reused
+        configure(reused, .failed)
+        window.layoutIfNeeded()
+
+        #expect(try places(in: reused) == wanted)
+        #expect(wanted[0].width == 600 - 72 - 16 && wanted[0].height == ReplyLineView.height)
+        #expect(wanted[2].size == ReplySpineView.size)
     }
 }

@@ -12,6 +12,16 @@ use crate::model::{
 // The official client's ReferencedMessageStore keeps this many per channel.
 const LIMIT: usize = 100;
 
+/// What a message to send answers: see [`Account::send_message`](crate::Account::send_message).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplyTo {
+    /// A message of the channel the reply goes to.
+    pub message: MessageId,
+    /// Whether the reply pings the message's author; a reply to the user's own message never
+    /// does.
+    pub mention: bool,
+}
+
 /// The message a reply answers, as its preview line needs it: see
 /// [`Store::reply_target`](super::Store::reply_target).
 // Exhaustive, so a new case can't reach the apps as one of these unnoticed.
@@ -192,6 +202,11 @@ impl ReplyTargets {
         edited_timestamp: Option<Timestamp>,
         events: &mut Vec<StoreEvent>,
     ) {
+        let known = self.get(channel, id);
+        // A deleted message never comes back; a page or reply read before its deletion still has it.
+        if known == ReplyTarget::Deleted {
+            return;
+        }
         if matches!(target, ReplyTarget::Loaded(_))
             && let Some(existing) = self
                 .channels
@@ -205,7 +220,7 @@ impl ReplyTargets {
             existing.fed = self.feeds;
             return;
         }
-        if self.get(channel, id) != target {
+        if known != target {
             events.push(StoreEvent::ReplyTargetChanged {
                 channel_id: channel,
                 target_id: id,
