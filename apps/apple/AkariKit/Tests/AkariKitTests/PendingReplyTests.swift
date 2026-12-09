@@ -869,6 +869,35 @@ final class ReplyEscapeTests {
         session.close()
     }
 
+    @Test(arguments: [false, true])
+    func escapeEndsAnOpenEditBeforeItClosesTheThreadForm(inTheChannel: Bool) async throws {
+        store.update {
+            $0.threadCreations[id(11)] = ThreadCreation(public: true, private: true)
+            $0.allow(allowed(edit: true), message: 2, in: 11)
+        }
+        let session = session()
+        let list = try #require(session.messages)
+        list.editor.start(try #require(list.rows.last))
+        session.openThreadForm(in: id(11), location: .keyboardShortcut)
+        try #require(session.threadForm != nil)
+        try #require(list.editor.editing != nil)
+        let pane: ChannelId? = inTheChannel ? id(11) : nil
+
+        #expect(!session.escape(from: pane), "nothing to scroll")
+        #expect(list.editor.editing == nil)
+        #expect(session.threadForm != nil)
+
+        #expect(!session.escape(from: pane))
+        #expect(session.threadForm == nil)
+        await finished(session.escaping)
+        #expect(account.markedRead.current.isEmpty)
+
+        #expect(session.escape(from: pane))
+        await finished(session.escaping)
+        #expect(account.markedRead.current == [id(11)])
+        session.close()
+    }
+
     // Message 1 is being answered when the channel is marked unread from message 2.
     func replyingAndMarkedUnread(_ session: SessionModel) async throws -> MessageListModel {
         store.update { $0.allow(replying(), message: 2, in: 11) }
@@ -984,6 +1013,27 @@ final class ReplyEscapeTests {
         #expect(!session.escape(from: id(31)))
         #expect(session.messages?.composer.reply == nil)
         #expect(session.split != nil)
+        #expect(account.markedRead.current.isEmpty)
+        session.close()
+    }
+
+    // Escape never throws away what the user typed in the pane they aren't in while their own
+    // has something to end.
+    @Test
+    func escapeEndsThePanesOwnReplyBeforeTheOtherPanesEdit() async throws {
+        store.update { $0.allow(allowed(edit: true), message: 2, in: 11) }
+        let session = session()
+        await session.openBeside(thread: id(31), from: id(11))
+        let main = try #require(session.messages)
+        main.editor.start(try #require(main.rows.last))
+        try reply(in: session.split)
+
+        #expect(!session.escape(from: id(31)))
+        #expect(session.split?.composer.reply == nil)
+        #expect(main.editor.editing != nil)
+
+        #expect(!session.escape(from: id(31)))
+        #expect(main.editor.editing == nil)
         #expect(account.markedRead.current.isEmpty)
         session.close()
     }

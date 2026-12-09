@@ -198,7 +198,8 @@ final class PanelHostingView: NSHostingView<AnyView> {
 /// shown), and they go when it closes, minimizes, enters or leaves full screen. They stay while
 /// another app is active, and the press on the shield that brings Akari back does only that. A
 /// key panel also goes when another window of the app takes the key: not one it raised (a child,
-/// a sheet), nor a modal panel over the same window (a question asked over it).
+/// a sheet), nor a modal panel over the same window (a question asked over it). A question stays
+/// through both (`closesOnDeactivate`).
 @MainActor
 final class ChildWindows {
     private(set) var panel: ContainerPanel?
@@ -223,6 +224,9 @@ final class ChildWindows {
     private var keyLeft = false
     // As far as the panel knows: it opens on the user's action.
     private var appActive = true
+
+    /// False for a question: it stays while another app, or another window of Akari, has the key.
+    var closesOnDeactivate = true
 
     init(keyable: Bool) {
         self.keyable = keyable
@@ -342,7 +346,7 @@ final class ChildWindows {
                     }
                 ))
         }
-        if keyable {
+        if keyable, closesOnDeactivate {
             observers.append(
                 (
                     appNotifications,
@@ -427,6 +431,7 @@ struct ChildWindowsHost: NSViewRepresentable {
     var dimmed = false
     var label: String?
     var fitsWidth = false
+    var closesOnDeactivate = true
     var restoresFocus = false
     var onClose: () -> Void = {}
     var refocus: () -> Void = {}
@@ -458,6 +463,7 @@ struct ChildWindowsHost: NSViewRepresentable {
         windows.refocus = refocus
         windows.label = label
         windows.fitsWidth = fitsWidth
+        windows.closesOnDeactivate = closesOnDeactivate
         windows.restoresFocus = restoresFocus
         let content = content
         let frame = frame

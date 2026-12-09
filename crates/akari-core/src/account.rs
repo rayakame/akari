@@ -297,6 +297,7 @@ pub(crate) struct Shared {
     // Wakes the post-data task when cards want their posts' first messages.
     previews: Arc<previews::Wake>,
     wishes: reactions::Wishes,
+    editing: edits::Editing,
 }
 
 // A new session starts at `unknown`, so the chosen status is sent after every READY; after
@@ -533,9 +534,10 @@ impl Shared {
     // Discord can send a thread's first message without the parent's message it started from.
     // A user account can't get one message, so it asks for the page of one around it.
     fn fetch_starter(self: &Arc<Self>, thread: ChannelId) {
-        let Some((channel, id)) = self.store.starter_to_fetch(thread) else {
+        let Some(ask) = self.store.starter_to_fetch(thread) else {
             return;
         };
+        let (channel, id) = (ask.channel, ask.message);
         let shared = self.clone();
         self.runtime.spawn(async move {
             let fetch = match shared
@@ -570,7 +572,7 @@ impl Shared {
                 },
                 "starter message fetched"
             );
-            shared.store.settle_starter(thread, fetch);
+            shared.store.settle_starter(ask, fetch);
         });
     }
 
@@ -606,7 +608,7 @@ impl Shared {
         let messages = page
             .iter()
             .map(|message| {
-                Arc::new(Message::from_wire(message.clone(), &mut |user| {
+                Arc::new(Message::for_preparer(message.clone(), &mut |user| {
                     Arc::new(crate::state::User::from_wire(user))
                 }))
             })
@@ -633,6 +635,19 @@ impl Shared {
             .messages(channel)
             .is_some_and(|window| window.messages.is_empty());
         empty.then_some(cache)
+    }
+
+    // The official client opens an archived thread before a reaction, an edit or a delete there.
+    async fn open_archived(&self, channel: ChannelId) -> Result<(), RequestError> {
+        let archived = self
+            .store
+            .channel(channel)
+            .and_then(|channel| channel.thread.as_deref().map(|thread| thread.archived))
+            .unwrap_or(false);
+        if archived {
+            self.rest.unarchive_thread(channel).await?;
+        }
+        Ok(())
     }
 
     // A 401 means the token is gone, like the gateway's 4004: the UI has to log in again.
@@ -1497,6 +1512,7 @@ impl Account {
                 forum_unreads_wait,
                 previews: Arc::default(),
                 wishes: reactions::Wishes::default(),
+                editing: edits::Editing::default(),
             }
         });
         // Built before the task starts, so it runs even if the task is never polled.
@@ -2370,6 +2386,7 @@ fn on_event(store: &Store, event: ConnectionEvent, connecting: &dyn Fn() -> bool
 
 mod acks;
 mod deadlines;
+mod edits;
 mod expressions;
 mod previews;
 mod reactions;

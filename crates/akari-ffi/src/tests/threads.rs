@@ -374,6 +374,29 @@ async fn a_deleted_starter_reads_unavailable() {
     loaded.account.close();
 }
 
+#[tokio::test]
+async fn a_starter_whose_fetch_failed_reads_failed() {
+    let failing = ResponseTemplate::new(500);
+    let loaded = loaded_answering(THREAD, vec![starter(None)], Some(failing)).await;
+    let store = loaded.account.store();
+
+    let read = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match store.starter_message(THREAD) {
+                Some(StarterMessage::Loading) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await
+                }
+                other => return other,
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(read, Some(StarterMessage::Failed));
+    loaded.account.close();
+}
+
 // An archived thread under GENERAL that READY didn't bring.
 const ARCHIVED: ChannelId = ChannelId::new(300_000_000_000_000_040);
 

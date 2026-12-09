@@ -23,7 +23,7 @@ use super::types::{
 };
 use super::windows::{
     Answered, CachedMessages, CachedWindow, Cursor, LoadKind, LoadTicket, MessageWindow, Outgoing,
-    StarterFetch, WindowLimits, Windows,
+    StarterAsk, StarterFetch, WindowLimits, Windows,
 };
 use crate::gateway::{
     AvailableGuild, ChannelDelete, ChannelUpdate, DispatchEvent, GatewayGuild, GuildDelete,
@@ -419,6 +419,7 @@ pub(crate) struct State {
     latest: HashMap<ChannelId, Arc<Message>>,
     // The user's own reactions whose requests are on their way.
     reacting: Vec<reactions::OwnReaction>,
+    edits: super::edits::Edits,
     // Threads messages brought before their guild was known.
     unplaced_threads: HashMap<ChannelId, model::Channel>,
     // Unjoined threads kept across the last READY that neither the gateway nor a request has
@@ -486,6 +487,7 @@ impl State {
             fetched_threads: HashSet::new(),
             latest: HashMap::new(),
             reacting: Vec::new(),
+            edits: super::edits::Edits::default(),
             unplaced_threads: HashMap::new(),
             unconfirmed: HashSet::new(),
             older: HashMap::new(),
@@ -898,6 +900,7 @@ impl State {
             }
             E::UserUpdate(update) => self.user_update(*update, events),
             E::MessageCreate(message) => {
+                let message = self.edits.admit(*message);
                 let (channel, id, author) = (message.channel_id, message.id, message.author.id);
                 let nonce = message
                     .nonce
@@ -916,7 +919,7 @@ impl State {
                 applied.read_by_message = self.read_message(&message);
                 self.dirty.channel(channel);
                 let forced = self.forced_through(&message);
-                self.windows.live(*message, &self.entities.users, events);
+                self.windows.live(message, &self.entities.users, events);
                 let moved = self.note_message(channel, id, events);
                 if moved && !forced {
                     self.stale_cursors.remove(&channel);
@@ -932,33 +935,26 @@ impl State {
                 if let Some(thread) = update.thread.as_deref() {
                     self.put_thread(thread.clone(), events);
                 }
-                if self.update_latest(&update) {
-                    self.reread_boxes(update.channel_id, events);
+                let (channel, id) = (update.channel_id, update.id);
+                let pending = |state: &Self| {
+                    matches!(
+                        state.edits.edit(channel, id),
+                        Some(crate::state::MessageEdit::Pending)
+                    )
+                };
+                let was = pending(self);
+                let update = self.edits.heard(*update);
+                self.update_message(update, events);
+                // The echo may end `Pending` with every copy as it was.
+                if was != pending(self) {
+                    self.announce(channel, id, events);
                 }
-                let row_changed = self.windows.update(&update, &self.entities.users, events);
-                self.update_first_message(&update, row_changed, events);
             }
             E::MessageDelete(delete) => {
-                if self.count_deleted(delete.channel_id, &[delete.id])
-                    | self.delete_latest(delete.channel_id, delete.id)
-                {
-                    self.reread_boxes(delete.channel_id, events);
-                }
-                self.delete_first_message(delete.channel_id, delete.id, events);
-                self.windows.delete(delete.channel_id, delete.id, events);
+                self.remove_messages(delete.channel_id, &[delete.id], true, events);
             }
             E::MessageDeleteBulk(delete) => {
-                let mut changed = self.count_deleted(delete.channel_id, &delete.ids);
-                for id in &delete.ids {
-                    changed |= self.delete_latest(delete.channel_id, *id);
-                }
-                if changed {
-                    self.reread_boxes(delete.channel_id, events);
-                }
-                for id in delete.ids {
-                    self.delete_first_message(delete.channel_id, id, events);
-                    self.windows.delete(delete.channel_id, id, events);
-                }
+                self.remove_messages(delete.channel_id, &delete.ids, true, events);
             }
             E::UserGuildSettingsUpdate(settings) => {
                 let guild_id = settings.guild_id;
@@ -1298,8 +1294,9 @@ impl State {
                 self.set_membership(thread, Some(ThreadMembership::from_wire(member)), events);
             }
         }
-        for message in &sync.most_recent_messages {
-            if self.note_latest(message) {
+        for message in sync.most_recent_messages {
+            let message = self.edits.admit(message);
+            if self.note_latest(&message) {
                 self.reread_boxes(message.channel_id, events);
             }
         }
@@ -1783,6 +1780,10 @@ impl State {
                 .map(|message| (message.id, message.reactions.as_slice())),
         );
         self.put_threads_of(&page, events);
+        let page = page
+            .into_iter()
+            .map(|message| self.edits.admit(message))
+            .collect();
         let finished =
             self.windows
                 .finish_load(ticket, page, &self.entities.users, reached_end, events);
@@ -1838,6 +1839,9 @@ impl State {
         events: &mut Vec<StoreEvent>,
     ) {
         self.show_reacting_in_cache(ticket.channel, &mut cached.messages);
+        if !self.edits.is_empty() {
+            self.show_saved_text_in_cache(&mut cached);
+        }
         self.windows.fill_from_cache(ticket, cached, events);
     }
 
@@ -1850,11 +1854,21 @@ impl State {
         per_window: usize,
     ) -> (Entities, Vec<(ChannelId, CachedWindow)>) {
         // Before a session nothing confirms a window is still current.
-        let windows = if self.ready {
+        let mut windows = if self.ready {
             self.windows.cache_windows(per_window)
         } else {
             Vec::new()
         };
+        if !self.edits.is_empty() {
+            for (_, window) in &mut windows {
+                for message in &mut window.messages {
+                    *message = self.with_discord_text(message);
+                }
+                for (&(channel, message), target) in &mut window.targets {
+                    self.target_with_discord_text(channel, message, target);
+                }
+            }
+        }
         let mut entities = self.entities.clone();
         // An unjoined thread is kept only for its own cached window or a cached message's box; the
         // rest come again with the next subscription's sync and pages.
@@ -1943,6 +1957,7 @@ impl State {
         message: model::Message,
         events: &mut Vec<StoreEvent>,
     ) {
+        let message = self.edits.admit(message);
         self.windows
             .confirm(channel, pending, message, &self.entities.users, events);
     }
@@ -2304,21 +2319,27 @@ impl State {
         self.windows.wanted_starter(thread).is_some()
     }
 
-    pub(crate) fn starter_to_fetch(&mut self, thread: ChannelId) -> Option<(ChannelId, MessageId)> {
+    pub(crate) fn starter_to_fetch(&mut self, thread: ChannelId) -> Option<StarterAsk> {
         self.windows.starter_to_fetch(thread)
     }
 
     pub(crate) fn settle_starter(
         &mut self,
-        thread: ChannelId,
+        ask: StarterAsk,
         fetch: StarterFetch,
         events: &mut Vec<StoreEvent>,
     ) {
-        if let StarterFetch::Found(original) = &fetch {
-            self.put_threads_of(std::slice::from_ref(original), events);
-        }
+        let fetch = match fetch {
+            StarterFetch::Found(original) => {
+                let original = self.edits.admit(*original);
+                self.put_threads_of(std::slice::from_ref(&original), events);
+                StarterFetch::Found(original)
+            }
+            StarterFetch::Gone => StarterFetch::Gone,
+            StarterFetch::Failed => StarterFetch::Failed,
+        };
         self.windows
-            .settle_starter(thread, fetch, &self.entities.users, events);
+            .settle_starter(ask, fetch, &self.entities.users, events);
         self.settle(self.now_millis(), events);
     }
 
@@ -2438,6 +2459,7 @@ mod actions;
 mod boxes;
 mod browser;
 mod creating;
+mod edits;
 mod forum;
 mod media;
 mod picker;
@@ -2445,6 +2467,7 @@ mod reactions;
 mod reading;
 
 pub(crate) use browser::{OLDER_PAGE, OlderPage};
+pub(crate) use edits::{DeleteStart, EditAsk, WantedEdit};
 pub(crate) use forum::{ForumUnreadsAsk, PageKey};
 pub(crate) use reactions::{OwnChange, ReactionAsk, Wanted};
 pub(crate) use reading::{Unread, UnreadNeeds};

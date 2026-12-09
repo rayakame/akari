@@ -7,6 +7,7 @@ use crate::model::{self, ChannelId, GenericMarker, MessageId, MessageType, Snowf
 
 // The official client's count stops here and shows "100k+".
 const MAX_COUNT: u32 = 100_000;
+use crate::state::edits::Admitted;
 use crate::state::events::StoreEvent;
 use crate::state::types::{Message, User};
 
@@ -15,12 +16,12 @@ impl State {
         self.latest.get(&thread).cloned()
     }
 
-    pub(super) fn note_live_latest(&mut self, message: &model::Message) -> bool {
+    pub(super) fn note_live_latest(&mut self, message: &Admitted) -> bool {
         Self::counts(message) && self.note_latest(message)
     }
 
     // Only newer: a sync can bring an older message than a live one that came first.
-    pub(super) fn note_latest(&mut self, message: &model::Message) -> bool {
+    pub(super) fn note_latest(&mut self, message: &Admitted) -> bool {
         if message.kind == MessageType::ThreadStarterMessage {
             return false;
         }

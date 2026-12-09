@@ -49,7 +49,9 @@ protocol MessageListActions: AnyObject {
     ) -> (items: [MessageActionItem], quick: [QuickReaction])
     func messageMenu(for row: MessageListModel.Row) -> [[MessageActionItem]]
     // A button's or an item's click, with Shift as it was then.
-    func perform(_ action: MessageAction, on row: MessageListModel.Row, shift: Bool)
+    func perform(
+        _ action: MessageAction, on row: MessageListModel.Row, shift: Bool,
+        from surface: MessageActionsModel.Surface)
     // An Option-click on a message.
     func markUnread(from row: MessageListModel.Row)
     // The emoji before the bar's buttons.
@@ -92,6 +94,13 @@ protocol MessageListActions: AnyObject {
     // The post's bar: Follow or Following.
     func followPost(_ follows: Bool)
     func copyPostLink()
+    // The inline editor: the text an edit opens with, each change, the counter, Return and Escape.
+    func editText() -> String
+    func editChanged(_ text: String, in edit: EditModel.Editing)
+    func editRemaining() -> Int?
+    func saveEdit(_ edit: EditModel.Editing)
+    func cancelEdit(_ edit: EditModel.Editing)
+    func editFocused(_ focused: Bool)
 }
 
 extension MessageListActions {
@@ -106,7 +115,10 @@ extension MessageListActions {
         (messageBar(for: row, shift: shift), quickReactions(for: row, shift: shift, from: .hoverBar))
     }
     func messageMenu(for row: MessageListModel.Row) -> [[MessageActionItem]] { [] }
-    func perform(_ action: MessageAction, on row: MessageListModel.Row, shift: Bool) {}
+    func perform(
+        _ action: MessageAction, on row: MessageListModel.Row, shift: Bool,
+        from surface: MessageActionsModel.Surface
+    ) {}
     func markUnread(from row: MessageListModel.Row) {}
     func quickReactions(
         for row: MessageListModel.Row, shift: Bool, from location: ReactionLocation
@@ -136,4 +148,10 @@ extension MessageListActions {
     func saveOriginal(_ key: ImageKey, to destination: URL) async throws {}
     func followPost(_ follows: Bool) {}
     func copyPostLink() {}
+    func editText() -> String { "" }
+    func editChanged(_ text: String, in edit: EditModel.Editing) {}
+    func editRemaining() -> Int? { nil }
+    func saveEdit(_ edit: EditModel.Editing) {}
+    func cancelEdit(_ edit: EditModel.Editing) {}
+    func editFocused(_ focused: Bool) {}
 }

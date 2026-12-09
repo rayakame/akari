@@ -67,9 +67,12 @@ before compression. The 4 MiB body limit applies to the decompressed body.
   they didn't decode still count.
 - Edits and deletes that arrive while a page is loading are applied to the page when it
   lands, since it may predate them: a deleted message never comes back. An edit older than
-  the page's own version of the message is skipped, as live ([below](#live-messages)). Only
-  what arrived after a page's own load began is applied to it: a load that begins later asks
-  Discord later and has it. Reactions are kept the same way ([dispatches.md](dispatches.md#reactions)).
+  the page's own version of the message is skipped, as is an update of the message unedited
+  when the page has it edited, as live ([below](#live-messages)); the saved text and the text an
+  edit ends on (Discord's again after a refusal, or a save taken back) carry the edit time they
+  go with, for a message never edited that it is unedited. Only what arrived after a page's own
+  load began is applied to it: a load that begins later asks Discord later and has it.
+  Reactions are kept the same way ([dispatches.md](dispatches.md#reactions)).
 - On an error the window stays as it was, except a stale one (below). A load whose future
   is dropped before its page arrives, e.g. because its task was cancelled, ends the same
   way.
@@ -141,8 +144,9 @@ messages apart from the replies, as the official client's ReferencedMessageStore
   becomes `Loaded` with its current content, so "not loaded" ends as soon as a load brings it.
 - MESSAGE_UPDATE patches a `Loaded` target, in the window or not, unless it's older than the
   target's edit ([live messages](#live-messages)); MESSAGE_DELETE and MESSAGE_DELETE_BULK make
-  a known target `Deleted`, as does a refresh whose page lacks a row within its range. What happens to a target while a page
-  loads is put over what the page brings, as for the page's messages.
+  a known target `Deleted`, as does a refresh whose page lacks a row within its range. What
+  happens to a target while a page or a thread's starter's fetch runs is put over what it
+  brings, as for a page's messages, whichever channel the target is in.
 - `ReplyTargetChanged { channel_id, target_id }` says the answer changed; the IDs are the
   target's. Every reply to it reads the same answer.
 - `ReplyPreview` is what the one-line preview needs: the author (the member's name and color
@@ -289,6 +293,8 @@ around it, `GET /channels/{parent}/messages?limit=1&around={id}`, through the ra
   fetched only when no fresh page of the thread brings the message along. A page that fails
   leaves a cached starter `Unavailable` without a request, and the next page asks.
 - A live MESSAGE_CREATE of a starter without its message is fetched at once.
+- An edit or a delete of the message heard while its fetch or a page of the thread runs is put
+  over what that brings, as for a page's messages ([Loading history](#loading-history)).
 - A loaded starter is the parent window's copy when that window holds the message, so a list
   reading it gets the newest edit; an edit in the parent sends no event for the thread's row.
 
@@ -407,6 +413,145 @@ for unknown channels.
   is closed).
 
 None of them carries the token or message content.
+
+## Editing and deleting
+
+`Account::edit_message(channel, message, content)` and `Account::delete_message(channel,
+message)` (`crates/akari-core/src/account/edits.rs`; the store's side in `state/edits.rs` and
+`state/apply/edits.rs`). The references are
+[Edit Message](https://docs.discord.food/resources/message#edit-message) and
+[Delete Message](https://docs.discord.food/resources/message#delete-message).
+
+**Everything here that shapes a request or reads an answer is from the code read of canary
+671549, not observed** (modules 138399, 870801, 620632 and 753738): the bodies, the retries and
+the error codes. No edit or delete of the official client was looked at in a network tab.
+Answers are read leniently: an edit's 2xx whose body isn't a message still counts as taken.
+
+### The requests
+
+- **Edit:** `PATCH /channels/{channel}/messages/{message}` with `{"content":"…"}` alone. A
+  reply sent without the ping keeps it off: when the message is a REPLY (19) whose target is
+  loaded and whose `mentions` don't name the target's author (the official client's rule), the
+  body is `{"content":"…","allowed_mentions":{"parse":["users","roles","everyone"],"replied_user":false}}`.
+  No `flags`, `attachments`, `embeds` or nonce. The answer is the edited message.
+- **Delete:** `DELETE /channels/{channel}/messages/{message}`, no body and no query; 204.
+- **Which message:** the one the row shows, as `Store::shown_message` names it. A thread's starter
+  row edits and deletes nothing: its `message_actions` are empty, as the official client gives
+  the row no buttons and no menu
+  ([message-actions.md](../ui/message-actions.md#a-threads-starter-row)).
+- **An archived thread** is opened first (`PATCH /channels/{thread}` with
+  `{"archived":false}`), as before a reaction.
+- **Retries:** both may be repeated, so they follow the rule for such calls
+  ([rate-limits.md](rate-limits.md)): a 429 waited out once, a 502, a 504 or a broken connection
+  asked once more. *Akari:* the official client never retries a delete.
+- **Lanes:** one route key per method and channel, so a channel's edits go out one after another
+  (as in the official client's queue) and its deletes beside them.
+
+### Before asking
+
+- Without `MessageActions::edit` (`delete`), `InvalidRequest` and no request.
+- Text the message shows already sends nothing and answers `Ok`, also without a connection (the
+  official client compares too), unless a request whose answer was lost may have changed
+  Discord's text: then it is asked for. Neither of the next two checks is made for it: a message
+  longer than the user's limit now (written with Nitro) or one without text saves as it is.
+  *Akari: the official client checks the length before it compares, and refuses an unchanged
+  text past the limit with its alert.*
+- An edit that changes the text and is longer than `Store::message_length_limit()` is
+  `TooLong`, as a send, before the actions are looked at. Blank text on a
+  message without attachments or stickers is `InvalidRequest`: the official client asks to
+  delete the message instead. With attachments or stickers the text is sent as given, `""` or
+  whitespace alike (the editor trims it first, so it sends `""`).
+- Deleting a failed send discards it without a request, as the official client's local delete.
+
+### An edit on its way
+
+*Akari* (D162): the official client closes the editor at once and shows the old text until
+MESSAGE_UPDATE comes; on every error but AutoMod it shows nothing and the typed text is lost.
+Akari shows the saved text at once and keeps it when Discord refuses.
+
+- **At once** every copy of the message takes the saved text: the row, a held message, a
+  thread box's newest message, a forum card, a viewed thread's starter and a reply's line
+  ([dispatches.md](dispatches.md#message-windows)). `Store::message_edit` is `Pending`, and
+  the row's `MessageUpdated` says so.
+- **One request at a time per message, the latest save wins.** A save while one runs replaces
+  it; the earlier call answers `Ok`. When an answer comes, the newest save is asked for if
+  Discord doesn't have it yet, also when it is the text on its way but was saved again after
+  another device's edit came; a save back to the text Discord has before anything was asked
+  ends the edit without a request.
+- **The answer or the gateway, whichever comes first**, ends `Pending`: a MESSAGE_UPDATE whose
+  text is the saved one, or Discord's 2xx. The answer is put on the copies when it is at least
+  as new (by `edited_timestamp`) as what the gateway said: its text, edit time and mentions.
+  Embeds and attachments are left to the gateway, which may have changed them since.
+- **Meanwhile the copies keep the saved text**: a MESSAGE_UPDATE's text is noted as Discord's,
+  so the echo of an earlier save or another device's edit never flickers through. At the end
+  the copies show the newer of the answer and the gateway's text, so another device's later
+  edit wins. The newest edit Discord took of a message is kept while the user's edit of it
+  lasts, a refused one too, and for the last 16 messages whose edit ended, however it ended
+  (taken, settled without a request, a refused text saved back, a refusal dismissed or let go):
+  an update older than it leaves the text, edit time and mentions alone, and a copy read before
+  it (a page, a thread's starter, a fetch, the disk) gets it. A save settled by a 2xx that isn't
+  a message, with no echo or page before it, has no edit to keep.
+- **A failure after the gateway showed the saved text** counts as done: Discord has it, the
+  answer was lost. Not a 10008: the message is gone, whatever the echo showed.
+- **A refusal** puts Discord's text back on every copy, and `Store::message_edit` is
+  `Failed { content, error }` with the text the user saved, until the message is saved again,
+  `Account::dismiss_edit` or its deletion. A new session keeps it; past 16 refused edits the
+  oldest other one goes, and its row is told (`MessageUpdated`). A save after a refusal is
+  asked for unless Discord has that text by what it last said (the gateway may have brought
+  another device's edit since). After a request whose answer was lost, which may have reached
+  Discord, the next save is always asked for, also once its refusal was dismissed or let go; that
+  doubt is kept for the last 64 such messages.
+- **A page** that loads while the saved text still shows has it too, in its rows and in the
+  replies' lines it brings: the page may have been read before Discord took the save. Its text,
+  when its edit is newer than what was heard, is noted as Discord's, for a refusal to put back.
+  So it is with every other answer that brings a copy of the message: a starter's fetch, a
+  thread list sync, post-data, a thread search, a page of older threads or posts and the answer
+  to a post's creation.
+- **The disk cache** writes a message with an unconfirmed save with Discord's text, in its row
+  and in the reply lines that show it.
+
+| Answer | Official client | `EditError` |
+|---|---|---|
+| 400, code 200000, 200001 or 200002 (AutoMod) | the old text with "(reverted)" and a notice with Discord's message | `MessageBlocked { reason }`, Discord's message |
+| 429, code 20022 | alert "You are being rate limited." / "To keep announcements speedy, published messages can only be edited 3 times per hour. Please try again in {minutes} minute(s)." | `TooManyEdits { retry_after }`, at once |
+| 403 (50005 someone else's, 50001, 50013, any other) | nothing shown | `Forbidden` |
+| 10008 | nothing shown | `Deleted`; the message leaves every copy, as for a delete's 10008 |
+| 429 | waits `Retry-After` and asks again | `RateLimited { retry_after }` after the one retry; at once without a wait to go by |
+| 400, 50035 with `BASE_TYPE_MAX_LENGTH` on `content` | (refused before asking) | `Request(TooLong { limit })` |
+| anything else | nothing shown | `Request(RequestError)` |
+
+20022 holds back no other request: Discord's alert speaks of published messages being edited
+three times an hour, so the limit is taken to be per message, and neither the route key nor its
+bucket is held for the hour, whatever the answer's rate limit headers say (not observed).
+
+### A delete on its way
+
+- `Store::deleting` is true at once: the row dims (`MessageUpdated`), and its actions offer
+  neither Edit nor Delete meanwhile.
+- **204, or 10008** (gone already): the message leaves every copy at once, as for the gateway's
+  MESSAGE_DELETE: the row (`MessageDeleted`), a thread box's newest message, a forum card,
+  a reply's line (`Deleted`) and a viewed thread's starter (`Unavailable`). Its edit is
+  forgotten. The thread box's count waits for the gateway's MESSAGE_DELETE, which comes with
+  the answer or before it, so the delete is counted once; the rest of that echo finds nothing.
+  A 10008 for a message deleted while Akari was offline comes with no MESSAGE_DELETE: the count
+  stays until the thread's next refresh.
+- **Any other answer** clears `deleting` (`MessageUpdated`) and is returned as a
+  `RequestError`. *Akari:* the official client shows nothing and the row stays.
+- A delete whose future is dropped before the answer (a cancelled task) leaves the row as it was,
+  undimmed, unless the gateway's MESSAGE_DELETE took it already.
+
+### Up arrow
+
+`Store::newest_editable_message(channel)` is the message Up arrow in an empty composer edits:
+the newest loaded one (pending and failed sends aren't loaded messages) whose
+`MessageActions::edit` is true, wherever the window is, as the official client's
+`getLastEditableMessage`. A thread's starter row is never the pick: the rule asked is the row's
+own, which a system message never passes, not the actions of the message it shows.
+
+### akari-cli
+
+`akari-cli edit <channel> <message> <text…>` and `akari-cli delete <channel> <message>` load the
+message, then edit or delete it.
 
 ## Live messages
 

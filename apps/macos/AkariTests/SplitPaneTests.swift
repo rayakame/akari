@@ -602,6 +602,58 @@ extension SessionScreenTests {
         #expect(focused == FormattedStore.threadId, "focused: \(String(describing: focused))")
     }
 
+    // Answered either way, the question leaves the keyboard where it was.
+    @Test(arguments: [false, true])
+    func aDeleteQuestionAskedInTheSplitLeavesTheFocusInTheSplitsComposer(deletes: Bool) async throws {
+        let account = FormattedAccount(contents: ["test"], thread: true)
+        account.formattedStore.editable.withLock { $0 = true }
+        let session = formattedSession(account)
+        let host = NSHostingView(rootView: SessionScreen(session: session))
+        let window = keyWindow(host, width: 1440)
+        defer { window.orderOut(nil) }
+        let split = try await openFocusedSplit(session, in: host, of: window)
+        let row = try #require(split.rows.last)
+
+        session.messageActions(for: split) { _ in }.perform(.delete, on: row, shift: false, from: .menu)
+        try await waitUntil(host) { keyPanel(of: window) != nil }
+        session.answerDeleteQuestion(deletes)
+
+        // A request for the channel's composer is cleared only after its focus call ran.
+        try await waitUntil(host) { keyPanel(of: window) == nil && !session.focusChannel }
+        let focused = focusedPane(in: host, of: window)
+        #expect(focused == FormattedStore.threadId, "focused: \(String(describing: focused))")
+    }
+
+    // An emptied edit's question: the split's composer took the keyboard as the edit ended and keeps it.
+    @Test(arguments: [false, true])
+    func anEmptiedEditsQuestionInTheSplitLeavesTheFocusInTheSplitsComposer(deletes: Bool) async throws {
+        let account = FormattedAccount(contents: ["test"], thread: true)
+        account.formattedStore.editable.withLock { $0 = true }
+        let session = formattedSession(account)
+        let host = NSHostingView(rootView: SessionScreen(session: session))
+        let window = keyWindow(host, width: 1440)
+        defer { window.orderOut(nil) }
+        let split = try await openFocusedSplit(session, in: host, of: window)
+        let row = try #require(split.rows.last)
+        let controller = try #require(tables(in: host).last?.delegate as? MessageTableController)
+        split.editor.start(row)
+        let editor = controller.editor.textView
+        try await waitUntil(host) { window.firstResponder === editor }
+
+        editor.selectAll(nil)
+        editor.deleteBackward(nil)
+        editor.currentEvent = { nil }
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitUntil(host) {
+            keyPanel(of: window) != nil && focusedPane(in: host, of: window) == FormattedStore.threadId
+        }
+        session.answerDeleteQuestion(deletes)
+
+        try await waitUntil(host) { keyPanel(of: window) == nil && !session.focusChannel }
+        let focused = focusedPane(in: host, of: window)
+        #expect(focused == FormattedStore.threadId, "focused: \(String(describing: focused))")
+    }
+
     func keyWindow(_ host: NSView, width: CGFloat) -> NSWindow {
         // A test's window never becomes key on its own.
         let window = TestWindow.hide(

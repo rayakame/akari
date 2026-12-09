@@ -216,9 +216,9 @@ A click on the line's text or its spine, or on the reply bar, goes to the answer
 
 ## Escape
 
-Escape's order ([shortcuts.md](shortcuts.md#notes)): a pending reply is cancelled first, the one
-of the pane the key was pressed in before the other pane's; then an open New Thread form closes;
-only a further Escape marks read and jumps to the present. Cancelling a reply marks
+Escape's order ([shortcuts.md](shortcuts.md#notes)): the pane the key was pressed in ends its open
+edit, else cancels its pending reply, before the other pane's edit and reply; then an open New
+Thread form closes; only a further Escape marks read and jumps to the present. Cancelling a reply marks
 nothing, scrolls nothing and keeps what was typed. A channel the user marked unread
 ([message-actions.md](message-actions.md#mark-unread)) stays unread through that first Escape,
 its new messages line where it is; the pending reply and the mark don't touch each other, in

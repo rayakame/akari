@@ -1698,6 +1698,131 @@ fn asking(state: &mut State, post: u64) -> (ChannelId, Vec<ChannelId>) {
 const NOON: &str = "2026-11-11T12:00:00.000000+00:00";
 const LATER_THAT_DAY: &str = "2026-11-11T13:00:00.000000+00:00";
 
+// The post's history came while its preview was asked for, and the user saved the first message.
+#[test]
+fn a_preview_answered_while_a_save_of_the_first_message_waits_shows_the_saved_text() {
+    let mut state = forum_with_posts();
+    let (forum, batch) = asking(&mut state, OLD);
+    let post = Snowflake::new(OLD);
+    let mut events = Vec::new();
+    state.view_channel(post, &mut events);
+    let mut first = starter(OLD, "first");
+    first["author"]["id"] = ME.to_string().into();
+    first["edited_timestamp"] = NOON.into();
+    let ticket = state
+        .begin_load(post, LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    state.finish_load(
+        ticket,
+        vec![serde_json::from_str(&first.to_string()).unwrap()],
+        true,
+        &mut events,
+    );
+    let now = state.now_millis();
+    assert!(
+        state
+            .want_edit(post, post.cast(), "saved", now, &mut events)
+            .is_some()
+    );
+    assert!(state.ask_edit(post, post.cast(), &mut events).is_some());
+
+    state.finish_post_batch(
+        forum,
+        &batch,
+        Some(answered(OLD, "first", Some(NOON))),
+        &mut events,
+    );
+
+    assert_eq!(preview(&state, OLD).as_deref(), Some("saved"));
+}
+
+// A search, or a page of older posts, answers with the post's first message as Discord has it.
+#[test]
+fn a_search_answered_while_a_save_of_the_first_message_waits_shows_the_saved_text() {
+    let mut state = forum_with_posts();
+    let post = Snowflake::new(OLD);
+    let mut events = Vec::new();
+    state.view_channel(post, &mut events);
+    let mut first = starter(OLD, "first");
+    first["author"]["id"] = ME.to_string().into();
+    let ticket = state
+        .begin_load(post, LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    state.finish_load(
+        ticket,
+        vec![serde_json::from_str(&first.to_string()).unwrap()],
+        true,
+        &mut events,
+    );
+    let now = state.now_millis();
+    assert!(
+        state
+            .want_edit(post, post.cast(), "saved", now, &mut events)
+            .is_some()
+    );
+    assert!(state.ask_edit(post, post.cast(), &mut events).is_some());
+    assert_eq!(preview(&state, OLD).as_deref(), Some("saved"));
+    let found: crate::model::ThreadSearchResults = serde_json::from_str(
+        &json!({
+            "threads": [], "members": [], "first_messages": [first], "has_more": false,
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let generation = state.generation();
+    state.keep_found_threads(found, generation, &mut events);
+
+    assert_eq!(preview(&state, OLD).as_deref(), Some("saved"));
+    let row = state.message(post, post.cast()).expect("the post's row");
+    assert_eq!(&*row.content, "saved");
+}
+
+// The search read the post before Discord took the save, and answers after it.
+#[test]
+fn a_search_read_before_a_settled_save_of_the_first_message_keeps_the_saved_text() {
+    let mut state = forum_with_posts();
+    let post = Snowflake::new(OLD);
+    let mut events = Vec::new();
+    state.view_channel(post, &mut events);
+    let mut first = starter(OLD, "first");
+    first["author"]["id"] = ME.to_string().into();
+    let ticket = state
+        .begin_load(post, LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    state.finish_load(
+        ticket,
+        vec![serde_json::from_str(&first.to_string()).unwrap()],
+        true,
+        &mut events,
+    );
+    let now = state.now_millis();
+    assert!(
+        state
+            .want_edit(post, post.cast(), "saved", now, &mut events)
+            .is_some()
+    );
+    assert!(state.ask_edit(post, post.cast(), &mut events).is_some());
+    let mut taken = first.clone();
+    taken["content"] = "saved".into();
+    taken["edited_timestamp"] = NOON.into();
+    let taken = serde_json::from_str(&taken.to_string()).unwrap();
+    state.edit_answered(post, post.cast(), Ok(Some(taken)), &mut events);
+    assert!(state.message_edit(post, post.cast()).is_none());
+    let found: crate::model::ThreadSearchResults = serde_json::from_str(
+        &json!({
+            "threads": [], "members": [], "first_messages": [first], "has_more": false,
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let generation = state.generation();
+    state.keep_found_threads(found, generation, &mut events);
+
+    assert_eq!(preview(&state, OLD).as_deref(), Some("saved"));
+}
+
 #[test]
 fn an_answer_from_before_an_edit_is_asked_for_again() {
     let mut state = forum_with_posts();
@@ -3213,6 +3338,35 @@ fn an_answer_after_the_gateways_post_changes_nothing() {
     assert_eq!(after.new_posts, 0);
     assert_eq!(after.active.len(), before.active.len());
     assert_eq!(forum_ack(&state), Some(LATER));
+}
+
+// The gateway brought the post first, and the user saved its first message before the answer.
+#[test]
+fn a_created_posts_answer_while_a_save_of_its_first_message_waits_shows_the_saved_text() {
+    let mut state = forum_with_new_posts();
+    open(&mut state);
+    apply(&mut state, "THREAD_CREATE", own_post(LATER));
+    let post = Snowflake::new(LATER);
+    let mut events = Vec::new();
+    state.view_channel(post, &mut events);
+    let ticket = state
+        .begin_load(post, LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    state.finish_load(ticket, vec![first_message(LATER)], true, &mut events);
+    let now = state.now_millis();
+    assert!(
+        state
+            .want_edit(post, post.cast(), "saved", now, &mut events)
+            .is_some()
+    );
+    assert!(state.ask_edit(post, post.cast(), &mut events).is_some());
+    assert_eq!(preview(&state, LATER).as_deref(), Some("saved"));
+
+    state.keep_created_post(created_post(LATER), Some(first_message(LATER)), &mut events);
+
+    assert_eq!(preview(&state, LATER).as_deref(), Some("saved"));
+    let row = state.message(post, post.cast()).expect("the post's row");
+    assert_eq!(&*row.content, "saved");
 }
 
 #[test]

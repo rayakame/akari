@@ -133,10 +133,10 @@ again*).
 ## Closing
 
 - **Escape** closes it before anything else Escape does (marking read, jumping to the present,
-  closing a split), wherever the focus is, and keeps what's typed for the next time. Only a
-  pending reply goes first: that Escape cancels the reply and leaves the form open
-  ([shortcuts.md](shortcuts.md#notes)). In its fields Shift+Escape marks the server read and
-  Cmd+. does nothing, as in the composer.
+  closing a split), wherever the focus is, and keeps what's typed for the next time. Only an open
+  edit or a pending reply goes first: that Escape ends the edit or cancels the reply and leaves the
+  form open ([shortcuts.md](shortcuts.md#notes)). In its fields Shift+Escape marks the server read
+  and Cmd+. does nothing, as in the composer.
 - **The X** asks first when anything is typed: "Are you sure you want to go?" / "Any changes you
   made will be lost if you exit now." with "Exit" and "Back to editing"; exiting forgets it.
 - The open channel's row in the channel list closes it too, as it closes a split, and keeps what's

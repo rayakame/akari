@@ -550,13 +550,9 @@ fn copies() -> Vec<Copy> {
     let mut fetched = viewing(THREAD);
     apply(&mut fetched, "MESSAGE_CREATE", starter_row(false));
     let thread = Snowflake::new(THREAD);
-    assert!(fetched.starter_to_fetch(thread).is_some());
+    let ask = fetched.starter_to_fetch(thread).unwrap();
     let origin = page(&[message(ORIGIN, GENERAL)]).remove(0);
-    fetched.settle_starter(
-        thread,
-        StarterFetch::Found(Box::new(origin)),
-        &mut Vec::new(),
-    );
+    fetched.settle_starter(ask, StarterFetch::Found(Box::new(origin)), &mut Vec::new());
 
     let mut sent_along = viewing(THREAD);
     apply(&mut sent_along, "MESSAGE_CREATE", starter_row(true));
@@ -1201,7 +1197,7 @@ fn a_reaction_during_the_first_page_over_cached_rows_is_put_over_the_page() {
         .begin_load(Snowflake::new(GENERAL), LoadKind::Latest, 1, &mut events)
         .unwrap();
     let row = page(&[message(10, GENERAL)]).remove(0);
-    let row = Message::from_wire(row, &mut |user| {
+    let row = Message::from_wire(row.into(), &mut |user| {
         Arc::new(crate::state::User::from_wire(user))
     });
     let cached = crate::state::CachedMessages {

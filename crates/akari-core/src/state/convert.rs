@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use super::edits::Admitted;
 use super::settings::NotificationLevel;
 use super::types::{
     Attachment, Call, Channel, CurrentUser, Delivery, Discriminator, Embed, EmbedAuthor,
@@ -523,8 +524,17 @@ fn overwrite(overwrite: model::PermissionOverwrite) -> PermissionOverwrite {
 pub(crate) type Intern<'a> = &'a mut dyn FnMut(model::User) -> Arc<User>;
 
 impl Message {
+    pub(crate) fn from_wire(message: Admitted, intern: Intern<'_>) -> Self {
+        Self::converted(message.into_inner(), intern)
+    }
+
+    // The preparer's copy is converted outside the store and never kept: nothing admits it.
+    pub(crate) fn for_preparer(message: model::Message, intern: Intern<'_>) -> Self {
+        Self::converted(message, intern)
+    }
+
     // Without the message it refers to, which the windows keep apart.
-    pub(crate) fn from_wire(message: model::Message, intern: Intern<'_>) -> Self {
+    fn converted(message: model::Message, intern: Intern<'_>) -> Self {
         Self {
             id: message.id,
             channel_id: message.channel_id,
@@ -909,7 +919,7 @@ mod tests {
     fn a_message_converts_with_its_reference_alone() {
         let fixture = include_str!("../../tests/fixtures/message_reply.json");
 
-        let reply = Message::from_wire(parse(fixture), &mut new_arc);
+        let reply = Message::from_wire(parse::<model::Message>(fixture).into(), &mut new_arc);
 
         assert_eq!(reply.kind, MessageType::Reply);
         assert_eq!(
@@ -924,7 +934,7 @@ mod tests {
     #[test]
     fn a_message_converts_its_parts() {
         let message = Message::from_wire(
-            parse(include_str!("../../tests/fixtures/message.json")),
+            parse::<model::Message>(include_str!("../../tests/fixtures/message.json")).into(),
             &mut new_arc,
         );
 
@@ -944,9 +954,13 @@ mod tests {
     fn an_embed_keeps_its_flags_scan_and_placeholders() {
         let embed = |edit: fn(&mut Value)| {
             let message = Message::from_wire(
-                edited(include_str!("../../tests/fixtures/message.json"), |value| {
-                    edit(&mut value["embeds"][0]);
-                }),
+                edited::<model::Message>(
+                    include_str!("../../tests/fixtures/message.json"),
+                    |value| {
+                        edit(&mut value["embeds"][0]);
+                    },
+                )
+                .into(),
                 &mut new_arc,
             );
             message.embeds[0].clone()
@@ -985,9 +999,13 @@ mod tests {
     fn an_attachment_keeps_its_placeholder_title_and_scan() {
         let attachment = |edit: fn(&mut Value)| {
             let message = Message::from_wire(
-                edited(include_str!("../../tests/fixtures/message.json"), |value| {
-                    edit(&mut value["attachments"][0]);
-                }),
+                edited::<model::Message>(
+                    include_str!("../../tests/fixtures/message.json"),
+                    |value| {
+                        edit(&mut value["attachments"][0]);
+                    },
+                )
+                .into(),
                 &mut new_arc,
             );
             message.attachments[0].clone()
@@ -1020,7 +1038,7 @@ mod tests {
     fn authors_and_mentions_go_through_the_interner() {
         let mut seen = Vec::new();
         Message::from_wire(
-            parse(include_str!("../../tests/fixtures/message.json")),
+            parse::<model::Message>(include_str!("../../tests/fixtures/message.json")).into(),
             &mut |user: model::User| {
                 seen.push(user.id);
                 new_arc(user)
@@ -1196,7 +1214,7 @@ mod tests {
     #[test]
     fn an_embeds_only_message_patch_keeps_the_content() {
         let message = Message::from_wire(
-            parse(include_str!("../../tests/fixtures/message.json")),
+            parse::<model::Message>(include_str!("../../tests/fixtures/message.json")).into(),
             &mut new_arc,
         );
 
@@ -1222,7 +1240,7 @@ mod tests {
     #[test]
     fn a_plain_message_carries_no_system_data() {
         let plain = Message::from_wire(
-            parse(include_str!("../../tests/fixtures/message.json")),
+            parse::<model::Message>(include_str!("../../tests/fixtures/message.json")).into(),
             &mut new_arc,
         );
 
@@ -1231,10 +1249,11 @@ mod tests {
 
     fn system_message(kind: u8, field: &str, data: Value) -> Message {
         Message::from_wire(
-            edited(include_str!("../../tests/fixtures/message.json"), |value| {
+            edited::<model::Message>(include_str!("../../tests/fixtures/message.json"), |value| {
                 value["type"] = kind.into();
                 value[field] = data;
-            }),
+            })
+            .into(),
             &mut new_arc,
         )
     }
@@ -1330,12 +1349,13 @@ mod tests {
     fn a_bot_joins_actor_and_an_apps_name_convert() {
         let mut seen = Vec::new();
         let join = Message::from_wire(
-            edited(include_str!("../../tests/fixtures/message.json"), |value| {
+            edited::<model::Message>(include_str!("../../tests/fixtures/message.json"), |value| {
                 value["type"] = 7.into();
                 value["actor"] = serde_json::json!(
                     {"id": "100000000000000003", "username": "ray", "discriminator": "0"}
                 );
-            }),
+            })
+            .into(),
             &mut |user: model::User| {
                 seen.push(user.id);
                 new_arc(user)

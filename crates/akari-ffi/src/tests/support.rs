@@ -190,6 +190,30 @@ pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+// An answer the server keeps back, on its own thread, until the sender says so or is dropped.
+pub struct Held {
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+    answer: wiremock::ResponseTemplate,
+}
+
+impl Held {
+    pub fn new(answer: wiremock::ResponseTemplate) -> (Self, std::sync::mpsc::Sender<()>) {
+        let (release, on_release) = std::sync::mpsc::channel();
+        let held = Self {
+            release: Mutex::new(on_release),
+            answer,
+        };
+        (held, release)
+    }
+}
+
+impl wiremock::Respond for Held {
+    fn respond(&self, _: &wiremock::Request) -> wiremock::ResponseTemplate {
+        let _ = lock(&self.release).recv();
+        self.answer.clone()
+    }
+}
+
 struct Unpark(Thread);
 
 impl Wake for Unpark {

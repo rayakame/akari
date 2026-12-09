@@ -526,7 +526,7 @@ fn a_fetched_starter_that_brings_its_thread_back_into_its_window_lists_it() {
         .unwrap();
     let page = vec![serde_json::from_str(&row.to_string()).unwrap()];
     state.finish_load(ticket, page, true, &mut events);
-    assert!(state.starter_to_fetch(id).is_some());
+    let ask = state.starter_to_fetch(id).unwrap();
     assert!(!listed(&state, THREAD));
 
     thread["thread_metadata"]["archive_timestamp"] = model::iso(wall_millis()).into();
@@ -535,7 +535,7 @@ fn a_fetched_starter_that_brings_its_thread_back_into_its_window_lists_it() {
     let origin = serde_json::from_str(&origin.to_string()).unwrap();
     let mut events = Vec::new();
     state.settle_starter(
-        id,
+        ask,
         crate::state::windows::StarterFetch::Found(Box::new(origin)),
         &mut events,
     );
