@@ -38,7 +38,7 @@ fn page() -> Value {
         "type": 0,
         "content": "secret-content-77",
         "channel_id": GENERAL.to_string(),
-        "author": {"id": "4242", "username": "Mira-Name", "global_name": "Mira-Global",
+        "author": {"id": "424242424242424242", "username": "Mira-Name", "global_name": "Mira-Global",
                    "avatar": null, "discriminator": "0", "public_flags": 0},
         "attachments": [{"id": "500", "filename": "secret-file-name.png", "size": 1,
                          "url": "https://cdn.example/a", "proxy_url": "https://media.example/a"}],
@@ -166,7 +166,7 @@ async fn the_cache_log_holds_numbers_only() {
             "secret-file-name",
             "Mira-Name",
             "Mira-Global",
-            "4242",
+            "424242424242424242",
             "100000000000000001",
             "cache-log-test-token",
         ]

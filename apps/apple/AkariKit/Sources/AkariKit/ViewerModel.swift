@@ -146,7 +146,8 @@ public final class ViewerModel {
         return URL(string: link)
     }
 
-    /// Saves the original to `destination`; cancelling the task leaves the file as it was.
+    /// Saves the original to `destination`; cancelling the task before the original is whole
+    /// leaves the file as it was.
     public func save(_ item: Item, to destination: URL) async throws -> UInt64 {
         try await account.saveOriginal(item.video ?? item.key, to: destination)
     }

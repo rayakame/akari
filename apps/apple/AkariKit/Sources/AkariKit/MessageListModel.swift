@@ -504,8 +504,8 @@ public final class MessageListModel {
         }
     }
 
-    /// Saves the original to `destination` (an attachment's Download); cancelling the task leaves
-    /// the file as it was. Returns the bytes written.
+    /// Saves the original to `destination` (an attachment's Download); cancelling the task before
+    /// the original is whole leaves the file as it was. Returns the bytes written.
     public func saveOriginal(_ key: ImageKey, to destination: URL) async throws -> UInt64 {
         try await account.saveOriginal(key, to: destination)
     }
@@ -571,7 +571,9 @@ public final class MessageListModel {
         let hadRows = hasMessages
         // How attachments show and what covers them come with the records; a new session
         // brings new settings and conversations.
-        let everyRow = batch.everythingChanged || namesChanged(batch) || batch.displaySettingsChanged
+        let everyRow =
+            batch.everythingChanged || namesChanged(batch) || batch.displaySettingsChanged
+            || batch.clearedWindows.contains(channelId)
         if batch.windowsChanged.contains(channelId) {
             reload(rereading: everyRow ? Set(rows.map(\.message.id)) : updated)
         } else if everyRow {
@@ -692,7 +694,9 @@ public final class MessageListModel {
             }
             let reading = ContinuousClock.now
             // The batch with the loaded range may come later; the rows shouldn't lag `loading`.
-            reload(rereading: [])
+            // An around page replaces the window and names none of the rows it brings again.
+            let replaced = [.around, .aroundMessage].contains(kind) && report?.outcome == .applied
+            reload(rereading: replaced ? Set(rows.map(\.message.id)) : [])
             let read = reading.duration(to: .now)
             // A live message that arrived meanwhile is new too, but below an older page.
             let page = rows.map(\.id).filter { id in

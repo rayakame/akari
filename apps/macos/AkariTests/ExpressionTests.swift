@@ -17,6 +17,8 @@ final class ExpressionTests {
     init() {
         list.controller.actions = actions
         list.controller.hoverCard.delay = .milliseconds(20)
+        // Other suites' windows can take the key while a screen test run keeps the app active.
+        list.controller.expressionPopout.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil })
     }
 
     func show(_ content: String, stickers: [String] = []) {
@@ -314,12 +316,49 @@ final class ExpressionTests {
         #expect(presenter.windows.panel == nil)
     }
 
+    // The popout has the keyboard while it shows: another window of the app taking the key
+    // closes it, as the app going to the background does; the popout taking it back doesn't.
+    @Test
+    func thePopoutClosesWhenAnotherWindowTakesTheKey() async throws {
+        show("hi <:wave:5> there")
+        let view = try text()
+        let presenter = list.controller.expressionPopout
+        var key: NSWindow?
+        presenter.windows.focus = WindowFocus(makeKey: { key = $0 }, keyWindow: { key })
+        let take = { (window: NSWindow) in
+            key = window
+            NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        }
+        try click(at: try point(at: 3, in: view), in: view)
+        let panel = try #require(presenter.windows.panel)
+        #expect(key === panel)
+
+        take(panel)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(presenter.windows.panel === panel && presenter.model != nil)
+
+        take(list.window)
+        try await eventually { presenter.windows.panel == nil }
+        #expect(presenter.model == nil)
+        #expect(panel.parent == nil)
+
+        try click(at: try point(at: 3, in: view), in: view)
+        let reopened = try #require(presenter.windows.panel)
+        let other = TestWindow.make(size: NSSize(width: 300, height: 200))
+        take(other)
+        try await eventually { presenter.windows.panel == nil }
+        #expect(reopened.parent == nil)
+        #expect(key === other, "the key stays where it went")
+    }
+
     // "Show More" grows the popout around the item, inside the window.
     @Test
     func showMoreGrowsThePopoutAroundTheItem() async throws {
         let window = list.window
         let presenter = ExpressionPopoutPresenter()
-        presenter.windows.focus = WindowFocus(makeKey: { _ in })
+        presenter.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil })
         final class Hub: ExpressionLookups {
             func emojiSource(emojiId: EmojiId) async throws -> EmojiSource {
                 .guild(guild: SourceGuild(

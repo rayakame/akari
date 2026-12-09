@@ -110,6 +110,38 @@ struct MessageJumpTests {
         #expect(model.loading == nil)
     }
 
+    // The page replaces the window: the core names no row of it, only the range it loaded.
+    @Test
+    func aJumpInAStaleListShowsThePagesCopyOfARowItHad() async {
+        store.update { [here] in
+            $0.windows[here] = window([5, 6, 7, 8], latest: false, stale: true)
+        }
+        let model = makeModel()
+        account.windowAfter.withLock { [store, mira] in
+            $0 = { _ in
+                store.update { $0.show(message(5, by: mira, content: "edited meanwhile")) }
+                return window([1, 2, 3, 4, 5], latest: false)
+            }
+        }
+
+        await model.jump(to: id(3))
+
+        #expect(store.log.actions == [around(3)])
+        #expect(model.messageJump == .init(messageId: id(3), number: 1))
+        #expect(!model.isStale)
+        #expect(ids(model) == [1, 2, 3, 4, 5])
+        #expect(model.rows.last?.message.content == "edited meanwhile", "after the load")
+
+        model.apply(
+            EventBatch([
+                .messagesCleared(channelId: here),
+                .messagesLoaded(channelId: here, first: id(1), last: id(5)),
+                .messagesRefreshed(channelId: here),
+            ]))
+
+        #expect(model.rows.last?.message.content == "edited meanwhile", "after the page's events")
+    }
+
     // Deleted since it was pinned: its neighbors are loaded already, and the view goes to the
     // next one.
     @Test

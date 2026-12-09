@@ -492,6 +492,25 @@ final class ViewerTests {
         try? FileManager.default.removeItem(at: destination)
     }
 
+    // Save asks where with the system's save panel over the viewer: a sandboxed app gets it only
+    // with the user-selected files entitlement. Cancelled, nothing is saved.
+    @Test(.tags(.onScreen), .enabled(if: TestWindow.screenTests))
+    func saveShowsTheSavePanelOverTheViewer() async throws {
+        _ = try open([item(1, "photo.png")])
+        let panel = try #require(viewer.panel)
+        let actions = try view().actions
+        let saving = Task { await actions.save() }
+
+        for _ in 0..<100 where panel.attachedSheet == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let sheet = try #require(panel.attachedSheet as? NSSavePanel, "the save panel")
+        #expect(sheet.nameFieldStringValue == "photo.png")
+        panel.endSheet(sheet, returnCode: .cancel)
+        await saving.value
+        #expect(account.saves.withLock { $0.isEmpty })
+    }
+
     // A cancelled save panel saves nothing; a failed save says so; an embed's image is saved
     // under its link's name.
     @Test
@@ -642,7 +661,8 @@ final class ViewerTests {
 
         try await eventually { view.stage.playerView?.isHidden == false }
         let player = try #require(view.stage.playerView?.player)
-        #expect(player.currentItem?.status == .readyToPlay)
+        // The layer can draw the first frame before the item's status reports ready.
+        try await eventually { player.currentItem?.status == .readyToPlay }
         try await eventually { player.currentTime() > .zero }
     }
 

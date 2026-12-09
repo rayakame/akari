@@ -49,6 +49,18 @@ final class ComposerTextViewTests {
         #expect(textView.string == "a\n")
     }
 
+    @Test(arguments: [("```\nlet a = 1", 13, false), ("```\na\n```", 9, true), ("```\na\n```", 5, false)])
+    func returnInsideAnOpenCodeBlockAddsALine(text: String, caret: Int, sends: Bool) {
+        type(text)
+        textView.setSelectedRange(NSRange(location: caret, length: 0))
+
+        textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+
+        #expect((submits == 1) == sends)
+        let lined = (text as NSString).replacingCharacters(in: NSRange(location: caret, length: 0), with: "\n")
+        #expect(textView.string == (sends ? text : lined))
+    }
+
     @Test
     func controlReturnAddsAPlainNewline() {
         type("a")

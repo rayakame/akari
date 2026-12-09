@@ -1108,6 +1108,28 @@ final class AttachmentDownloadTests {
         #expect(view.tiles.first?.download.isHidden == true)
     }
 
+    // Download asks where with the system's save panel over the window: a sandboxed app gets it
+    // only with the user-selected files entitlement. Cancelled, nothing is saved.
+    @Test(.tags(.onScreen), .enabled(if: TestWindow.screenTests))
+    func downloadShowsTheSavePanelOverTheWindow() async throws {
+        list.controller.chooseSaveURL = nil
+        list.window.orderFrontRegardless()
+        show([file(9, "notes.pdf")])
+        let row = try #require(try attachments().files.first)
+
+        row.download.performClick(nil)
+
+        for _ in 0..<100 where list.window.attachedSheet == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let sheet = try #require(list.window.attachedSheet as? NSSavePanel, "the save panel")
+        #expect(sheet.nameFieldStringValue == "notes.pdf")
+        list.window.endSheet(sheet, returnCode: .cancel)
+        try await eventually { self.list.window.attachedSheet == nil }
+        #expect(actions.saveAttempts == 0)
+        list.window.orderOut(nil)
+    }
+
     // A save that fails once its window has gone says nothing there.
     @Test
     func aFailedSaveAfterTheWindowClosedShowsNoAlert() async throws {

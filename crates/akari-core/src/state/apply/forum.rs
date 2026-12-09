@@ -12,6 +12,7 @@ use crate::gateway::{FORUM_UNREADS_LIMIT, ForumUnreads, MessageUpdate};
 use crate::model::{
     self, ChannelId, GuildId, MessageId, Permissions, PostData, TagId, ThreadSearchResults, UserId,
 };
+use crate::state::reactions::{self, ReactionChange};
 use crate::state::{
     Channel, ForumPosts, ForumSort, ForumView, Message, OlderThreads, PostNewCount, PostPreview,
     StoreEvent, TagMatching,
@@ -32,6 +33,8 @@ const RETRY_MILLIS: i64 = 30_000;
 pub(super) struct Previews {
     // `None`: Discord said the first message is gone.
     messages: HashMap<ChannelId, Option<Arc<Message>>>,
+    // Copies from before this session: shown until post-data answers for them again.
+    stale: HashSet<ChannelId>,
     queue: VecDeque<(ChannelId, ChannelId)>,
     // Queued or being asked.
     asked: HashSet<ChannelId>,
@@ -40,6 +43,9 @@ pub(super) struct Previews {
     // First messages edited while being asked for, with the newest edit's time (`None`: an
     // update that named none): an answer from before it is stale.
     edited: HashMap<ChannelId, Option<i64>>,
+    // Reactions to first messages that came while they were asked for: the answer may or may
+    // not count them.
+    reacted: HashMap<ChannelId, Vec<ReactionChange>>,
 }
 
 // The official client keeps the pages of at most this many filters.
@@ -161,6 +167,7 @@ impl State {
                 .is_some_and(|post| post.parent_id == Some(forum))
         };
         self.previews.messages.retain(|post, _| of_forum(post));
+        self.previews.stale.retain(of_forum);
         self.previews.retry.retain(|post, _| of_forum(post));
         self.list_forum(forum, events);
         self.begin_forum_visit(events);
@@ -670,7 +677,7 @@ impl State {
     }
 
     fn wants_post_preview(&self, post: ChannelId, now: i64) -> bool {
-        self.post_preview(post).is_none()
+        (self.post_preview(post).is_none() || self.previews.stale.contains(&post))
             && !self.previews.asked.contains(&post)
             && self
                 .previews
@@ -707,8 +714,9 @@ impl State {
         for post in asked {
             self.previews.asked.remove(post);
             let edited = self.previews.edited.remove(post);
+            let reacted = self.previews.reacted.remove(post);
             // What the gateway brought while the request was on its way is newer.
-            if self.previews.messages.contains_key(post) {
+            if self.previews.messages.contains_key(post) && !self.previews.stale.contains(post) {
                 self.previews.retry.remove(post);
                 continue;
             }
@@ -734,10 +742,70 @@ impl State {
                     known_user(user, users)
                 }))
             });
-            self.previews.messages.insert(*post, message);
+            let mut message = message;
+            if let (Some(message), Some(changes)) = (&mut message, &reacted) {
+                reactions::react(message, changes);
+            }
+            self.previews.stale.remove(post);
             self.previews.retry.remove(post);
-            events.push(StoreEvent::PostPreviewChanged { post_id: *post });
+            if self.previews.messages.insert(*post, message.clone()) != Some(message) {
+                events.push(StoreEvent::PostPreviewChanged { post_id: *post });
+            }
         }
+    }
+
+    // What happened to a first message between two sessions never comes as a dispatch: the
+    // open forum's copies stay on their cards and are asked for again, the others go.
+    pub(super) fn ask_first_messages_again(&mut self) {
+        let open = self.forum_list.as_ref().map(|list| list.forum);
+        let channels = &self.entities.channels;
+        let shown = |post: &ChannelId| {
+            open.is_some()
+                && channels
+                    .get(post)
+                    .is_some_and(|post| post.parent_id == open)
+        };
+        self.previews.messages.retain(|post, _| shown(post));
+        self.previews.retry.retain(|post, _| shown(post));
+        let mut known: Vec<ChannelId> = self
+            .previews
+            .messages
+            .iter()
+            .filter(|(_, message)| message.is_some())
+            .map(|(post, _)| *post)
+            .collect();
+        known.sort_unstable_by_key(|post| Reverse(*post));
+        self.previews.stale = known.iter().copied().collect();
+        let Some(forum) = open else {
+            return;
+        };
+        for post in known {
+            if self.previews.asked.insert(post) {
+                self.previews.queue.push_back((forum, post));
+            }
+        }
+    }
+
+    // A page of the post's own messages brought its first message: the window's copy is the
+    // newer one.
+    pub(super) fn first_message_loaded(&mut self, post: ChannelId, events: &mut Vec<StoreEvent>) {
+        let Some(loaded) = self.windows.message(post, post.cast()) else {
+            return;
+        };
+        let Some(known) = self.previews.messages.get_mut(&post) else {
+            return;
+        };
+        self.previews.stale.remove(&post);
+        if known.as_ref() != Some(&loaded) {
+            *known = Some(loaded);
+            events.push(StoreEvent::PostPreviewChanged { post_id: post });
+        }
+    }
+
+    // The answer on its way will be taken: what changes the first message now may not be in it.
+    fn awaits_answer(&self, post: ChannelId) -> bool {
+        self.previews.asked.contains(&post)
+            && (!self.previews.messages.contains_key(&post) || self.previews.stale.contains(&post))
     }
 
     // A forum post's first message has the post's ID.
@@ -760,12 +828,16 @@ impl State {
 
     pub(super) fn forget_first_message(&mut self, post: ChannelId) {
         self.previews.messages.remove(&post);
+        self.previews.stale.remove(&post);
         self.previews.retry.remove(&post);
     }
 
+    // `live`: the gateway's create, which carries no reactions and is followed by everyone
+    // else's; a search's copy has them.
     pub(super) fn note_first_message(
         &mut self,
         message: &model::Message,
+        live: bool,
         events: &mut Vec<StoreEvent>,
     ) {
         if message.id.get() != message.channel_id.get()
@@ -774,10 +846,14 @@ impl State {
             return;
         }
         let users = &self.entities.users;
-        let first = Message::from_wire(message.clone(), &mut |user| known_user(user, users));
+        let mut first = Message::from_wire(message.clone(), &mut |user| known_user(user, users));
+        if live && let Some(PostPreview::Loaded(known)) = self.post_preview(message.channel_id) {
+            first.reactions = known.own_reactions();
+        }
         self.previews
             .messages
             .insert(message.channel_id, Some(Arc::new(first)));
+        self.previews.stale.remove(&message.channel_id);
         self.previews.retry.remove(&message.channel_id);
         events.push(StoreEvent::PostPreviewChanged {
             post_id: message.channel_id,
@@ -789,18 +865,15 @@ impl State {
         update: &MessageUpdate,
         events: &mut Vec<StoreEvent>,
     ) {
+        if update.id.get() == update.channel_id.get() && self.awaits_answer(update.channel_id) {
+            let at = update.edited_timestamp.flatten().map(|at| at.unix_millis());
+            self.previews
+                .edited
+                .entry(update.channel_id)
+                .and_modify(|seen| *seen = seen.zip(at).map(|(seen, at)| seen.max(at)))
+                .or_insert(at);
+        }
         let Some(Some(known)) = self.previews.messages.get(&update.channel_id) else {
-            if update.id.get() == update.channel_id.get()
-                && self.previews.asked.contains(&update.channel_id)
-                && !self.previews.messages.contains_key(&update.channel_id)
-            {
-                let at = update.edited_timestamp.flatten().map(|at| at.unix_millis());
-                self.previews
-                    .edited
-                    .entry(update.channel_id)
-                    .and_modify(|seen| *seen = seen.zip(at).map(|(seen, at)| seen.max(at)))
-                    .or_insert(at);
-            }
             return;
         };
         if known.id != update.id {
@@ -818,6 +891,35 @@ impl State {
         }
     }
 
+    // A post's card reads its window's first message when the post has no preview of its own.
+    pub(super) fn react_to_first_message(
+        &mut self,
+        channel: ChannelId,
+        id: MessageId,
+        changes: &[ReactionChange],
+        row_changed: bool,
+        events: &mut Vec<StoreEvent>,
+    ) {
+        if id.get() != channel.get() {
+            return;
+        }
+        if self.awaits_answer(channel) {
+            self.previews
+                .reacted
+                .entry(channel)
+                .or_default()
+                .extend_from_slice(changes);
+        }
+        let changed = match self.previews.messages.get_mut(&channel) {
+            Some(Some(known)) => known.id == id && reactions::react(known, changes),
+            Some(None) => false,
+            None => row_changed && self.forum_of(channel).is_some(),
+        };
+        if changed {
+            events.push(StoreEvent::PostPreviewChanged { post_id: channel });
+        }
+    }
+
     pub(super) fn delete_first_message(
         &mut self,
         channel: ChannelId,
@@ -828,6 +930,7 @@ impl State {
             return;
         }
         self.previews.messages.insert(channel, None);
+        self.previews.stale.remove(&channel);
         events.push(StoreEvent::PostPreviewChanged { post_id: channel });
     }
 

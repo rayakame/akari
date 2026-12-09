@@ -370,6 +370,76 @@ async fn previews_are_asked_ten_at_a_time_one_after_the_other() {
     );
 }
 
+// What happened to a first message between two sessions never comes as a dispatch.
+#[tokio::test]
+async fn a_new_session_asks_again_for_the_open_forums_first_messages() {
+    const POST: u64 = 300_000_000_000_000_101;
+    let mut fake = FakeGateway::start().await;
+    let server = MockServer::start().await;
+    for content in ["before", "after"] {
+        let first = json!({
+            "id": POST.to_string(), "channel_id": POST.to_string(), "type": 0, "content": content,
+            "author": {"id": "100000000000000002", "username": "mira", "discriminator": "0"},
+            "timestamp": "2024-03-01T08:33:00.000000+00:00", "edited_timestamp": null,
+            "tts": false, "mention_everyone": false, "mentions": [], "mention_roles": [],
+            "attachments": [], "embeds": [], "pinned": false, "flags": 0,
+        });
+        let threads = json!({POST.to_string(): {"first_message": first, "owner": null}});
+        Mock::given(method("POST"))
+            .and(path("/api/v9/channels/300000000000000050/post-data"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"threads": threads})))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+    }
+    let account = start_with(&fake, &server);
+    let subscription = account.store().subscribe();
+    let mut connection = online(&mut fake, &account).await;
+    events_until(&subscription, "Online").await;
+    connection.send(forum_create(2)).await;
+    let mut thread = post(POST, POST, &[]);
+    thread["thread_metadata"]["archived"] = false.into();
+    connection
+        .send(json!({"op": 0, "s": 3, "t": "THREAD_CREATE", "d": thread}))
+        .await;
+    let post = Snowflake::new(POST);
+    let shown = || match account.store().post_preview(post) {
+        Some(crate::state::PostPreview::Loaded(first)) => Some(first.content.to_string()),
+        _ => None,
+    };
+    for _ in 0..300 {
+        if account.store().channel(post).is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    account.open_forum(Some(forum()));
+    for _ in 0..300 {
+        if shown().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(shown().as_deref(), Some("before"));
+
+    connection.send(json!({"op": 9, "d": false})).await;
+    let mut fresh = fake.accept().await;
+    assert_eq!(fresh.handshake(60_000).await["op"], 2);
+    let with_the_forum = ready_payload(1, &fake, |ready| {
+        let channels = ready["guilds"][0]["channels"].as_array_mut().unwrap();
+        channels.push(forum_create(0)["d"].clone());
+    });
+    fresh.send(with_the_forum).await;
+
+    for _ in 0..300 {
+        if shown().as_deref() == Some("after") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(shown().as_deref(), Some("after"));
+}
+
 // The post-data worker ends with the account, letting go of its store and its client.
 #[tokio::test]
 async fn the_post_data_worker_ends_with_the_account() {

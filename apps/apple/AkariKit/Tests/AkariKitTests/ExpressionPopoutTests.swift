@@ -31,17 +31,18 @@ struct ExpressionPopoutTests {
         var stickerGuild: Result<SourceGuild, Error> = .failure(RequestError.UnexpectedResponse)
         var pack: Result<StickerPack, Error> = .failure(RequestError.UnexpectedResponse)
         var delay: Duration = .zero
-        // UniFFI's futures ignore cancellation: a wait that only time ends.
+        // UniFFI's futures ignore cancellation: a call that only `released` ends.
         var deaf = false
+        let released = Signal()
+        let answered = Signal()
         let asked = Locked<[String]>([])
 
         func emojiSource(emojiId: EmojiId) async throws -> EmojiSource {
             asked.withLock { $0.append("source") }
             if deaf {
-                let seconds = Double(delay.components.seconds)
-                await withCheckedContinuation { continuation in
-                    DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { continuation.resume() }
-                }
+                // Detached, the wait doesn't see the call's cancellation.
+                await Task.detached { [released] in await released.wait() }.value
+                answered.fire()
             } else {
                 try await Task.sleep(for: delay)
             }
@@ -266,16 +267,21 @@ struct ExpressionPopoutTests {
     func theLimitHoldsForACallThatIgnoresCancellation() async {
         let lookups = Lookups()
         lookups.source = .success(.guild(guild: Self.hubGuild()))
-        lookups.delay = .seconds(2)
         lookups.deaf = true
         let model = ExpressionPopoutModel(
             target: wave, channelGuild: Self.here, store: Store(), lookups: lookups,
             sourceTimeout: .milliseconds(50))
-        let started = ContinuousClock.now
 
-        await model.load()
+        // The call ends once `load` is back, or with the test's time limit.
+        await withTaskCancellationHandler {
+            await model.load()
+        } onCancel: {
+            lookups.released.fire()
+        }
+        let waitedForTheCall = lookups.answered.fired
+        lookups.released.fire()
 
-        #expect(ContinuousClock.now - started < .milliseconds(1000))
+        #expect(!waitedForTheCall)
         #expect(!model.content.loading)
         #expect(model.content.server == nil)
     }

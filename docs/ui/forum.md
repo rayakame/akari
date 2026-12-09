@@ -128,7 +128,10 @@ VoiceOver reads "Post {title}, {count} messages".
 - **First messages**: a card that comes on screen without its post's first message asks for it
   and the next 4 of the active list (unfiltered); Akari sends them 10 a request, one request at a
   time, and asks a missing one again at most every 30 s while its card shows
-  ([dispatches.md](../protocol/dispatches.md#forums)).
+  ([dispatches.md](../protocol/dispatches.md#forums)). A card follows what its post's own page
+  loaded. *Akari: after a reconnect that began a new session the cards keep their first
+  messages and take Discord's answers as they come; the official client's cards load from
+  nothing.*
 - The message line is one line at the text's size (Akari's 15, as the author's) whatever the
   message holds: a message of
   only emoji isn't jumbo there (Discord parses every one-line preview with `formatInline`, which

@@ -729,7 +729,8 @@ public final class SessionModel {
             }
             if batch.deletedMessages[channel]?.contains(source) == true {
                 form.dropSource()
-            } else if batch.updatedMessages[channel]?.contains(source) == true,
+            } else if batch.updatedMessages[channel]?.contains(source) == true
+                || batch.clearedWindows.contains(channel),
                 let edited = store.messages(channelId: channel, ids: [source]).first
             {
                 form.follow(edited)

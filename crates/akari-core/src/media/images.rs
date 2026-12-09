@@ -811,8 +811,9 @@ impl Images {
         {
             url = self.embed_proxy(key)?;
         }
+        let part = self.save_part().await;
         let started = Instant::now();
-        let saved = self.media.save(&url, destination).await;
+        let saved = self.media.save(&url, part, destination).await;
         tracing::debug!(
             target: LOG,
             outcome = match saved {
@@ -831,6 +832,17 @@ impl Images {
             Saved::Network | Saved::Status(_) => ImageError::Unavailable,
             Saved::Io => ImageError::Io,
         })
+    }
+
+    // In the account's folder, as a save panel's sandbox grant covers the chosen file and nothing
+    // beside it; in the system's temporary folder without one.
+    async fn save_part(&self) -> PartFile {
+        if let Some(tier) = self.tier().await.filter(|tier| !tier.is_deleted())
+            && tokio::fs::create_dir_all(tier.temporary()).await.is_ok()
+        {
+            return PartFile::new(tier.temporary_file());
+        }
+        PartFile::temporary()
     }
 
     fn embed_proxy(&self, key: &ImageKey) -> Result<Url, ImageError> {

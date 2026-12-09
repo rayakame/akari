@@ -50,6 +50,9 @@ struct MessageTableTests {
     }
 
     let noon = berlinTime(2026, 10, 10, 12, 0)
+    // Longer than any test: a live scroll lasts until its end is posted, however long the work
+    // in between takes. The tests of the quiet time set their own.
+    static let noQuietTime: TimeInterval = 3600
     // Below the newest row when pinned: the status strip over the list's bottom.
     let restingInset = ComposerStatus.height
     let table = CountingTableView()
@@ -68,6 +71,7 @@ struct MessageTableTests {
         controller = MessageTableController(
             tableView: table, calendar: { berlin }, now: now,
             pointer: { [pointer] in pointer.location }, onScreen: onScreen)
+        controller.liveScrollQuiet = Self.noQuietTime
         window = TestWindow.make(size: NSSize(width: 600, height: 400), style: [.titled, .resizable])
         window.contentView = controller.scrollView
         window.layoutIfNeeded()
@@ -1076,9 +1080,13 @@ struct MessageTableTests {
         window.layoutIfNeeded()
         #expect(clip.bounds.origin == bottom)
 
-        try await Task.sleep(for: .seconds(0.8))
-        window.layoutIfNeeded()
-        #expect(visibleRows.contains(table.numberOfRows - 1))
+        // Its last notification, and a quiet time that passes.
+        controller.liveScrollQuiet = 0.05
+        postLiveScroll(NSScrollView.didLiveScrollNotification)
+        try await eventually {
+            self.window.layoutIfNeeded()
+            return self.visibleRows.contains(self.table.numberOfRows - 1)
+        }
     }
 
     @Test
@@ -1435,6 +1443,7 @@ struct MessageTableTests {
     func aPageLandingAboveATallFlingStaysExactlyInPlace() {
         let controller = MessageTableController(
             calendar: { berlin }, now: { berlinTime(2026, 10, 10, 15, 0) }, pointer: { nil })
+        controller.liveScrollQuiet = Self.noQuietTime
         let window = TestWindow.make(size: NSSize(width: 1000, height: 900), style: [.titled, .resizable])
         window.contentView = controller.scrollView
         window.layoutIfNeeded()
@@ -2041,6 +2050,7 @@ struct MessageTableTests {
         let past = bottomClip.originRange.lowerBound - 40
         clip.scroll(to: NSPoint(x: 0, y: past))
         controller.scrollView.reflectScrolledClipView(clip)
+        controller.liveScrollQuiet = 0.05
         postLiveScroll(NSScrollView.willStartLiveScrollNotification)
         postLiveScroll(NSScrollView.didLiveScrollNotification)
 

@@ -1751,6 +1751,359 @@ fn a_deleted_answer_and_an_unasked_edit_change_nothing() {
     assert_eq!(preview(&state, MIDDLE).as_deref(), Some("as asked"));
 }
 
+fn thumbs(count: u32) -> Value {
+    json!([{
+        "emoji": {"id": null, "name": "👍"}, "count": count,
+        "count_details": {"normal": count, "burst": 0}, "me": false, "me_burst": false,
+    }])
+}
+
+fn answered_with_thumbs(post: u64, content: &str, count: u32) -> crate::model::PostData {
+    let mut first = starter(post, content);
+    first["reactions"] = thumbs(count);
+    serde_json::from_str(
+        &json!({"threads": {post.to_string(): {"first_message": first, "owner": null}}})
+            .to_string(),
+    )
+    .unwrap()
+}
+
+fn thumbs_on_the_card(state: &State, post: u64) -> u32 {
+    state
+        .reactions(Snowflake::new(post), Snowflake::new(post))
+        .iter()
+        .map(|reaction| reaction.normal)
+        .sum()
+}
+
+fn card_changed(events: &[StoreEvent], post: u64) -> bool {
+    events.iter().any(|event| {
+        matches!(event, StoreEvent::PostPreviewChanged { post_id } if post_id.get() == post)
+    })
+}
+
+fn ready_with_the_forum() -> Value {
+    let mut ready = ready_value();
+    ready["guilds"][0]["channels"]
+        .as_array_mut()
+        .unwrap()
+        .push(forum());
+    ready
+}
+
+fn react_to_first_message(state: &mut State, post: u64, emoji: &str) {
+    apply(
+        state,
+        "MESSAGE_REACTION_ADD",
+        json!({
+            "channel_id": post.to_string(), "message_id": post.to_string(),
+            "user_id": MIRA.to_string(), "emoji": {"id": null, "name": emoji}, "type": 0,
+        }),
+    );
+}
+
+fn reactions_on_the_card(state: &State, post: u64) -> Vec<(String, u32)> {
+    state
+        .reactions(Snowflake::new(post), Snowflake::new(post))
+        .iter()
+        .map(|reaction| {
+            let name = reaction.emoji.name.as_deref().unwrap_or_default();
+            (name.to_owned(), reaction.normal)
+        })
+        .collect()
+}
+
+// What happened to a first message between two sessions never comes as a dispatch: the copy
+// stays on its card, and the store asks for it again without the card, which has its message.
+#[test]
+fn a_new_session_asks_for_the_known_first_messages_again() {
+    let mut state = forum_with_posts();
+    let (forum, batch) = asking(&mut state, OLD);
+    let before = answered_with_thumbs(OLD, "before", 1);
+    state.finish_post_batch(forum, &batch, Some(before), &mut Vec::new());
+    let old = [Snowflake::new(OLD)];
+
+    apply(&mut state, "READY", ready_with_the_forum());
+    assert_eq!(preview(&state, OLD).as_deref(), Some("before"));
+    let again = state.next_post_batch();
+    let mut events = Vec::new();
+    let after = answered_with_thumbs(OLD, "after", 5);
+    state.finish_post_batch(forum, &old, Some(after), &mut events);
+
+    assert_eq!(again, Some((forum, old.to_vec())));
+    assert_eq!(preview(&state, OLD).as_deref(), Some("after"));
+    assert_eq!(thumbs_on_the_card(&state, OLD), 5);
+    assert!(card_changed(&events, OLD), "{events:?}");
+}
+
+// OLD's first message as post-data answered it ("before", 👍 1) and a new session, which asks
+// for it again: the request on its way.
+fn asked_again_after_a_new_session() -> (State, ChannelId, Vec<ChannelId>) {
+    let mut state = forum_with_posts();
+    let (forum, batch) = asking(&mut state, OLD);
+    let before = answered_with_thumbs(OLD, "before", 1);
+    state.finish_post_batch(forum, &batch, Some(before), &mut Vec::new());
+    apply(&mut state, "READY", ready_with_the_forum());
+    let (forum, batch) = state.next_post_batch().expect("asked again");
+    assert_eq!(batch, [Snowflake::new(OLD)]);
+    (state, forum, batch)
+}
+
+#[test]
+fn an_answer_that_matches_the_known_first_message_says_nothing() {
+    let (mut state, forum, batch) = asked_again_after_a_new_session();
+    let mut events = Vec::new();
+
+    let same = answered_with_thumbs(OLD, "before", 1);
+    state.finish_post_batch(forum, &batch, Some(same), &mut events);
+
+    assert!(events.is_empty(), "{events:?}");
+    assert!(!state.wants_post_previews(&batch), "current again");
+}
+
+// An edit of this session reaches the copy at once; an answer from before it would undo it.
+#[test]
+fn an_edit_while_a_known_first_message_is_asked_for_again_outlives_an_older_answer() {
+    let (mut state, forum, batch) = asked_again_after_a_new_session();
+    apply(&mut state, "MESSAGE_UPDATE", edit_at(OLD, "edited", NOON));
+    assert_eq!(preview(&state, OLD).as_deref(), Some("edited"));
+
+    let older = answered(OLD, "before", None);
+    state.finish_post_batch(forum, &batch, Some(older), &mut Vec::new());
+
+    assert_eq!(preview(&state, OLD).as_deref(), Some("edited"));
+    let (forum, batch) = state.next_post_batch().expect("asked once more");
+    let newer = answered(OLD, "edited again", Some(LATER_THAT_DAY));
+    state.finish_post_batch(forum, &batch, Some(newer), &mut Vec::new());
+    assert_eq!(preview(&state, OLD).as_deref(), Some("edited again"));
+    assert_eq!(state.next_post_batch(), None);
+}
+
+#[test]
+fn a_first_message_deleted_while_it_is_asked_for_again_stays_deleted() {
+    let (mut state, forum, batch) = asked_again_after_a_new_session();
+    apply(
+        &mut state,
+        "MESSAGE_DELETE",
+        json!({"id": OLD.to_string(), "channel_id": OLD.to_string()}),
+    );
+    let mut events = Vec::new();
+
+    let older = answered(OLD, "before", None);
+    state.finish_post_batch(forum, &batch, Some(older), &mut events);
+
+    assert_eq!(preview(&state, OLD).as_deref(), Some("deleted"));
+    assert!(events.is_empty(), "{events:?}");
+}
+
+// The answer may or may not count a reaction that came while it was on its way: it is put over
+// the answer, as over a page.
+#[test]
+fn a_reaction_while_a_known_first_message_is_asked_for_again_isnt_lost() {
+    let (mut state, forum, batch) = asked_again_after_a_new_session();
+    react_to_first_message(&mut state, OLD, "🎉");
+    let both = [("👍".to_owned(), 1), ("🎉".to_owned(), 1)];
+    assert_eq!(reactions_on_the_card(&state, OLD), both);
+
+    let after = answered_with_thumbs(OLD, "after", 5);
+    state.finish_post_batch(forum, &batch, Some(after), &mut Vec::new());
+
+    let both = [("👍".to_owned(), 5), ("🎉".to_owned(), 1)];
+    assert_eq!(reactions_on_the_card(&state, OLD), both);
+    assert_eq!(state.next_post_batch(), None);
+}
+
+// A request that fails leaves the copy on its card; the post is asked for again when its forum
+// asks, after the pause.
+#[tokio::test(start_paused = true)]
+async fn a_failed_ask_keeps_the_known_first_message_and_can_be_repeated() {
+    let (mut state, forum, batch) = asked_again_after_a_new_session();
+    let mut events = Vec::new();
+
+    state.finish_post_batch(forum, &batch, None, &mut events);
+
+    assert_eq!(preview(&state, OLD).as_deref(), Some("before"));
+    assert!(events.is_empty(), "{events:?}");
+    assert!(!state.want_post_previews(forum, &batch, &mut events));
+    tokio::time::advance(std::time::Duration::from_secs(31)).await;
+    assert!(state.want_post_previews(forum, &batch, &mut events));
+    assert_eq!(state.next_post_batch(), Some((forum, batch)));
+}
+
+// Nothing shows the first messages of a forum that isn't open: they go, and its cards ask when
+// it opens.
+#[test]
+fn a_new_session_lets_go_of_first_messages_no_open_forum_shows() {
+    let mut state = forum_with_posts();
+    apply(&mut state, "MESSAGE_CREATE", starter(OLD, "kept"));
+    state.open_forum(None, &mut Vec::new());
+
+    apply(&mut state, "READY", ready_with_the_forum());
+
+    assert_eq!(preview(&state, OLD), None);
+    assert_eq!(state.next_post_batch(), None);
+    assert!(state.wants_post_previews(&[Snowflake::new(OLD)]));
+}
+
+// A first message Discord said is gone doesn't come back.
+#[test]
+fn a_new_session_asks_for_no_first_message_that_is_gone() {
+    let mut state = forum_with_posts();
+    apply(&mut state, "MESSAGE_CREATE", starter(OLD, "kept"));
+    apply(&mut state, "MESSAGE_CREATE", starter(NEWEST, "deleted"));
+    apply(
+        &mut state,
+        "MESSAGE_DELETE",
+        json!({"id": NEWEST.to_string(), "channel_id": NEWEST.to_string()}),
+    );
+
+    apply(&mut state, "READY", ready_with_the_forum());
+
+    assert_eq!(preview(&state, NEWEST).as_deref(), Some("deleted"));
+    let asked = state.next_post_batch().map(|(_, posts)| posts);
+    assert_eq!(asked, Some(vec![Snowflake::new(OLD)]));
+}
+
+// A page of the post's own messages that has its first message is newer than the card's copy.
+#[test]
+fn a_page_of_the_posts_own_messages_brings_the_card_its_first_message() {
+    let mut state = forum_with_posts();
+    let (forum, batch) = asking(&mut state, OLD);
+    let before = answered_with_thumbs(OLD, "before", 1);
+    state.finish_post_batch(forum, &batch, Some(before), &mut Vec::new());
+    let post = Snowflake::new(OLD);
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(post, LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    let mut first = starter(OLD, "after");
+    first["reactions"] = thumbs(5);
+    let page = vec![serde_json::from_str(&first.to_string()).unwrap()];
+    events.clear();
+
+    state.finish_load(ticket, page, true, &mut events);
+    let shown = preview(&state, OLD);
+    let told = card_changed(&events, OLD);
+    // The post's window goes with the eleventh channel viewed.
+    for other in 1..=10 {
+        state.view_channel(Snowflake::new(other), &mut Vec::new());
+    }
+    assert!(state.messages(post).is_none());
+
+    assert_eq!(shown.as_deref(), Some("after"));
+    assert!(told, "{events:?}");
+    assert_eq!(thumbs_on_the_card(&state, OLD), 5);
+}
+
+// A refresh after a new session brings the first message the card shows already.
+#[test]
+fn a_page_with_the_first_message_the_card_has_says_nothing_to_the_card() {
+    let mut state = forum_with_posts();
+    let (forum, batch) = asking(&mut state, OLD);
+    let before = answered_with_thumbs(OLD, "before", 1);
+    state.finish_post_batch(forum, &batch, Some(before), &mut Vec::new());
+    let post = Snowflake::new(OLD);
+    let page = |state: &mut State, kind: LoadKind| {
+        let mut events = Vec::new();
+        let ticket = state.begin_load(post, kind, 1, &mut events).unwrap();
+        let mut first = starter(OLD, "as it was");
+        first["reactions"] = thumbs(2);
+        let page = vec![serde_json::from_str(&first.to_string()).unwrap()];
+        events.clear();
+        state.finish_load(ticket, page, true, &mut events);
+        events
+    };
+    let loaded = page(&mut state, LoadKind::Latest);
+    assert!(card_changed(&loaded, OLD), "{loaded:?}");
+    state.windows.mark_stale(&mut Vec::new());
+
+    let refreshed = page(&mut state, LoadKind::Refresh);
+
+    assert!(!card_changed(&refreshed, OLD), "{refreshed:?}");
+    assert_eq!(preview(&state, OLD).as_deref(), Some("as it was"));
+    assert_eq!(thumbs_on_the_card(&state, OLD), 2);
+}
+
+fn first_message_page(content: &str, others: &[u64]) -> Vec<crate::model::Message> {
+    std::iter::once(starter(OLD, content))
+        .chain(others.iter().map(|id| message(*id, OLD)))
+        .map(|message| serde_json::from_str(&message.to_string()).unwrap())
+        .collect()
+}
+
+// The post's window from before the session, its first message as it was then, and the card's
+// copy as post-data answered it since.
+fn old_row_and_newer_card() -> State {
+    let mut state = forum_with_posts();
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(Snowflake::new(OLD), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    let before = first_message_page("before", &[OLD + 1, OLD + 2]);
+    state.finish_load(ticket, before, true, &mut events);
+    apply(&mut state, "MESSAGE_CREATE", starter(OLD, "before"));
+    apply(&mut state, "READY", ready_with_the_forum());
+    let (forum, batch) = state.next_post_batch().expect("asked again");
+    let after = answered(OLD, "after", None);
+    state.finish_post_batch(forum, &batch, Some(after), &mut events);
+    state
+}
+
+fn first_row(state: &State) -> String {
+    let window = state.messages(Snowflake::new(OLD)).unwrap();
+    window.messages[0].content.to_string()
+}
+
+// The window's older rows aren't read again by a page of its newest messages.
+#[test]
+fn a_page_without_the_first_message_leaves_the_card() {
+    let mut state = old_row_and_newer_card();
+
+    let newest = [OLD + 2, OLD + 3];
+    let events = load_page(&mut state, OLD, LoadKind::Latest, &newest, true);
+
+    assert_eq!(first_row(&state), "before");
+    assert_eq!(preview(&state, OLD).as_deref(), Some("after"));
+    assert!(
+        !events.contains(&format!("PostPreviewChanged({OLD})")),
+        "{events:?}"
+    );
+}
+
+// A refresh that comes after another page made the window current is dropped, with its copy of
+// the first message.
+#[test]
+fn a_refresh_the_window_no_longer_needs_puts_no_old_row_on_the_card() {
+    let mut state = old_row_and_newer_card();
+    let mut events = Vec::new();
+    let refresh = state
+        .begin_load(Snowflake::new(OLD), LoadKind::Refresh, 2, &mut events)
+        .unwrap();
+    load_page(&mut state, OLD, LoadKind::Latest, &[OLD + 2, OLD + 3], true);
+    assert!(!state.messages(Snowflake::new(OLD)).unwrap().stale);
+
+    let whole = first_message_page("newest", &[OLD + 1, OLD + 2, OLD + 3]);
+    state.finish_load(refresh, whole, true, &mut events);
+
+    assert_eq!(first_row(&state), "before");
+    assert_eq!(preview(&state, OLD).as_deref(), Some("after"));
+}
+
+// Nothing says whether Discord built the answer before or after a reaction that came while it
+// was asked for: it is put over the answer, as over a page.
+#[test]
+fn a_reaction_while_a_first_message_is_asked_for_isnt_lost() {
+    let mut state = forum_with_posts();
+    let (forum, batch) = asking(&mut state, OLD);
+    react_to_first_message(&mut state, OLD, "👍");
+
+    let unreacted = answered(OLD, "first", None);
+    state.finish_post_batch(forum, &batch, Some(unreacted), &mut Vec::new());
+
+    assert_eq!(thumbs_on_the_card(&state, OLD), 1);
+    assert_eq!(state.next_post_batch(), None);
+}
+
 // H-4: a post read beside its forum never moves the forum's ack back to its newest post; every
 // ack of the forum is at "now".
 #[test]

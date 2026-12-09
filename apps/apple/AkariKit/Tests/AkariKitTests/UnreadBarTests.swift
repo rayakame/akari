@@ -547,6 +547,40 @@ struct UnreadBarTests {
         #expect(model.unreadBar != nil)
     }
 
+    // The page replaces the window: the core names no row of it, only the range it loaded.
+    @Test
+    func aJumpOnAStaleListShowsThePagesCopyOfARowItHad() async {
+        store.update { [here] state in
+            state.windows[here] = window([5, 6, 7, 8], latest: false, stale: true)
+            state.readStates[here] = readState(2)
+        }
+        let model = makeModel()
+        model.setNewMessagesLineOnScreen(false)
+        account.windowAfter.withLock { [store, mira] in
+            $0 = { _ in
+                store.update { $0.show(message(6, by: mira, content: "edited meanwhile")) }
+                return window([1, 2, 3, 4, 5, 6], latest: false)
+            }
+        }
+
+        await model.jumpToUnread()
+
+        #expect(loads == [aroundLoad])
+        #expect(model.unreadJumps == 1)
+        #expect(!model.isStale)
+        #expect(ids(model) == [1, 2, 3, 4, 5, 6])
+        #expect(model.rows.last?.message.content == "edited meanwhile", "after the load")
+
+        model.apply(
+            EventBatch([
+                .messagesCleared(channelId: here),
+                .messagesLoaded(channelId: here, first: id(1), last: id(6)),
+                .messagesRefreshed(channelId: here),
+            ]))
+
+        #expect(model.rows.last?.message.content == "edited meanwhile", "after the page's events")
+    }
+
     // The old list jumped to the present and clicked the bar; the user left and came back.
     @Test
     func aReplacedListOwesNoPresent() async throws {

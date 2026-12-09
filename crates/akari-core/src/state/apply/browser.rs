@@ -286,7 +286,7 @@ impl State {
             }
         }
         for message in &results.first_messages {
-            self.note_first_message(message, events);
+            self.note_first_message(message, false, events);
         }
         self.settle(self.now_millis(), events);
         Some(found)

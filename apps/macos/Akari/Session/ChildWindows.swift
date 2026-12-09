@@ -20,9 +20,11 @@ extension NSWindow {
     }
 }
 
-/// How a window takes the key; tests record it, since a test's app never becomes active.
+/// How a window takes the key and which one has it; tests set both, since a test's app never
+/// becomes active.
 struct WindowFocus {
     var makeKey: @MainActor (NSWindow) -> Void = { $0.makeKey() }
+    var keyWindow: @MainActor () -> NSWindow? = { NSApp.isActive ? NSApp.keyWindow : nil }
 }
 
 extension EnvironmentValues {
@@ -189,7 +191,9 @@ final class PanelHostingView: NSHostingView<AnyView> {
 
 /// A panel, and for the browser the shield under it, attached to the session's window: they move
 /// with it, follow its size (each layout places them), and go when it closes, minimizes, enters
-/// or leaves full screen, or the app goes to the background.
+/// or leaves full screen, or the app goes to the background. A key panel also goes when another
+/// window of the app takes the key: not one it raised (a child, a sheet), nor another key panel
+/// over the same window (a question asked over it).
 @MainActor
 final class ChildWindows {
     private(set) var panel: ContainerPanel?
@@ -202,11 +206,14 @@ final class ChildWindows {
     var label: String?
     /// The panel is as wide as its content, from the frame's left edge.
     var fitsWidth = false
-    /// The panel or shield asked to close (Escape, a press on the shield) or its window went.
+    /// The panel or shield asked to close (Escape, a press on the shield), its window went, or
+    /// another window took the key.
     var onClose: () -> Void = {}
     /// After the browser's panel went and its window has the key back: the composer's focus.
     var refocus: () -> Void = {}
     var focus = WindowFocus()
+    // Another window took the key: the panel's closing leaves it there.
+    private var keyLeft = false
 
     init(keyable: Bool) {
         self.keyable = keyable
@@ -287,6 +294,36 @@ final class ChildWindows {
             center.addObserver(
                 forName: NSApplication.didResignActiveNotification, object: nil, queue: nil,
                 using: closing))
+        if keyable {
+            observers.append(
+                center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: nil) {
+                    [weak self] _ in
+                    // Which window has the key is settled after the notification.
+                    DispatchQueue.main.async { [weak self] in self?.keyMoved() }
+                })
+        }
+    }
+
+    // Its owner closes it, so a layout in between finds the panel still there.
+    private func keyMoved() {
+        guard !keyLeft, let panel, let parent, let key = focus.keyWindow(),
+            !Self.keeps(key, panel: panel, over: parent)
+        else {
+            return
+        }
+        keyLeft = true
+        onClose()
+    }
+
+    private static func keeps(_ key: NSWindow, panel: NSWindow, over parent: NSWindow) -> Bool {
+        var raised: NSWindow? = key
+        while let window = raised {
+            if window === panel {
+                return true
+            }
+            raised = window.parent ?? window.sheetParent
+        }
+        return key is ContainerPanel && key.canBecomeKey && key.isFamily(of: parent)
     }
 
     /// Takes the windows away; `refocus` gives the session's window the key back.
@@ -303,7 +340,8 @@ final class ChildWindows {
             shield.parent?.removeChildWindow(shield)
             shield.orderOut(nil)
         }
-        let hadKey = panel != nil && keyable
+        let hadKey = panel != nil && keyable && !keyLeft
+        keyLeft = false
         panel = nil
         shield = nil
         host = nil

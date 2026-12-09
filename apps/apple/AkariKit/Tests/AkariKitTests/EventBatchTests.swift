@@ -42,6 +42,7 @@ struct EventBatchTests {
         #expect(batch.removedChannels == [id(12)])
         #expect(
             batch.windowsChanged == [id(20), id(22), id(23), id(24), id(25), id(26), id(27), id(28)])
+        #expect(batch.clearedWindows == [id(27)])
         #expect(batch.updatedMessages == [id(21): [id(101)]])
         #expect(batch.confirmed == [id(23): [id(104): id(103)]])
     }
@@ -112,6 +113,31 @@ struct EventBatchTests {
         #expect(empty.connection == nil)
         #expect(empty.guildsChanged.isEmpty && empty.membersChanged.isEmpty)
         #expect(empty.channelsChanged.isEmpty && empty.windowsChanged.isEmpty)
+    }
+
+    @Test
+    func reactionsReplyTargetsAndPinsAreCollectedApartFromTheirMessages() {
+        let batch = EventBatch([
+            .messageReactionsChanged(channelId: id(20), messageId: id(100)),
+            .messageReactionsChanged(channelId: id(20), messageId: id(100)),
+            .messageReactionsChanged(channelId: id(20), messageId: id(101)),
+            .messageReactionsChanged(channelId: id(21), messageId: id(102)),
+            .replyTargetChanged(channelId: id(20), targetId: id(90)),
+            .replyTargetChanged(channelId: id(22), targetId: id(91)),
+            .replyTargetChanged(channelId: id(22), targetId: id(91)),
+            .pinsUnreadChanged(channelId: id(20)),
+            .pinsUnreadChanged(channelId: id(23)),
+        ])
+
+        #expect(batch.reactionsChanged == [id(20): [id(100), id(101)], id(21): [id(102)]])
+        #expect(batch.replyTargetsChanged == [id(20): [id(90)], id(22): [id(91)]])
+        #expect(batch.pinsUnreadChanged == [id(20), id(23)])
+        #expect(batch.windowsChanged.isEmpty)
+        #expect(batch.updatedMessages.isEmpty)
+        #expect(batch.channelsChanged.isEmpty && batch.badgesChanged.isEmpty)
+        let empty = EventBatch([.messageUpdated(channelId: id(20), messageId: id(100))])
+        #expect(empty.reactionsChanged.isEmpty && empty.replyTargetsChanged.isEmpty)
+        #expect(empty.pinsUnreadChanged.isEmpty)
     }
 
     @Test

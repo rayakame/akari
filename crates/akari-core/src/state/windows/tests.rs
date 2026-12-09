@@ -999,6 +999,114 @@ fn an_echo_replaces_its_pending_message() {
     assert!(harness.outbox().is_empty());
 }
 
+// The POST's answer can come after the gateway's echo, with a copy older than what came since.
+#[test]
+fn a_late_response_keeps_the_reactions_the_message_got_since_its_echo() {
+    let mut harness = Harness::viewing(LIMITS);
+    harness.queue(pending(500, "hi"));
+    harness.live(echo(20, 500));
+    let thumbs = ReactionChange::Add {
+        emoji: crate::state::ReactionEmoji {
+            id: None,
+            name: Some("👍".into()),
+            animated: false,
+        },
+        burst: false,
+        mine: false,
+        only_once: false,
+    };
+    let reacted =
+        harness
+            .windows
+            .react(channel(CH), Snowflake::new(20), &[thumbs], &mut Vec::new());
+    assert!(reacted);
+
+    let response = harness.confirm(500, echo(20, 500));
+
+    assert!(response.is_empty(), "{response:?}");
+    let counts: Vec<u32> = harness.window().messages[0]
+        .reactions()
+        .iter()
+        .map(|reaction| reaction.normal)
+        .collect();
+    assert_eq!(counts, [1]);
+}
+
+// The user's click puts their reaction on the message before any dispatch.
+fn my_thumbs() -> ReactionChange {
+    ReactionChange::Add {
+        emoji: crate::state::ReactionEmoji {
+            id: None,
+            name: Some("👍".into()),
+            animated: false,
+        },
+        burst: false,
+        mine: true,
+        only_once: false,
+    }
+}
+
+fn normal_counts(message: &Message) -> Vec<(u32, bool)> {
+    message
+        .reactions()
+        .iter()
+        .map(|reaction| (reaction.normal, reaction.me))
+        .collect()
+}
+
+#[test]
+fn a_late_echo_keeps_the_reactions_the_message_got_since_its_response() {
+    let mut harness = Harness::viewing(LIMITS);
+    harness.queue(pending(500, "hi"));
+    harness.confirm(500, echo(20, 500));
+    let reacted = harness.windows.react(
+        channel(CH),
+        Snowflake::new(20),
+        &[my_thumbs()],
+        &mut Vec::new(),
+    );
+    assert!(reacted);
+
+    let late_echo = harness.live(echo(20, 500));
+
+    assert!(late_echo.is_empty(), "{late_echo:?}");
+    assert_eq!(normal_counts(&harness.window().messages[0]), [(1, true)]);
+}
+
+// Beside a stale window the response is held back, and the echo finds that copy.
+#[test]
+fn a_late_echo_keeps_the_reactions_a_held_message_got_since_its_response() {
+    let mut harness = Harness::viewing(LIMITS);
+    harness.queue(pending(500, "hi"));
+    harness.windows.mark_stale(&mut Vec::new());
+    harness.confirm(500, echo(20, 500));
+    harness.windows.react(
+        channel(CH),
+        Snowflake::new(20),
+        &[my_thumbs()],
+        &mut Vec::new(),
+    );
+
+    harness.live(echo(20, 500));
+
+    let held = harness.windows.held(channel(CH));
+    assert_eq!(held.len(), 1);
+    assert_eq!(normal_counts(&held[0]), [(1, true)]);
+}
+
+#[test]
+fn a_late_response_never_brings_back_a_message_deleted_since_its_echo() {
+    let mut harness = Harness::viewing(LIMITS);
+    harness.queue(pending(500, "hi"));
+    harness.live(echo(20, 500));
+    harness.delete(20);
+
+    let response = harness.confirm(500, echo(20, 500));
+
+    assert!(response.is_empty(), "{response:?}");
+    assert!(harness.ids().is_empty());
+}
+
 #[test]
 fn a_response_replaces_its_pending_message_and_the_echo_changes_nothing() {
     let mut harness = Harness::viewing(LIMITS);
@@ -1434,7 +1542,10 @@ fn viewing_again_moves_the_viewed_time() {
 impl Harness {
     fn fill(&mut self, ticket: LoadTicket, ids: &[u64]) -> Vec<String> {
         let mut events = Vec::new();
-        let cached = ids.iter().map(|id| stored(*id)).collect();
+        let cached = CachedMessages {
+            messages: ids.iter().map(|id| stored(*id)).collect(),
+            targets: HashMap::new(),
+        };
         self.windows.fill_from_cache(ticket, cached, &mut events);
         describe(&events)
     }

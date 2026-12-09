@@ -46,9 +46,11 @@ final class ThreadBrowserWindowsTests {
         // The window server reports an opening window's bounds scaled while it animates.
         window.animationBehavior = .none
         host = NSHostingView(rootView: AnyView(EmptyView()))
+        // The key is where the app last put it.
+        let focus = WindowFocus(
+            makeKey: { [weak self] in self?.keyed.append($0) }, keyWindow: { [weak self] in self?.keyed.last })
         host.rootView = AnyView(
-            SessionScreen(session: session, splitWidth: SplitWidth())
-                .environment(\.windowFocus, WindowFocus { [weak self] in self?.keyed.append($0) }))
+            SessionScreen(session: session, splitWidth: SplitWidth()).environment(\.windowFocus, focus))
         window.contentView = host
         window.orderFrontRegardless()
     }
@@ -278,6 +280,20 @@ final class ThreadBrowserWindowsTests {
     enum Closing: String, CaseIterable, Sendable {
         case escape, shieldPress, closeButton, row, otherChannel, home, windowClose
         case miniaturize, appDeactivates, fullScreen, leavingFullScreen, commandW
+        case keyToTheWindow, keyToAnotherWindow
+    }
+
+    // As AppKit tells of it: the window has the key, then says so.
+    func takeKey(_ window: NSWindow) {
+        keyed.append(window)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+    }
+
+    // The panel looks at the key a main queue turn after the notification.
+    func nextTurn() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
     }
 
     func close(_ closing: Closing) async throws {
@@ -316,7 +332,75 @@ final class ThreadBrowserWindowsTests {
             NotificationCenter.default.post(name: NSWindow.willExitFullScreenNotification, object: window)
         case .commandW:
             browser.performClose(nil)
+        case .keyToTheWindow:
+            // ⌘`, or the Window menu.
+            takeKey(window)
+        case .keyToAnotherWindow:
+            takeKey(TestWindow.make(size: NSSize(width: 400, height: 300)))
         }
+    }
+
+    // Closed because the key went to another window, the browser leaves it there.
+    @Test
+    func aBrowserThatLostTheKeyLeavesItWhereItWent() async throws {
+        try await opened(.popout)
+        let other = TestWindow.make(size: NSSize(width: 400, height: 300))
+
+        takeKey(other)
+
+        try await waitUntil("closed") { closedCleanly }
+        #expect(keyed.last === other)
+    }
+
+    enum Keeper: String, CaseIterable, Sendable {
+        case thePanelAgain, aChildOfThePanel, aSheetOfThePanel, aQuestionOverTheWindow
+    }
+
+    // What the browser raised itself, or a key panel asked over it, takes the key without
+    // closing it; so does the browser taking it back.
+    @Test(arguments: Keeper.allCases)
+    func theKeyInTheBrowsersOwnWindowsKeepsItOpen(_ keeper: Keeper) async throws {
+        try await opened(.modal)
+        let browser = try #require(self.panel)
+        var undo: () -> Void = {}
+        switch keeper {
+        case .thePanelAgain:
+            takeKey(browser)
+        case .aChildOfThePanel:
+            let child = TestWindow.panel(size: NSSize(width: 200, height: 100), style: [.borderless])
+            browser.addChildWindow(child, ordered: .above)
+            takeKey(child)
+            undo = {
+                browser.removeChildWindow(child)
+                child.orderOut(nil)
+            }
+        case .aSheetOfThePanel:
+            let sheet = TestWindow.panel(size: NSSize(width: 200, height: 100), style: [.titled])
+            // AppKit moves a sheet onto a screen whatever its window.
+            sheet.alphaValue = 0
+            browser.beginSheet(sheet, completionHandler: nil)
+            #expect(sheet.sheetParent === browser)
+            takeKey(sheet)
+            undo = { browser.endSheet(sheet) }
+        case .aQuestionOverTheWindow:
+            let question = ChildWindows(keyable: true)
+            question.focus = WindowFocus(
+                makeKey: { [weak self] in self?.keyed.append($0) }, keyWindow: { [weak self] in self?.keyed.last })
+            question.show(
+                AnyView(Color.clear),
+                at: NSRect(x: window.frame.midX - 100, y: window.frame.midY - 50, width: 200, height: 100),
+                in: window, dimmed: true)
+            let asked = try #require(question.panel)
+            #expect(keyed.last === asked)
+            takeKey(asked)
+            undo = { question.tearDown(refocus: false) }
+        }
+
+        await nextTurn()
+
+        #expect(session.threadBrowser != nil, "\(keeper)")
+        #expect(self.panel === browser && browser.isVisible, "\(keeper)")
+        undo()
     }
 
     // However the browser closes, its windows go with it.

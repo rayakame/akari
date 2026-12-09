@@ -686,6 +686,36 @@ final class ThreadFormTests {
         session.close()
     }
 
+    // A jump's page replaces the stale window and names none of its rows, only the range.
+    @Test
+    func aPageThatReplacedTheWindowShowsAndNamesTheFormWithItsCopy() {
+        let session = inChannel11()
+        session.openThreadForm(in: id(11), from: id(2), location: .message)
+        let form = session.threadForm
+        store.update { $0.windows[id(11)] = window([1, 2], latest: false, stale: true) }
+        session.apply(EventBatch([.messagesStale(channelId: id(11))]))
+
+        store.update { state in
+            state.windows[id(11)] = window([2, 5], latest: false)
+            state.show(
+                message(2, in: 11, by: user(2), content: "ganz neuer text"),
+                message(5, in: 11, by: user(2)))
+        }
+        session.apply(
+            EventBatch([
+                .messagesCleared(channelId: id(11)),
+                .messagesLoaded(channelId: id(11), first: id(2), last: id(5)),
+                .messagesRefreshed(channelId: id(11)),
+            ]))
+
+        let row = session.messages?.rows.first { $0.message.id == id(2) }
+        #expect(row?.message.content == "ganz neuer text")
+        #expect(session.threadForm === form)
+        #expect(session.threadForm?.source?.content == "ganz neuer text")
+        #expect(session.threadForm?.namePlaceholder == "ganz neuer text")
+        session.close()
+    }
+
     // The user's work stays: both texts, and a thread without the message.
     @Test
     func aDeletedSourceMessageLeavesAFormWithoutItKeepingBothTexts() async {

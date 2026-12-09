@@ -225,10 +225,15 @@ impl MediaClient {
         Fetched::File(written as u64)
     }
 
-    /// Streams `url` into a file beside `destination`, whatever its size and type, and moves it
-    /// into place once it's whole: `destination` is replaced or untouched, never half written,
-    /// also when the future is dropped.
-    pub(crate) async fn save(&self, url: &Url, destination: &Path) -> Result<u64, Saved> {
+    /// Streams `url` into `part`, whatever its size and type, and lands it at `destination` once
+    /// it's whole (`PartFile::land`). Until then `destination` is untouched, also when the future
+    /// is dropped; from then on it lands all the same.
+    pub(crate) async fn save(
+        &self,
+        url: &Url,
+        part: PartFile,
+        destination: &Path,
+    ) -> Result<u64, Saved> {
         if !self.hosts.allows(url) {
             return Err(Saved::Refused);
         }
@@ -247,7 +252,6 @@ impl MediaClient {
             }
             status => return Err(Saved::Status(status)),
         }
-        let part = PartFile::beside(destination);
         let mut file = tokio::fs::File::create(part.path())
             .await
             .map_err(|_| Saved::Io)?;
@@ -258,12 +262,10 @@ impl MediaClient {
         }
         file.flush().await.map_err(|_| Saved::Io)?;
         drop(file);
-        match tokio::fs::rename(part.path(), destination).await {
-            Ok(()) => {
-                part.keep();
-                Ok(written)
-            }
-            Err(_) => Err(Saved::Io),
+        let destination = destination.to_path_buf();
+        match tokio::task::spawn_blocking(move || part.land(&destination)).await {
+            Ok(Ok(())) => Ok(written),
+            _ => Err(Saved::Io),
         }
     }
 }

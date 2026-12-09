@@ -9,7 +9,7 @@ shortcuts (https://discord.com/blog/how-to-use-keyboard-shortcuts-on-discord-cre
 | What | Discord (macOS) | Akari |
 |---|---|---|
 | Send | Return | Done |
-| New line | Shift+Return | Done; Option+Return too |
+| New line | Shift+Return; Return inside an open code block | Done; Option+Return too |
 | Edit the last message | Up arrow in an empty composer | Reserved: the key is taken, editing comes later |
 | Mark the channel read, or cancel an edit or reply | Escape | Marks the channel read and jumps to the present (below) |
 | Mark the server read | Shift+Escape | Done |

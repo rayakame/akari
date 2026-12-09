@@ -32,10 +32,18 @@ struct EventBatch {
     // Left or deleted, not down for an outage.
     var removedGuilds: Set<GuildId> = []
     var windowsChanged: Set<ChannelId> = []
+    // Every message was dropped; a page that replaced them names none of its rows.
+    var clearedWindows: Set<ChannelId> = []
     var updatedMessages: [ChannelId: Set<MessageId>] = [:]
     var deletedMessages: [ChannelId: Set<MessageId>] = [:]
     // Confirmed message ID → the pending ID it replaced.
     var confirmed: [ChannelId: [MessageId: MessageId]] = [:]
+    // Messages whose reactions changed, and nothing else of them.
+    var reactionsChanged: [ChannelId: Set<MessageId>] = [:]
+    // Messages that replies answer, by their own channel: loaded, edited or deleted.
+    var replyTargetsChanged: [ChannelId: Set<MessageId>] = [:]
+    // Channels whose pins dot changed.
+    var pinsUnreadChanged: Set<ChannelId> = []
 
     // Read everything again: a new session, or the disk cache's state before the first one.
     var everythingChanged: Bool { ready || restored }
@@ -100,14 +108,22 @@ struct EventBatch {
                 deletedMessages[channel, default: []].insert(message)
             case .messageInserted(let channel, _),
                 .messagesLoaded(let channel, _, _), .messagesTrimmed(let channel, _, _),
-                .messagesStale(let channel), .messagesRefreshed(let channel),
-                .messagesCleared(let channel):
+                .messagesStale(let channel), .messagesRefreshed(let channel):
                 windowsChanged.insert(channel)
+            case .messagesCleared(let channel):
+                windowsChanged.insert(channel)
+                clearedWindows.insert(channel)
             case .messageUpdated(let channel, let message):
                 updatedMessages[channel, default: []].insert(message)
             case .messageReplaced(let channel, let pending, let message):
                 windowsChanged.insert(channel)
                 confirmed[channel, default: [:]][message] = pending
+            case .messageReactionsChanged(let channel, let message):
+                reactionsChanged[channel, default: []].insert(message)
+            case .replyTargetChanged(let channel, let target):
+                replyTargetsChanged[channel, default: []].insert(target)
+            case .pinsUnreadChanged(let channel):
+                pinsUnreadChanged.insert(channel)
             }
         }
     }

@@ -44,7 +44,8 @@ The official placeholder measured `#6c6d75` on the dark theme, darker than `text
 
 ## Keys
 
-- **Return** sends.
+- **Return** sends, except inside an open code block (an odd number of ``` before the caret),
+  where it starts a new line, as in the official client; after the closing ``` it sends again.
 - **Shift+Return**, **Option+Return** and **Ctrl+Return** start a new line.
 - **Return while an input method is composing** (Japanese, Chinese and other input sources)
   commits the composition; it never sends.
