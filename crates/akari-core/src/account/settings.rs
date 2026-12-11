@@ -82,9 +82,14 @@ pub(crate) async fn run_skin_tone_writes(
 }
 
 fn note_pick(store: &Store, event: &StoreEvent, since: &mut Option<Instant>) {
-    if matches!(event, StoreEvent::SkinToneChanged | StoreEvent::Ready) && store.skin_tone_waits() {
-        since.get_or_insert_with(Instant::now);
+    if matches!(event, StoreEvent::SkinToneChanged | StoreEvent::Ready) {
+        *since = pick_since(*since, store.skin_tone_waits(), Instant::now());
     }
+}
+
+// A pick taken back ends the wait, so the next one waits its own.
+fn pick_since(since: Option<Instant>, waits: bool, now: Instant) -> Option<Instant> {
+    waits.then(|| since.unwrap_or(now))
 }
 
 impl Account {
@@ -104,5 +109,35 @@ impl Account {
         if self.shared.tone_flushes.send(flush).is_ok() {
             let _ = answered.await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::time::Instant;
+
+    use super::*;
+
+    #[test]
+    fn the_wait_counts_from_the_oldest_pick_that_still_waits() {
+        let first = Instant::now();
+        let later = first + Duration::from_secs(9);
+
+        assert_eq!(pick_since(None, true, first), Some(first));
+        assert_eq!(pick_since(Some(first), true, later), Some(first));
+    }
+
+    // Discord's Medium: Light, back to Medium, then Dark nine seconds later waits its own 10 s.
+    #[test]
+    fn a_pick_taken_back_ends_its_wait() {
+        let first = Instant::now();
+        let later = first + Duration::from_secs(9);
+
+        let taken_back = pick_since(Some(first), false, first + Duration::from_secs(1));
+
+        assert_eq!(taken_back, None);
+        assert_eq!(pick_since(taken_back, true, later), Some(later));
     }
 }

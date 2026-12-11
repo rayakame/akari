@@ -931,7 +931,8 @@ async fn messages_created_during_a_catch_up_are_kept() {
     assert!(account.store().messages(general()).unwrap().latest);
 }
 
-// Answers once the test lets it; blocks wiremock's server thread, which only this request needs.
+// Answers once the test lets it, blocking wiremock's server thread, which only this request needs;
+// without the release it answers 500, so the test can't pass without the overlap.
 struct HeldPage {
     arrived: std::sync::mpsc::Sender<()>,
     release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
@@ -941,8 +942,15 @@ struct HeldPage {
 impl wiremock::Respond for HeldPage {
     fn respond(&self, _: &wiremock::Request) -> wiremock::ResponseTemplate {
         let _ = self.arrived.send(());
-        let _ = self.release.lock().unwrap().recv_timeout(WAIT);
-        wiremock::ResponseTemplate::new(200).set_body_json(&self.body)
+        match self
+            .release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(60))
+        {
+            Ok(()) => wiremock::ResponseTemplate::new(200).set_body_json(&self.body),
+            Err(_) => wiremock::ResponseTemplate::new(500),
+        }
     }
 }
 

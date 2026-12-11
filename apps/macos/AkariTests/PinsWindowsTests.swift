@@ -124,9 +124,11 @@ final class PinsWindowsTests {
                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
     }
 
-    func click(at point: NSPoint, in target: NSWindow) throws {
-        target.sendEvent(try mouse(.leftMouseDown, at: point, in: target))
-        target.sendEvent(try mouse(.leftMouseUp, at: point, in: target, settle: false))
+    func click(at point: NSPoint, in target: NSWindow) async throws {
+        try await Presses.one {
+            target.sendEvent(try mouse(.leftMouseDown, at: point, in: target))
+            target.sendEvent(try mouse(.leftMouseUp, at: point, in: target, settle: false))
+        }
     }
 
     func opened() async throws -> ContainerPanel {
@@ -157,7 +159,7 @@ final class PinsWindowsTests {
     func thePinsButtonOpensThePopoutAndAPressOutsideClosesIt() async throws {
         try await waitUntil("the header") { window.firstResponder is ComposerTextView }
         let button = screenPoint(fromTop: 1068, 56)
-        try click(at: button, in: window)
+        try await click(at: button, in: window)
         try await waitUntil("opened") { session.pins != nil && pinsPanel?.isVisible == true }
         let cover = try #require(shields.first)
 

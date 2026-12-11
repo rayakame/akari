@@ -67,15 +67,18 @@ def junit(results):
                 element, "testcase", classname=name, name=case["name"], time=f"{time:.3f}"
             )
             result = case.get("result")
-            if result == "Failed":
-                counts["failures"] += 1
-                found = list(messages(case, "Failure Message"))
-                failure = ET.SubElement(testcase, "failure", message=found[0] if found else "Failed")
-                failure.text = "\n".join(found)
-            elif result == "Skipped":
+            if result == "Skipped":
                 counts["skipped"] += 1
                 found = list(messages(case, "Skip Message"))
                 ET.SubElement(testcase, "skipped", message=found[0] if found else "Skipped")
+            # Anything else, e.g. "unknown" when the test host went before a test ran, didn't pass.
+            elif result not in ("Passed", "Expected Failure"):
+                counts["failures"] += 1
+                found = list(messages(case, "Failure Message"))
+                failure = ET.SubElement(
+                    testcase, "failure", message=found[0] if found else f"Result: {result or 'none'}"
+                )
+                failure.text = "\n".join(found)
         for key, value in counts.items():
             element.set(key, str(value))
             totals[key] += value

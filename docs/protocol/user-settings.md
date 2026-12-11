@@ -82,7 +82,8 @@ reads the same tone.
   written over. One write at a time; a pick during a write waits its own 10 s. A pick equal to
   Discord's while nothing is on its way sends nothing. Before this session's READY (after a
   restore from the disk cache), and after a READY whose proto didn't decode, nothing is written
-  over settings Akari hasn't read: the pick shows and waits, and READY starts its 10 s again.
+  over settings Akari hasn't read: the pick shows and waits. READY within the 10 s keeps their
+  end; after them, READY starts 10 s of its own.
   A refusal (after the REST layer's own 429 waits) shows Discord's value again unless the user
   picked again meanwhile; the log names only the error's kind, never the token or the body. A
   2xx makes the sent tone Discord's value; the answer's settings aren't read: the gateway brings

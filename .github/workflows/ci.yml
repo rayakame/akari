@@ -200,7 +200,7 @@ jobs:
       # aws-lc-sys needs the Apple SDK, which only macOS runners have. With the XCFramework from the
       # cache, nothing it checks changed. akari-bindgen is a host tool; it never runs on a device.
       - name: Check aarch64-apple-ios
-        if: ${{ !cancelled() && steps.restore.outputs.cache-matched-key == '' }}
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' && steps.restore.outputs.cache-matched-key == '' }}
         run: cargo check --workspace --exclude akari-cli --exclude akari-bindgen --target aarch64-apple-ios --locked
       - name: The XCFramework is there
         id: framework
