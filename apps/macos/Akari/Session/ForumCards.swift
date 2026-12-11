@@ -487,6 +487,12 @@ struct ForumCardReaction: View {
         }
         .buttonStyle(.plain)
         .disabled(!reaction.toggles)
+        .overlay {
+            if !reaction.toggles {
+                ReadOnlyClickAbsorber(help: reaction.name)
+                    .accessibilityHidden(true)
+            }
+        }
         .onHover { hovered = $0 }
         .background(CursorArea(reaction.toggles ? .pointingHand : .operationNotAllowed))
         .help(reaction.name)
@@ -504,6 +510,43 @@ struct ForumCardReaction: View {
         let reactions = reaction.count == 1 ? "1 reaction" : "\(reaction.count) reactions"
         return "\(reaction.name), \(reactions)"
     }
+
+    // Pure-SwiftUI sizing spacer matching the chip's layout without mounting live AppKit views.
+    static func placeholder(count: UInt32) -> some View {
+        HStack(spacing: 4) {
+            Color.clear.frame(width: 14, height: 14)
+            if count > 0 {
+                Text(count.formatted())
+                    .font(TypeScale.forumFooter.font)
+                    .monospacedDigit()
+            }
+        }
+        .padding(.horizontal, 6)
+        .frame(height: Self.height)
+        .hidden()
+        .accessibilityHidden(true)
+    }
+}
+
+// Discord stops a read-only chip's click before the card under it opens the post.
+private struct ReadOnlyClickAbsorber: NSViewRepresentable {
+    let help: String
+
+    final class View: NSView {
+        override func isAccessibilityElement() -> Bool { false }
+        override func mouseDown(with event: NSEvent) {}
+        override func mouseUp(with event: NSEvent) {}
+    }
+
+    func makeNSView(context: Context) -> View {
+        let view = View()
+        view.toolTip = help
+        return view
+    }
+
+    func updateNSView(_ view: View, context: Context) {
+        view.toolTip = help
+    }
 }
 
 /// The message count, "•" and the time; its tooltip says when the post was made.
@@ -515,7 +558,7 @@ struct ForumCardFooter: View {
         HStack(spacing: 8) {
             // Its place; the chip that takes clicks lies over the card.
             if let reaction = card.reaction {
-                ForumCardReaction(reaction: reaction).hidden()
+                ForumCardReaction.placeholder(count: reaction.count)
             }
             ForumCardCount(count: card.count, size: 14, newCount: card.newCount)
             Text("\u{2022}")

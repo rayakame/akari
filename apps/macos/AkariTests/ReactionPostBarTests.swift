@@ -214,10 +214,18 @@ struct ReactionPostBarTests {
         _ = try show(bar([pill("👍", 3)]))
         #expect(thumbs.isRolling)
 
-        thumbs.countLayer.removeAllAnimations()
+        let sameCount = try show(bar([pill("👍", 3)], post: 8))
+        #expect(sameCount.reactions.pills.map(\.countText) == ["3"])
+        #expect(!sameCount.reactions.pills[0].isRolling)
+        #expect(sameCount.reactions.pills[0].ghostLayer.animation(forKey: "shown") == nil)
+
+        _ = try show(bar([pill("👍", 4)], post: 8))
+        #expect(sameCount.reactions.pills[0].isRolling)
+
         let other = try show(bar([pill("👍", 7)], post: 9))
         #expect(other.reactions.pills.map(\.countText) == ["7"])
         #expect(!other.reactions.pills[0].isRolling)
+        #expect(other.reactions.pills[0].ghostLayer.animation(forKey: "shown") == nil)
     }
 
     @Test
@@ -250,5 +258,131 @@ struct ReactionPostBarTests {
         let cell = try show(bar([customPill(7)]), images: cache)
 
         #expect(cell.reactions.pills.map { $0.images === cache } == [true])
+    }
+
+    @Test
+    func animatedCustomEmojiInThePostBarPlaysWhenFocused() throws {
+        var state = MessageTableState(rows: [
+            row(1, by: author(2, "Ray"), at: list.noon, content: "the post"),
+            row(2, by: author(3), at: list.noon + 600, content: "an answer"),
+        ])
+        state.reachedOldest = true
+        state.focused = true
+        state.motion = .default
+        state.postBar = bar([customPill(7, "party", animated: true)])
+        list.controller.show(state)
+        list.window.layoutIfNeeded()
+        let index = try #require(list.controller.timeline.items.firstIndex { $0.id == .postBar })
+        let cell = try #require(
+            list.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? PostBarCell)
+
+        #expect(cell.reactions.pills[0].picture.animates == true)
+    }
+
+    @Test
+    func animatedDefaultReactionInThePostBarTracksFocusAndImages() throws {
+        let firstCache = ImageCache(source: FakeImageSource.stalling())
+        let secondCache = ImageCache(source: FakeImageSource.stalling())
+        let offer = customPill(7, "party", animated: true).emoji
+
+        var state = MessageTableState(rows: [
+            row(1, by: author(2, "Ray"), at: list.noon, content: "the post"),
+            row(2, by: author(3), at: list.noon + 600, content: "an answer"),
+        ])
+        state.reachedOldest = true
+        state.focused = true
+        state.motion = .default
+        state.images = ImageCacheRef(firstCache, placeholders: nil)
+        state.postBar = bar(offer: offer)
+        list.controller.show(state)
+        list.window.layoutIfNeeded()
+        let index = try #require(list.controller.timeline.items.firstIndex { $0.id == .postBar })
+        let cell = try #require(
+            list.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? PostBarCell)
+
+        #expect(cell.reactions.offer.picture.animates == true)
+        #expect(cell.reactions.offer.images === firstCache)
+
+        cell.animatesEmoji = false
+        #expect(cell.reactions.offer.picture.animates == false)
+
+        cell.reactions.images = secondCache
+        #expect(cell.reactions.offer.images === secondCache)
+    }
+
+    @Test
+    func clickingReactToPostDoesNotLightTheFirstMessageOrShowHoverBar() throws {
+        list.actions.quick[1] = [QuickReaction(emoji: .unicode("💯"), mine: false)]
+        let cell = try show(bar([pill("👍", 2)]))
+        var litWhileOpen: [UInt64]?
+        var barHiddenWhileOpen: Bool?
+        list.controller.popUp = { [list] menu, _, _ in
+            list.notifications.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+            litWhileOpen = list.hovered
+            barHiddenWhileOpen = list.bar.isHidden
+            list.notifications.post(name: NSMenu.didEndTrackingNotification, object: menu)
+        }
+
+        cell.react.performClick(nil)
+
+        #expect(litWhileOpen == [])
+        #expect(barHiddenWhileOpen == true)
+    }
+
+    @Test
+    func hidingTheDefaultOfferClearsItsImageAndAnimationAndReappearingRestoresIt() async throws {
+        let source = FakeImageSource.stalling()
+        let cache = ImageCache(source: source)
+        let offer = customPill(7, "party", animated: true).emoji
+        let offerKey = try #require(offer.key)
+
+        var state = MessageTableState(rows: [
+            row(1, by: author(2, "Ray"), at: list.noon, content: "the post"),
+            row(2, by: author(3), at: list.noon + 600, content: "an answer"),
+        ])
+        state.reachedOldest = true
+        state.focused = true
+        state.motion = .default
+        state.images = ImageCacheRef(cache, placeholders: nil)
+        state.postBar = bar(offer: offer)
+        list.controller.show(state)
+        list.window.layoutIfNeeded()
+        let index = try #require(list.controller.timeline.items.firstIndex { $0.id == .postBar })
+        let cell = try #require(
+            list.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? PostBarCell)
+
+        try await eventually {
+            source.requests.withLock { $0.contains { $0.key == offerKey } }
+        }
+        let req = try #require(source.requests.withLock { $0.first { $0.key == offerKey } })
+        let spec = ImageSpec(
+            key: req.key, width: Int(req.width), height: Int(req.height), fit: .contain)
+        #expect(cache.isPinned(spec))
+        #expect(cell.reactions.offer.picture.animates == true)
+
+        // Adding a reaction hides the default offer: its pin and animation must stop.
+        state.postBar = bar([pill("👍", 1)], offer: nil)
+        list.controller.show(state)
+        list.window.layoutIfNeeded()
+
+        #expect(cell.reactions.offer.isHidden)
+        #expect(cell.reactions.offer.picture.isHidden)
+        #expect(cell.reactions.offer.picture.animates == false)
+        #expect(!cache.isPinned(spec))
+
+        // Toggling focus/animation while hidden must not restart the hidden offer's animation.
+        cell.animatesEmoji = false
+        cell.animatesEmoji = true
+        #expect(cell.reactions.offer.picture.animates == false)
+
+        // Removing the reaction brings the same default offer back: it must not stay blank.
+        state.postBar = bar(offer: offer)
+        list.controller.show(state)
+        list.window.layoutIfNeeded()
+
+        #expect(!cell.reactions.offer.isHidden)
+        #expect(!cell.reactions.offer.picture.isHidden)
+        #expect(cell.reactions.offer.picture.animates == true)
+        #expect(cache.isPinned(spec))
     }
 }

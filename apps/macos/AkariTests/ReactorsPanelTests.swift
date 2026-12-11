@@ -180,6 +180,71 @@ struct ReactorsPanelTests {
 
         #expect(session.reactors == nil)
     }
+
+    @Test
+    func hoveredReactorRowAnimatesItsAvatar() async throws {
+        let session = account.window()
+        let reactors = try #require(session.reactors)
+        await reactors.open()
+        let reactor = try #require(reactors.reactors.first)
+        let shown = ShownView(
+            ReactorRow(reactor: reactor, hovered: true, remove: {})
+                .environment(\.windowFocused, true)
+                .environment(\.motion, .default),
+            size: NSSize(width: 320, height: ReactorsLayout.rowHeight))
+        let avatar = try #require(
+            MessageMenuAreaTests.views(ImageLayerView.self, in: shown.host).first)
+
+        #expect(avatar.animates == true)
+    }
+
+    @Test
+    func hoveredReactorsTabAnimatesCustomEmojiWhenEmojiAnimationIsOff() throws {
+        let pill = customPill(7, "party", animated: true)
+        var motion = MotionPolicy.default
+        motion.animateEmoji = false
+        let shown = ShownView(
+            ReactorsTab(pill: pill, selected: false, hovered: true, select: {})
+                .environment(\.windowFocused, true)
+                .environment(\.motion, motion),
+            size: NSSize(width: 98, height: ReactorsLayout.tabHeight))
+        let image = try #require(
+            MessageMenuAreaTests.views(ImageLayerView.self, in: shown.host).first)
+
+        #expect(image.animates == true)
+    }
+
+    @Test
+    func aLargeTabCountFitsOnOneLineWithoutTruncating() throws {
+        let size = NSSize(width: ReactorsLayout.tabsWidth, height: ReactorsLayout.tabHeight + 24)
+        func render(_ count: UInt32) throws -> Rendered {
+            let pill = ReactionPill(reaction("🎉", count))
+            return try Rendered(
+                ZStack {
+                    Color(nsColor: Palette.surfaceHigh)
+                    ReactorsTab(pill: pill, selected: false, select: {})
+                        .frame(width: ReactorsLayout.tabsWidth)
+                }
+                .frame(width: size.width, height: size.height)
+                .ignoresSafeArea(),
+                size: size)
+        }
+        let first = try render(1_000_000)
+        let second = try render(1_000_999)
+        let surface = try #require(first.color(2, 2))
+        let rows = inked(first, x: 42...(size.width - 4), y: 0...(size.height - 1), surface: surface, by: 0.15)
+        let top = try #require(rows.first, "count ink")
+        let bottom = try #require(rows.last, "count ink")
+        #expect(bottom - top <= 16, "single line count, got vertical span \(bottom - top) (\(top)...\(bottom))")
+
+        // The trailing digits must actually render rather than truncating both counts identically.
+        let differs = stride(from: CGFloat(42), to: size.width - 4, by: 0.5).contains { x in
+            stride(from: top, through: bottom, by: 0.5).contains { y in
+                !same(first.color(x, y), second.color(x, y))
+            }
+        }
+        #expect(differs, "1,000,000 and 1,000,999 should differ rather than truncate to identical text")
+    }
 }
 
 // A SwiftUI view in a window that says it's key, ordered in out of sight, as the user's would
@@ -382,6 +447,7 @@ struct ReactionsSessionWindowTests {
     let session: SessionModel
     let view: ShownView
     let keys: Keys
+    let notifications = NotificationCenter()
 
     init() {
         account.formattedStore.reactable.withLock { $0 = true }
@@ -390,7 +456,9 @@ struct ReactionsSessionWindowTests {
         // The key is where the app last put it, never another suite's window in a screen test run.
         let keys = Keys()
         self.keys = keys
-        let focus = WindowFocus(makeKey: { keys.keyed.append($0) }, keyWindow: { keys.keyed.last })
+        let focus = WindowFocus(
+            makeKey: { keys.keyed.append($0) }, keyWindow: { keys.keyed.last },
+            notifications: notifications)
         view = ShownView(
             SessionScreen(session: session, splitWidth: SplitWidth()).environment(\.windowFocus, focus),
             size: NSSize(width: 1100, height: 700))
@@ -430,12 +498,30 @@ struct ReactionsSessionWindowTests {
         let other = TestWindow.make(size: NSSize(width: 400, height: 300))
 
         keys.keyed.append(other)
-        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: other)
+        notifications.post(name: NSWindow.didBecomeKeyNotification, object: other)
 
         try await view.waitUntil("closed") {
             session.reactors == nil && (view.window.childWindows ?? []).isEmpty
         }
         #expect(keys.keyed.last === other)
+        session.close()
+    }
+
+    // As the official modal: another app coming forward leaves it open.
+    @Test
+    func theWindowStaysWhileAnotherAppIsActive() async throws {
+        let message = try row().message
+        session.viewReactions(channelId: message.channelId, messageId: message.id)
+        try await view.waitUntil("the window") { panel != nil }
+        let shown = try #require(panel)
+
+        notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+
+        #expect(session.reactors != nil)
+        #expect(panel === shown && shown.isVisible)
         session.close()
     }
 

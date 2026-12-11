@@ -557,6 +557,23 @@ final class ForumModelTests {
                 == ReactionEmoji(id: id(9), name: nil, animated: false, key: key))
     }
 
+    @Test
+    func aReactionOnAPostsFirstMessageAloneRereadsItsCard() throws {
+        reacted(reaction("👍", 1), on: 41)
+        reacted(on: 42)
+        list([41, 42])
+        let session = inForum()
+        let forum = try forum(session)
+
+        store.update { $0.reactions[id(41)] = [reaction("👍", 2, me: true)] }
+        session.apply(EventBatch([.messageReactionsChanged(channelId: id(41), messageId: id(41))]))
+
+        #expect(
+            forum.posts.first?.reaction
+                == .init(emoji: .unicode("👍"), count: 2, mine: true, toggles: true))
+        session.close()
+    }
+
     // A card still without its message asks again as the forum changes; the core spaces the
     // requests out.
     @Test
@@ -1183,6 +1200,32 @@ final class ForumModelTests {
         try forum(session).apply(EventBatch([.postCountsChanged(forumId: forumId)]))
 
         #expect(try forum(session).posts.first?.newCount == "2")
+        session.close()
+    }
+
+    @Test
+    func equalCountReactionsPreferHigherBurstThenDiscordOrder() throws {
+        list([41, 42])
+        store.update { state in
+            state.postPreviews[id(41)] = .loaded(message: message(41, in: 41))
+            state.postPreviews[id(42)] = .loaded(message: message(42, in: 42))
+            state.reactions[id(41)] = [
+                reaction("👍", 3),
+                reaction("🎉", 1, burst: 2),
+                reaction("🔥", 2, burst: 1),
+            ]
+            state.reactions[id(42)] = [
+                reaction("👍", 2, burst: 1),
+                reaction("🎉", 2, burst: 1),
+            ]
+        }
+        let session = inForum()
+        let cards = try forum(session).posts
+
+        #expect(cards[0].reaction?.emoji == .unicode("🎉"))
+        #expect(cards[0].reaction?.count == 3)
+        #expect(cards[1].reaction?.emoji == .unicode("👍"))
+        #expect(cards[1].reaction?.count == 3)
         session.close()
     }
 }

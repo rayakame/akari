@@ -154,7 +154,10 @@ MESSAGE_REACTION_REMOVE, REMOVE_ALL or REMOVE_EMOJI does, as in the official cli
 optimistic removal of another user's reaction touches only its list of users.
 `remove_reaction` for the user's own ID takes back the kind it names as `unreact` does, with
 the location `Message` (the reactions window's ✕ on one's own row); a kind that isn't the
-user's asks nothing.
+user's asks nothing. Without `toggle_reaction` (a timeout, a locked thread, no Read Message
+History) it asks `DELETE …/reactions/{emoji}/{type}/{user id}` without a local check, as the
+official client's window always does, and the store waits for the gateway; a thread's starter
+row is still `InvalidRequest`.
 
 ## The users who reacted
 

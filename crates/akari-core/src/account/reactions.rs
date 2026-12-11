@@ -305,9 +305,13 @@ impl Shared {
         row: MessageId,
         emoji: Option<&ReactionEmoji>,
         whose: Option<(UserId, ReactionKind)>,
+        moderating: bool,
     ) -> Result<(), ReactionError> {
         self.rest.usable()?;
-        if !self.store.message_actions(channel, row).remove_reactions {
+        if emoji.is_some_and(|emoji| !emoji.is_valid()) {
+            return Err(RequestError::InvalidRequest.into());
+        }
+        if moderating && !self.store.message_actions(channel, row).remove_reactions {
             return Err(RequestError::InvalidRequest.into());
         }
         let (shown, message) = self
@@ -347,9 +351,10 @@ impl Shared {
 
 impl Account {
     /// Removes `user`'s reaction of `kind` with `emoji`, from the reactions window. The user's
-    /// own goes as [`Account::unreact`] does, that kind only. Anyone else's needs
+    /// own goes as [`Account::unreact`] does, that kind only, or, without `toggle_reaction`, by
+    /// the user's ID whatever the permissions. Anyone else's needs
     /// [`MessageActions::remove_reactions`](crate::state::MessageActions), else `InvalidRequest`
-    /// without a request, and the store changes when the gateway says so.
+    /// without a request. A removal by ID changes the store when the gateway says so.
     pub async fn remove_reaction(
         &self,
         channel: ChannelId,
@@ -358,7 +363,9 @@ impl Account {
         kind: ReactionKind,
         user: UserId,
     ) -> Result<(), ReactionError> {
-        if self.shared.store.current_user().map(|me| me.user.id) == Some(user) {
+        let store = &self.shared.store;
+        let mine = store.current_user().map(|me| me.user.id) == Some(user);
+        if mine && store.message_actions(channel, message).toggle_reaction {
             let change = OwnChange::Remove {
                 burst: kind == ReactionKind::Burst,
             };
@@ -367,8 +374,15 @@ impl Account {
                 .wish(channel, message, emoji, change, ReactionLocation::Message)
                 .await;
         }
+        if mine
+            && store
+                .message(channel, message)
+                .is_some_and(|row| row.kind == MessageType::ThreadStarterMessage)
+        {
+            return Err(RequestError::InvalidRequest.into());
+        }
         self.shared
-            .moderate(channel, message, Some(emoji), Some((user, kind)))
+            .moderate(channel, message, Some(emoji), Some((user, kind)), !mine)
             .await
     }
 
@@ -381,7 +395,9 @@ impl Account {
         message: MessageId,
         emoji: Option<&ReactionEmoji>,
     ) -> Result<(), ReactionError> {
-        self.shared.moderate(channel, message, emoji, None).await
+        self.shared
+            .moderate(channel, message, emoji, None, true)
+            .await
     }
 }
 
@@ -413,6 +429,9 @@ impl Account {
     ) -> Result<ReactorsPage, RequestError> {
         let shared = &self.shared;
         shared.rest.usable()?;
+        if !emoji.is_valid() {
+            return Err(RequestError::InvalidRequest);
+        }
         if shared
             .store
             .message(channel, message)

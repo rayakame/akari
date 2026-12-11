@@ -21,7 +21,10 @@ public final class ReactorsModel: Identifiable {
     /// The row's own IDs, as the list asked the store with.
     public let channelId: ChannelId
     public let messageId: MessageId
-    let guildId: GuildId?
+    @ObservationIgnored private var guildId: GuildId?
+    @ObservationIgnored private var parentId: ChannelId?
+    @ObservationIgnored private var isThread: Bool
+    @ObservationIgnored private var hasChannel: Bool
     /// One per emoji, the most reactions first.
     public private(set) var tabs: [ReactionPill] = []
     public private(set) var selected: ReactionPill.ID?
@@ -39,16 +42,25 @@ public final class ReactorsModel: Identifiable {
 
     private struct Paging {
         var users: [User] = []
+        var known: Set<UserId> = []
         var after: UserId?
         var done = false
 
         mutating func add(_ page: ReactorsPage) {
-            let known = Set(users.map(\.id))
-            users += page.users.filter { !known.contains($0.id) }
+            for user in page.users where known.insert(user.id).inserted {
+                users.append(user)
+            }
             let asked = after
             after = page.users.last?.id ?? after
             // An empty page, or one that ends where the last one did, has no user to ask on from.
             done = !page.hasMore || after == asked
+        }
+
+        mutating func remove(_ id: UserId) {
+            guard known.remove(id) != nil else {
+                return
+            }
+            users.removeAll { $0.id == id }
         }
     }
 
@@ -81,6 +93,8 @@ public final class ReactorsModel: Identifiable {
     @ObservationIgnored private var loadOwed = false
     @ObservationIgnored private var refreshes = 0
     @ObservationIgnored private var removing: [Removal: Hidden] = [:]
+    @ObservationIgnored private var wasMissing = false
+    @ObservationIgnored private var retired = false
     @ObservationIgnored var refused: () -> Void = {}
 
     init(
@@ -89,27 +103,51 @@ public final class ReactorsModel: Identifiable {
     ) {
         self.channelId = channelId
         self.messageId = messageId
-        guildId = store.channel(id: channelId)?.guildId
+        let channel = store.channel(id: channelId)
+        guildId = channel?.guildId
+        parentId = channel?.parentId
+        isThread = channel?.isThread ?? false
+        hasChannel = channel != nil
         self.userId = userId
         self.store = store
         self.account = account
-        readTabs(deleted: false)
+        if !isAgeGated {
+            readTabs(deleted: false)
+        }
         selected = tabs.contains { $0.id == emoji } ? emoji : tabs.first?.id
+    }
+
+    private var isAgeGated: Bool {
+        store.ageGate(channelId: channelId) != .open
+            || parentId.map { store.ageGate(channelId: $0) != .open } == true
     }
 
     private var pill: ReactionPill? {
         tabs.first { $0.id == selected }
     }
 
+    func retire() {
+        guard !retired else {
+            return
+        }
+        retired = true
+        refused = {}
+        removing = [:]
+        restart()
+    }
+
     /// Loads the chosen emoji's first users.
     public func open() async {
+        guard !retired else {
+            return
+        }
         if reactors.isEmpty, !loading {
             await loadMore()
         }
     }
 
     public func select(_ id: ReactionPill.ID) async {
-        guard id != selected, tabs.contains(where: { $0.id == id }) else {
+        guard !retired, id != selected, tabs.contains(where: { $0.id == id }) else {
             return
         }
         selected = id
@@ -132,6 +170,9 @@ public final class ReactorsModel: Identifiable {
 
     /// The view calls it when the list's end comes near, and for another try after a failure.
     public func loadMore() async {
+        guard !retired else {
+            return
+        }
         switch work {
         case .refresh:
             loadOwed = true
@@ -144,6 +185,9 @@ public final class ReactorsModel: Identifiable {
 
     // Goes on while a page shows no one new: nothing would ask for the next one.
     private func page() async {
+        guard !retired else {
+            return
+        }
         let asked = generation
         begin(.page)
         failed = false
@@ -152,7 +196,7 @@ public final class ReactorsModel: Identifiable {
             let page = try? await account.reactors(
                 channelId: channelId, messageId: messageId, emoji: pill.emoji, kind: kind,
                 after: pages[kind]?.after, limit: Self.pageSize)
-            guard asked == generation else {
+            guard !retired, asked == generation else {
                 return
             }
             guard let page else {
@@ -173,6 +217,11 @@ public final class ReactorsModel: Identifiable {
     }
 
     private func finish() async {
+        guard !retired else {
+            work = nil
+            loading = false
+            return
+        }
         work = nil
         loading = false
         list()
@@ -192,7 +241,7 @@ public final class ReactorsModel: Identifiable {
     }
 
     private func list() {
-        let moderates = store.messageActions(channelId: channelId, messageId: messageId).removeReactions
+        let actions = store.messageActions(channelId: channelId, messageId: messageId)
         var seen: Set<UserId> = []
         var listed: [Reactor] = []
         for kind in [ReactionKind.normal, .burst] {
@@ -201,7 +250,9 @@ public final class ReactorsModel: Identifiable {
                     continue
                 }
                 listed.append(
-                    Reactor(user: user, kind: kind, removable: moderates || user.id == userId))
+                    Reactor(
+                        user: user, kind: kind,
+                        removable: actions.removeReactions || user.id == userId))
             }
         }
         if listed != reactors {
@@ -219,7 +270,7 @@ public final class ReactorsModel: Identifiable {
 
     /// A row's ✕: the row goes at once and comes back if Discord refuses.
     public func remove(_ reactor: Reactor) async {
-        guard reactor.removable, let pill else {
+        guard !retired, reactor.removable, let pill else {
             return
         }
         let removal = Removal(emoji: pill.id, kind: reactor.kind, user: reactor.id)
@@ -232,8 +283,11 @@ public final class ReactorsModel: Identifiable {
             try await account.removeReaction(
                 channelId: channelId, messageId: messageId, emoji: pill.emoji, kind: reactor.kind,
                 userId: reactor.id)
+            guard !retired else {
+                return
+            }
             if selected == removal.emoji {
-                pages[removal.kind]?.users.removeAll { $0.id == removal.user }
+                pages[removal.kind]?.remove(removal.user)
             }
             if selected == removal.emoji, work != nil {
                 removing[removal] = .answered(refreshes: refreshes)
@@ -242,6 +296,9 @@ public final class ReactorsModel: Identifiable {
                 removing[removal] = nil
             }
         } catch {
+            guard !retired else {
+                return
+            }
             removing[removal] = nil
             if let error = error as? ReactionError, error == .Forbidden || error == .Blocked {
                 refused()
@@ -251,33 +308,113 @@ public final class ReactorsModel: Identifiable {
     }
 
     func apply(_ batch: EventBatch) {
+        guard !retired else {
+            return
+        }
+        var hydratedChannel = false
+        if !hasChannel,
+            batch.everythingChanged || batch.guildListChanged || !batch.guildsChanged.isEmpty
+                || batch.channelsChanged.values.contains(where: { $0.contains(channelId) }),
+            let channel = store.channel(id: channelId)
+        {
+            guildId = channel.guildId
+            parentId = channel.parentId
+            isThread = channel.isThread
+            hasChannel = true
+            hydratedChannel = true
+        }
         let names = { (messages: [ChannelId: Set<MessageId>]) in
             messages.values.contains { $0.contains(self.messageId) }
         }
         let reacted = names(batch.reactionsChanged)
         let deleted = names(batch.deletedMessages)
+        let permissionsChanged =
+            batch.everythingChanged
+            || batch.channelsChanged[guildId]?.contains(channelId) == true
+            || parentId.map { batch.channelsChanged[guildId]?.contains($0) == true } == true
+            || guildId.map { batch.guildsChanged.contains($0) || batch.membersChanged.contains($0) }
+                == true
+        if shouldClose(
+            for: batch, permissionsChanged: permissionsChanged, hydratedChannel: hydratedChannel)
+        {
+            tabs = []
+            selected = nil
+            restart()
+            return
+        }
+        let previewChanged =
+            messageId.rawValue == channelId.rawValue && batch.previewsChanged.contains(channelId)
         let touched =
-            batch.everythingChanged || reacted || deleted
+            permissionsChanged || reacted || previewChanged || deleted
             || names(batch.updatedMessages) || batch.windowsChanged.contains(channelId)
         guard touched else {
             return
         }
         let before = tabs
         let chosen = pill
+        let missingBefore = wasMissing
         readTabs(deleted: deleted)
         guard let now = pill else {
             // The chosen emoji left the message: the first one takes its place.
             selected = tabs.first?.id
             restart()
             if selected != nil {
-                Task { await loadMore() }
+                Task { [weak self] in await self?.loadMore() }
             }
             return
         }
-        // Reaction events name no user: one who left and one who came leave every count.
-        if now != chosen || (reacted && tabs == before) {
-            Task { await refresh() }
+        if permissionsChanged {
+            list()
         }
+        let returnedFromMissing = missingBefore && !wasMissing
+        let reconnectedPresent = batch.everythingChanged && !wasMissing
+        // Reaction events name no user: one who left and one who came leave every count.
+        // A reconnect or reload bringing the message back may also have changed who reacted.
+        if now != chosen || ((reacted || previewChanged) && tabs == before) || returnedFromMissing
+            || reconnectedPresent
+        {
+            Task { [weak self] in await self?.refresh() }
+        }
+    }
+
+    // A deleted channel, a left server, an active age gate, or lost view access takes the message
+    // along without a message-delete event of its own.
+    private func shouldClose(
+        for batch: EventBatch, permissionsChanged: Bool, hydratedChannel: Bool
+    ) -> Bool {
+        let removed =
+            batch.removedChannels.contains(channelId)
+            || parentId.map(batch.removedChannels.contains) == true
+            || guildId.map(batch.removedGuilds.contains) == true
+        if removed {
+            return true
+        }
+        if batch.everythingChanged || batch.ageGatesChanged || batch.currentUserChanged
+            || permissionsChanged || hydratedChannel
+        {
+            if isAgeGated {
+                return true
+            }
+        }
+        if batch.ready || guildId.map(batch.addedGuilds.contains) == true {
+            let down = Set(store.unavailableGuildIds())
+            let serverDown = guildId.map(down.contains) ?? false
+            let serverLeft = guildId.map { store.guild(id: $0) == nil && !down.contains($0) } ?? false
+            let channelDeleted = !serverDown && (
+                (!isThread && store.channel(id: channelId) == nil)
+                || (isThread && parentId.map { store.channel(id: $0) == nil } ?? false)
+            )
+            if serverLeft || channelDeleted {
+                return true
+            }
+        }
+        guard guildId != nil && permissionsChanged else {
+            return false
+        }
+        let channelDenied = store.channel(id: channelId).map { !store.canView($0) } ?? false
+        let parentDenied =
+            parentId.flatMap { store.permissions(channelId: $0) }?.contains(.viewChannel) == false
+        return channelDenied || parentDenied
     }
 
     private func readTabs(deleted: Bool) {
@@ -285,10 +422,18 @@ public final class ReactorsModel: Identifiable {
         if !deleted {
             let reactions = store.reactions(channelId: channelId, messageId: messageId)
             // A reload after a reconnect may let go of the message: what shows stays.
-            if reactions.isEmpty, store.messages(channelId: channelId, ids: [messageId]).isEmpty {
+            let knownPreview =
+                messageId.rawValue == channelId.rawValue && store.postPreview(postId: channelId) != nil
+            if reactions.isEmpty, store.messages(channelId: channelId, ids: [messageId]).isEmpty,
+                !knownPreview
+            {
+                wasMissing = true
                 return
             }
+            wasMissing = false
             read = ReactionPill.byCount(ReactionPill.merged(reactions))
+        } else {
+            wasMissing = false
         }
         if read != tabs {
             tabs = read
@@ -298,11 +443,14 @@ public final class ReactorsModel: Identifiable {
     // The loaded users stay while every page that was loaded is asked again: a new first page
     // says nothing of who is past it.
     private func refresh() async {
+        guard !retired else {
+            return
+        }
         guard work == nil else {
             refreshOwed = true
             return
         }
-        guard let pill else {
+        guard let pill, !pages.isEmpty else {
             return
         }
         let asked = generation
@@ -315,15 +463,16 @@ public final class ReactorsModel: Identifiable {
                 pages[kind] = nil
                 continue
             }
-            guard let held = pages[kind] else {
+            if pages[kind] == nil, kind == .burst, pill.normal > 0, pages[.normal]?.done != true {
                 continue
             }
+            let target = max(pages[kind]?.users.count ?? 0, 1)
             var fresh: Paging? = Paging()
-            while let paging = fresh, !paging.done, paging.users.count < held.users.count {
+            while let paging = fresh, !paging.done, paging.users.count < target {
                 let page = try? await account.reactors(
                     channelId: channelId, messageId: messageId, emoji: pill.emoji, kind: kind,
                     after: paging.after, limit: Self.pageSize)
-                guard asked == generation else {
+                guard !retired, asked == generation else {
                     return
                 }
                 fresh = page.map { page in
@@ -339,6 +488,7 @@ public final class ReactorsModel: Identifiable {
             }
         }
         if whole {
+            failed = false
             removing = removing.filter { removal in
                 if case .answered(let begun) = removal.value, removal.key.emoji == pill.id {
                     return begun >= number

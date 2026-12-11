@@ -319,6 +319,18 @@ struct ReactionListTests {
     }
 
     @Test
+    func aReadOnlyPillDoesNotAskForHoverReactorNames() throws {
+        list.show(rows(reactions(pill("👍", 2), adds: false, toggles: false)))
+        let thumbs = try pills(2).pills[0]
+        list.actions.rested = []
+
+        point(at: thumbs)
+
+        #expect(!list.actions.rested.contains("👍 of 2"))
+        #expect(thumbs.toolTip == nil)
+    }
+
+    @Test
     func aClickOnAPillTogglesItsReactionFromTheInlineButton() throws {
         list.show(rows(reactions(pill("👍", 2), pill("🎉", mine: true))))
         list.actions.calls = []
@@ -401,6 +413,41 @@ struct ReactionListTests {
                 pressure: 1))
 
         #expect(thumbs.menu(for: event)?.items.map(\.title) == ["Copy Text", "Mark Unread"])
+    }
+
+    @Test
+    func steadyStateReactionUpdateWithSameHeightSkipsRowRemeasurement() throws {
+        list.show(rows(reactions(pill("👍", 1), pill("🎉", 1))))
+        let heightBefore = rowHeight(2)
+        let measuredBefore = list.controller.measuredRowCount
+
+        // Same-line count update (1 -> 2) keeps row height: zero row remeasurements.
+        list.show(rows(reactions(pill("👍", 2, mine: true), pill("🎉", 1))))
+        #expect(list.controller.measuredRowCount == measuredBefore)
+        #expect(rowHeight(2) == heightBefore)
+        #expect(try pills(2).pills[0].countText == "2")
+
+        // Same-line digit-width growth (2 -> 10) keeps row height, updates pill frames in place.
+        list.show(rows(reactions(pill("👍", 10, mine: true), pill("🎉", 1))))
+        #expect(list.controller.measuredRowCount == measuredBefore)
+        #expect(rowHeight(2) == heightBefore)
+        #expect(try pills(2).pills[0].frame.width == 64)
+        #expect(try pills(2).pills[1].frame.minX == 68)
+
+        // Wrapping onto a second line changes height and remeasures that row.
+        let distinct = [
+            pill("👍", 1), pill("🎉", 1), pill("👀", 1), pill("🔥", 1), pill("❤️", 1),
+            pill("😂", 1), pill("😮", 1), pill("😢", 1), pill("👏", 1), pill("🚀", 1),
+        ]
+        list.show(rows(ReactionRow(pills: distinct, adds: true, toggles: true)))
+        #expect(list.controller.measuredRowCount == measuredBefore + 1)
+        #expect(rowHeight(2) > heightBefore)
+
+        // Removing all reactions changes height back and remeasures that row.
+        let measuredWrapped = list.controller.measuredRowCount
+        list.show(rows(nil))
+        #expect(list.controller.measuredRowCount == measuredWrapped + 1)
+        #expect(rowHeight(2) < heightBefore)
     }
 
     // MARK: The tooltip
@@ -541,9 +588,9 @@ struct ReactionListTests {
         let add = try pills(2).add
         var opened: [(point: NSPoint, view: NSView, lit: [UInt64])] = []
         list.controller.popUp = { [list] menu, point, view in
-            NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+            list.notifications.post(name: NSMenu.didBeginTrackingNotification, object: menu)
             opened.append((point, view, list.hovered))
-            NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
+            list.notifications.post(name: NSMenu.didEndTrackingNotification, object: menu)
         }
 
         add.performClick(nil)
@@ -552,6 +599,31 @@ struct ReactionListTests {
         #expect(menu.view === add)
         #expect(menu.point == NSPoint(x: 0, y: add.isFlipped ? add.bounds.maxY + 4 : -4))
         #expect(menu.lit == [2])
+    }
+
+    @Test
+    func clickingAddReactionWhileShiftIsHeldCollapsesTheBarWhileTheMenuTracks() throws {
+        let plain: [MessageAction] = [.addReaction, .more]
+        let shifted: [MessageAction] = [.copyLink, .addReaction, .more]
+        list.actions.bars[2] = (plain, shifted)
+        list.actions.quick[2] = [QuickReaction(emoji: .unicode("💯"), mine: false)]
+        list.show(rows(reactions(pill("👍"))))
+        list.shift = true
+        try list.hover(2)
+        #expect(list.bar.items.map(\.action) == shifted)
+
+        var itemsWhileOpen: [MessageAction] = []
+        list.controller.popUp = { [list] menu, _, _ in
+            list.notifications.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+            itemsWhileOpen = list.bar.items.map(\.action)
+            list.notifications.post(name: NSMenu.didEndTrackingNotification, object: menu)
+        }
+        let add = try #require(list.bar.button(.addReaction))
+        list.bar.onPress(true)
+        add.performClick(nil)
+        list.bar.onPress(false)
+
+        #expect(itemsWhileOpen == plain)
     }
 
     // MARK: System lines

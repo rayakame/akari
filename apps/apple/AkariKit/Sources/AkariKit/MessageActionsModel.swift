@@ -155,7 +155,24 @@ public final class MessageActionsModel {
     /// The hover bar's buttons, left to right; with Shift held, the official client's longer row.
     /// Empty where the row has no bar: a sending or ephemeral message, one that allows nothing.
     public func bar(for row: MessageListModel.Row, shift: Bool) -> [MessageActionItem] {
-        let offer = offer(for: row)
+        bar(from: offer(for: row).offer, shift: shift)
+    }
+
+    /// Both the hover bar's buttons and its quick reactions in one store read.
+    public func hoverBar(
+        for row: MessageListModel.Row, shift: Bool
+    ) -> (items: [MessageActionItem], quick: [QuickReaction]) {
+        let (offer, pills) = offer(for: row)
+        let items = bar(from: offer, shift: shift)
+        let quick =
+            shift
+            ? []
+            : reactions?.quick(for: row, actions: offer.actions, pills: pills, from: .hoverBar)
+                ?? []
+        return (items, quick)
+    }
+
+    private func bar(from offer: Offer, shift: Bool) -> [MessageActionItem] {
         if offer.failed {
             return Self.failedBarOrder.filter(offer.has).map { Self.item($0, in: .bar, failed: true) }
         }
@@ -182,7 +199,7 @@ public final class MessageActionsModel {
     /// What "Remove Reactions" lists: the message's emoji, each removable for everyone.
     public func removableReactions(for row: MessageListModel.Row) -> [ReactionPill] {
         let own = row.message
-        guard offer(for: row).has(.removeReactions) else {
+        guard offer(for: row).offer.has(.removeReactions) else {
             return []
         }
         return ReactionPill.merged(store.reactions(channelId: own.channelId, messageId: own.id))
@@ -233,7 +250,7 @@ public final class MessageActionsModel {
 
     /// The menu's items in the official client's groups; a separator goes between two groups.
     public func menu(for row: MessageListModel.Row) -> [[MessageActionItem]] {
-        let offer = offer(for: row)
+        let offer = offer(for: row).offer
         return Self.menuOrder.compactMap { group in
             let items = group.filter { $0 != .more && offer.has($0) }
                 .map { Self.item($0, in: .menu, failed: offer.failed) }
@@ -333,16 +350,19 @@ public final class MessageActionsModel {
     }
 
     // A thread's starter row offers nothing, as in the official client: the core says so for its IDs.
-    private func offer(for row: MessageListModel.Row) -> Offer {
+    private func offer(for row: MessageListModel.Row) -> (offer: Offer, pills: [ReactionPill]) {
         let own = row.message
         let shows = reactions?.shows ?? false
-        return Offer(
+        let pills =
+            reactions != nil
+            ? ReactionPill.merged(store.reactions(channelId: own.channelId, messageId: own.id))
+            : []
+        let offer = Offer(
             actions: store.messageActions(channelId: own.channelId, messageId: own.id),
             failed: own.delivery == .failed, hasText: row.starter == nil && !own.content.isEmpty,
             reactions: shows,
-            hasReactions: reactions != nil
-                && !ReactionPill.merged(store.reactions(channelId: own.channelId, messageId: own.id))
-                    .isEmpty)
+            hasReactions: !pills.isEmpty)
+        return (offer, pills)
     }
 
     static func item(_ action: MessageAction, in surface: Surface, failed: Bool = false) -> MessageActionItem {

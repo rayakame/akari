@@ -112,7 +112,12 @@ nonisolated final class ForumAccount: Account, @unchecked Sendable {
     override func viewChannel(channelId: ChannelId) {}
     override func setReading(channelIds: [ChannelId]) {}
 
-    override func setOpenChannels(channelIds: [ChannelId]) {}
+    /// The open channels the session told, in order.
+    let openChannels = OSAllocatedUnfairLock<[[ChannelId]]>(initialState: [])
+
+    override func setOpenChannels(channelIds: [ChannelId]) {
+        openChannels.withLock { $0.append(channelIds) }
+    }
 }
 
 nonisolated final class ForumStore: Store, @unchecked Sendable {

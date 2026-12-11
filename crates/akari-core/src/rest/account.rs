@@ -679,7 +679,7 @@ impl AccountRest {
     ) -> Result<(), RequestError> {
         let path = format!(
             "{}/@me?location={location}&type=0",
-            reactions_of(channel, message, Some(emoji))
+            reactions_of(channel, message, Some(emoji))?
         );
         let route = RouteKey::new(Method::Put, REACTION_OWN, channel.get());
         self.send(route, Waiting::Idempotent, || {
@@ -706,7 +706,7 @@ impl AccountRest {
         };
         let path = format!(
             "{}/{}/{whose}?location={location}&burst={burst}",
-            reactions_of(channel, message, Some(emoji)),
+            reactions_of(channel, message, Some(emoji))?,
             u8::from(burst)
         );
         let route = RouteKey::new(Method::Delete, template, channel.get());
@@ -725,7 +725,7 @@ impl AccountRest {
         message: MessageId,
         emoji: Option<&ReactionEmoji>,
     ) -> Result<(), RequestError> {
-        let path = reactions_of(channel, message, emoji);
+        let path = reactions_of(channel, message, emoji)?;
         let template = if emoji.is_some() {
             REACTIONS_EMOJI
         } else {
@@ -753,7 +753,7 @@ impl AccountRest {
         let after = after.map_or_else(String::new, |user| format!("&after={}", user.get()));
         let path = format!(
             "{}?limit={limit}{after}&type={}",
-            reactions_of(channel, message, Some(emoji)),
+            reactions_of(channel, message, Some(emoji))?,
             u8::from(burst)
         );
         let route = RouteKey::new(Method::Get, REACTIONS_EMOJI, channel.get());
@@ -1028,16 +1028,23 @@ pub(crate) fn uri_component(text: &str) -> String {
     encoded
 }
 
-fn reactions_of(channel: ChannelId, message: MessageId, emoji: Option<&ReactionEmoji>) -> String {
+fn reactions_of(
+    channel: ChannelId,
+    message: MessageId,
+    emoji: Option<&ReactionEmoji>,
+) -> Result<String, RequestError> {
+    if emoji.is_some_and(|emoji| !emoji.is_valid()) {
+        return Err(RequestError::InvalidRequest);
+    }
     let all = format!(
         "channels/{}/messages/{}/reactions",
         channel.get(),
         message.get()
     );
-    match emoji {
+    Ok(match emoji {
         Some(emoji) => format!("{all}/{}", reaction_segment(emoji)),
         None => all,
-    }
+    })
 }
 
 // As the official client's request line has it (from the code read, not observed): a Unicode

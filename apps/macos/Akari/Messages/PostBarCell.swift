@@ -41,6 +41,10 @@ final class PostBarCell: NSTableCellView {
         get { reactions.images }
         set { reactions.images = newValue }
     }
+    var animatesEmoji: Bool {
+        get { reactions.animatesEmoji }
+        set { reactions.animatesEmoji = newValue }
+    }
     // Injectable, so tests don't wait two seconds.
     var wait: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 

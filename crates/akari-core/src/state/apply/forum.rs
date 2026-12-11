@@ -709,6 +709,24 @@ impl State {
             .filter(|message| message.id == id)
     }
 
+    pub(super) fn fresh_preview_message(
+        &self,
+        post: ChannelId,
+        id: MessageId,
+    ) -> Option<Option<Arc<Message>>> {
+        if id.get() != post.get() {
+            return None;
+        }
+        match self.previews.messages.get(&post)? {
+            StoredPreview::Loaded {
+                message,
+                stale: false,
+            } if message.id == id => Some(Some(message.clone())),
+            StoredPreview::Deleted => Some(None),
+            _ => None,
+        }
+    }
+
     /// Queues the posts whose cards show without a first message, unless asked already or failed
     /// within the last 30 s; `true` when one was queued.
     pub(crate) fn want_post_previews(
@@ -805,10 +823,9 @@ impl State {
                     known_user(user, users)
                 }))
             });
-            if let Some(message) = &mut message
-                && !flight.reacted.is_empty()
-            {
-                reactions::react(message, &flight.reacted);
+            if let Some(message) = &mut message {
+                let reacted = (!flight.reacted.is_empty()).then_some(flight.reacted.as_slice());
+                self.reconcile_reacting_for_post_preview(*post, message, reacted);
             }
             let stored = match message {
                 Some(message) => StoredPreview::Loaded {
@@ -962,10 +979,14 @@ impl State {
         if live && let Some(PostPreview::Loaded(known)) = self.post_preview(message.channel_id) {
             first.reactions = known.own_reactions();
         }
+        let mut first = Arc::new(first);
+        if !live {
+            self.reconcile_reacting_for_post_preview(message.channel_id, &mut first, None);
+        }
         self.previews.messages.insert(
             message.channel_id,
             StoredPreview::Loaded {
-                message: Arc::new(first),
+                message: first,
                 stale: false,
             },
         );
@@ -1030,6 +1051,20 @@ impl State {
         }
     }
 
+    pub(super) fn note_missed_first_message_reactions(
+        &mut self,
+        channel: ChannelId,
+        id: MessageId,
+        changes: &[ReactionChange],
+    ) {
+        if id.get() == channel.get()
+            && self.awaits_answer(channel)
+            && let Some(flight) = self.previews.in_flight.get_mut(&channel)
+        {
+            flight.reacted.extend_from_slice(changes);
+        }
+    }
+
     // A post's card reads its window's first message when the post has no preview of its own.
     pub(super) fn react_to_first_message(
         &mut self,
@@ -1042,14 +1077,11 @@ impl State {
         if id.get() != channel.get() {
             return;
         }
-        if self.awaits_answer(channel)
-            && let Some(flight) = self.previews.in_flight.get_mut(&channel)
-        {
-            flight.reacted.extend_from_slice(changes);
-        }
+        let window_changed =
+            row_changed && self.windows.is_checked(channel, id) && self.forum_of(channel).is_some();
         let changed = match self.previews.messages.get_mut(&channel) {
             Some(StoredPreview::Loaded { message: known, .. }) => {
-                known.id == id && reactions::react(known, changes)
+                (known.id == id && reactions::react(known, changes)) || window_changed
             }
             Some(StoredPreview::Deleted) => false,
             None => row_changed && self.forum_of(channel).is_some(),

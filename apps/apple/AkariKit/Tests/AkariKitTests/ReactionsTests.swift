@@ -36,6 +36,15 @@ struct ReactionPillTests {
     }
 
     @Test
+    func pillCountSaturatesInsteadOfOverflowing() {
+        let pill = ReactionPill(emoji: .unicode("👍"), normal: .max, burst: 1, mine: false)
+        #expect(pill.count == .max)
+
+        let merged = ReactionPill.merged([reaction("👍", .max, burst: .max)])
+        #expect(merged.map(\.count) == [.max])
+    }
+
+    @Test
     func aCustomEmojiIsToldApartByItsIDAndNamedInColons() {
         let renamed = ReactionPill(emoji: custom(7, "hello"), normal: 1, mine: false)
         let pill = ReactionPill(emoji: custom(7), normal: 1, mine: false)
@@ -362,8 +371,11 @@ final class ReactionsModelTests {
         return model
     }
 
-    func people(_ names: String..., emoji: String = "👍", kind: ReactionKind = .normal) {
-        let users = names.enumerated().map { user(UInt64($0 + 2), name: $1) }
+    func people(
+        _ names: String..., emoji: String = "👍", kind: ReactionKind = .normal,
+        startingAt firstId: UInt64 = 2
+    ) {
+        let users = names.enumerated().map { user(firstId + UInt64($0), name: $1) }
         account.reactorLists.withLock {
             $0[FakeAccount.reactorsKey(.unicode(emoji), kind)] = users
         }
@@ -382,6 +394,19 @@ final class ReactionsModelTests {
 
         #expect(model.tooltip(of: shown, on: row()) == "👍 reacted by Ann, Bo, Cy, and 2 others")
         #expect(calls == [.reactors(here, it, "👍", .normal, after: nil, limit: 3)])
+    }
+
+    @Test
+    func theTooltipKeepsDistinctUsersWhoShareADisplayName() async throws {
+        react(reaction("👍", 2))
+        people("Alex", "Alex")
+        let reactions = model()
+        let shown = try pill("👍")
+
+        reactions.pointerEntered(shown, on: row())
+        try await eventually { self.tooltips == ["100 👍"] }
+
+        #expect(reactions.tooltip(of: shown, on: row()) == "👍 reacted by Alex and Alex")
     }
 
     @Test
@@ -567,7 +592,7 @@ final class ReactionsModelTests {
     func superReactionsFillTheNamesUp() async throws {
         react(reaction("👍", 1, burst: 2))
         people("Ann")
-        people("Bo", "Cy", kind: .burst)
+        people("Bo", "Cy", kind: .burst, startingAt: 3)
         let model = model()
 
         model.pointerEntered(try pill("👍"), on: row())
@@ -847,7 +872,7 @@ final class ReactionsModelTests {
     func namesAskedBeforeAChangeNeverTakeThePlaceOfThoseAskedAfterIt() async throws {
         react(reaction("👍", 1, burst: 1))
         people("Ann")
-        people("Cy", kind: .burst)
+        people("Cy", kind: .burst, startingAt: 3)
         account.holdReactors.withLock { $0 = true }
         let model = model()
         model.pointerEntered(try pill("👍"), on: row())
@@ -891,5 +916,21 @@ final class ReactionsModelTests {
         model.pointerEntered(shown, on: rows[0])
         try await eventually { self.tooltips.count == rows.count + 1 }
         #expect(calls == [.reactors(here, id(200), "👍", .normal, after: nil, limit: 3)])
+    }
+
+    @Test
+    func reactionsInAnotherChannelKeepCachedTooltipNamesHere() async throws {
+        react(reaction("👍", 1))
+        people("Ann")
+        let model = model()
+        model.pointerEntered(try pill("👍"), on: row())
+        try await eventually { !self.tooltips.isEmpty }
+        #expect(model.tooltip(of: try pill("👍"), on: row()) == "👍 reacted by Ann")
+
+        model.apply(
+            EventBatch([.messageReactionsChanged(channelId: id(99), messageId: it)]),
+            channelId: here)
+
+        #expect(model.tooltip(of: try pill("👍"), on: row()) == "👍 reacted by Ann")
     }
 }

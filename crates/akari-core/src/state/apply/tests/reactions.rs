@@ -2784,3 +2784,1022 @@ fn a_click_that_changes_nothing_after_the_requests_holds_nothing_back() {
         "taken back elsewhere"
     );
 }
+
+#[test]
+fn refresh_during_in_flight_reaction_reconciles_discord_truth_and_keeps_wish() {
+    // Scenario 1: Refresh brings Discord's confirmed reaction; old PUT failing must not roll it back.
+    let mut state = viewing(GENERAL);
+    load_page(&mut state, GENERAL, LoadKind::Latest, &[10], true);
+    let wish = click(&mut state, true);
+    assert_eq!(ask(&mut state, &wish), Some(PUT));
+    apply(&mut state, "READY", ready_value());
+
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(Snowflake::new(GENERAL), LoadKind::Refresh, 1, &mut events)
+        .unwrap();
+    let confirmed = with_reactions(message(10, GENERAL), json!([wire_reaction(UP, 1, true)]));
+    assert_eq!(
+        state.finish_load(ticket, page(&[confirmed]), true, &mut events),
+        PageOutcome::Applied
+    );
+
+    let refused = answered(&mut state, &wish, false);
+    settle(&mut state, &wish);
+    assert!(
+        !refused,
+        "Discord already confirmed the reaction on refresh"
+    );
+    assert_eq!(reactions(&state, GENERAL, 10), one(UP, 1, true));
+
+    // Scenario 2: Refresh returns me: false while PUT is still running; store must keep showing the wish.
+    let mut state = viewing(GENERAL);
+    load_page(&mut state, GENERAL, LoadKind::Latest, &[10], true);
+    let wish = click(&mut state, true);
+    assert_eq!(ask(&mut state, &wish), Some(PUT));
+    apply(&mut state, "READY", ready_value());
+
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(Snowflake::new(GENERAL), LoadKind::Refresh, 1, &mut events)
+        .unwrap();
+    assert_eq!(
+        state.finish_load(ticket, page(&[message(10, GENERAL)]), true, &mut events),
+        PageOutcome::Applied
+    );
+    assert_eq!(
+        reactions(&state, GENERAL, 10),
+        one(UP, 1, true),
+        "optimistic wish stays visible while PUT is still in flight"
+    );
+}
+
+#[test]
+fn refresh_with_owed_echo_does_not_clobber_confirmed_discord_state() {
+    let mut state = viewing(GENERAL);
+    load_page(&mut state, GENERAL, LoadKind::Latest, &[10], true);
+
+    // Click React -> PUT in flight -> click Unreact -> PUT succeeds before its echo arrives.
+    let wish = click(&mut state, true);
+    assert_eq!(ask(&mut state, &wish), Some(PUT));
+    click(&mut state, false);
+    assert!(!answered(&mut state, &wish, true));
+
+    // A stale refresh fetched before PUT landed arrives with me: false while PUT's echo is owed.
+    let mut events = Vec::new();
+    state.windows.mark_stale(&mut events);
+    let ticket = state
+        .begin_load(Snowflake::new(GENERAL), LoadKind::Refresh, 1, &mut events)
+        .unwrap();
+    assert_eq!(
+        state.finish_load(ticket, page(&[message(10, GENERAL)]), true, &mut events),
+        PageOutcome::Applied
+    );
+
+    // Discord still has the reaction, so DELETE must still be asked; if DELETE fails, store
+    // settles back to me: true and the late PUT echo is consumed cleanly.
+    assert_eq!(ask(&mut state, &wish), Some(DELETE));
+    assert!(answered(&mut state, &wish, false));
+    settle(&mut state, &wish);
+    assert_eq!(reactions(&state, GENERAL, 10), one(UP, 1, true));
+    assert_eq!(add(&mut state, GENERAL, 10, ME, UP), NOTHING);
+    assert_eq!(reactions(&state, GENERAL, 10), one(UP, 1, true));
+}
+
+#[test]
+fn finish_post_batch_reconciles_active_own_reactions() {
+    let post_data = |msg: Value| {
+        serde_json::from_str(
+            &json!({"threads": {POST.to_string(): {"first_message": msg, "owner": null}}})
+                .to_string(),
+        )
+        .unwrap()
+    };
+    let ready_with_forum = || {
+        let mut ready = ready_value();
+        let mut forum = fixture(include_str!(
+            "../../../../tests/fixtures/channel_guild_text.json"
+        ));
+        forum["id"] = FORUM.to_string().into();
+        forum["type"] = 15.into();
+        ready["guilds"][0]["channels"]
+            .as_array_mut()
+            .unwrap()
+            .push(forum);
+        let mut post = fixture(include_str!(
+            "../../../../tests/fixtures/thread_create.json"
+        ));
+        post["id"] = POST.to_string().into();
+        post["parent_id"] = FORUM.to_string().into();
+        ready["guilds"][0]["threads"]
+            .as_array_mut()
+            .unwrap()
+            .push(post);
+        ready
+    };
+
+    // Scenario A: Click before reconnect -> READY re-asks post preview -> unreacted wire response
+    // must keep the optimistic wish visible on the card.
+    let mut state = forum_post();
+    state.want_post_previews(
+        Snowflake::new(FORUM),
+        &[Snowflake::new(POST)],
+        &mut Vec::new(),
+    );
+    let (forum, batch) = state.next_post_batch().unwrap();
+    state.finish_post_batch(
+        forum,
+        &batch,
+        Some(post_data(message(POST, POST))),
+        &mut Vec::new(),
+    );
+    let (wish, _) = want(&mut state, POST, POST, UP, true);
+    let wish = wish.unwrap();
+    assert_eq!(ask(&mut state, &wish), Some(PUT));
+    apply(&mut state, "READY", ready_with_forum());
+    let (forum, batch) = state.next_post_batch().unwrap();
+    state.finish_post_batch(
+        forum,
+        &batch,
+        Some(post_data(message(POST, POST))),
+        &mut Vec::new(),
+    );
+    assert_eq!(
+        card(&state),
+        one(UP, 1, true),
+        "optimistic card reaction stays across post-data refresh"
+    );
+
+    // Scenario B: Same setup, wire post-data returns confirmed me: true -> PUT failure must keep it.
+    let mut state = forum_post();
+    state.want_post_previews(
+        Snowflake::new(FORUM),
+        &[Snowflake::new(POST)],
+        &mut Vec::new(),
+    );
+    let (forum, batch) = state.next_post_batch().unwrap();
+    state.finish_post_batch(
+        forum,
+        &batch,
+        Some(post_data(message(POST, POST))),
+        &mut Vec::new(),
+    );
+    let (wish, _) = want(&mut state, POST, POST, UP, true);
+    let wish = wish.unwrap();
+    assert_eq!(ask(&mut state, &wish), Some(PUT));
+    apply(&mut state, "READY", ready_with_forum());
+    let (forum, batch) = state.next_post_batch().unwrap();
+    let confirmed = with_reactions(message(POST, POST), json!([wire_reaction(UP, 1, true)]));
+    state.finish_post_batch(forum, &batch, Some(post_data(confirmed)), &mut Vec::new());
+    assert!(!answered(&mut state, &wish, false));
+    settle(&mut state, &wish);
+    assert_eq!(
+        card(&state),
+        one(UP, 1, true),
+        "confirmed card reaction survives old PUT failure"
+    );
+
+    // Scenario C: Click while post-data is in flight (reacted is Some) -> unreacted wire response ->
+    // PUT failure must roll back to empty (own.discord not polluted by reacted).
+    let mut state = forum_post();
+    state.want_post_previews(
+        Snowflake::new(FORUM),
+        &[Snowflake::new(POST)],
+        &mut Vec::new(),
+    );
+    let (forum, batch) = state.next_post_batch().unwrap();
+    state.finish_post_batch(
+        forum,
+        &batch,
+        Some(post_data(message(POST, POST))),
+        &mut Vec::new(),
+    );
+    apply(&mut state, "READY", ready_with_forum());
+    let (forum, batch) = state.next_post_batch().unwrap();
+    let (wish, _) = want(&mut state, POST, POST, UP, true);
+    let wish = wish.unwrap();
+    assert_eq!(ask(&mut state, &wish), Some(PUT));
+    state.finish_post_batch(
+        forum,
+        &batch,
+        Some(post_data(message(POST, POST))),
+        &mut Vec::new(),
+    );
+    assert_eq!(card(&state), one(UP, 1, true));
+    assert!(answered(&mut state, &wish, false));
+    settle(&mut state, &wish);
+    assert_eq!(
+        card(&state),
+        [],
+        "refused click reverts when wire post-data did not confirm it"
+    );
+}
+
+#[test]
+fn optimistic_reaction_during_in_flight_page_load_does_not_clobber_discord_truth() {
+    // Optimistic React while a Latest page load is in flight: Missed::Reacted replays onto the
+    // page copy, but raw wire me: false must keep own.discord false so a refused PUT rolls back.
+    let mut state = viewing(GENERAL);
+    load_page(&mut state, GENERAL, LoadKind::Latest, &[10], true);
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(Snowflake::new(GENERAL), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    let wish = click(&mut state, true);
+    assert_eq!(ask(&mut state, &wish), Some(PUT));
+
+    assert_eq!(
+        state.finish_load(ticket, page(&[message(10, GENERAL)]), true, &mut events),
+        PageOutcome::Applied
+    );
+    assert_eq!(reactions(&state, GENERAL, 10), one(UP, 1, true));
+
+    assert!(
+        answered(&mut state, &wish, false),
+        "refused PUT must not be swallowed after Missed::Reacted replay"
+    );
+    settle(&mut state, &wish);
+    assert_eq!(reactions(&state, GENERAL, 10), []);
+
+    // Symmetric case: optimistic Unreact during in-flight load whose DELETE fails must roll back.
+    let mut state = viewing(GENERAL);
+    let confirmed = with_reactions(message(10, GENERAL), json!([wire_reaction(UP, 1, true)]));
+    let mut events = Vec::new();
+    let initial = state
+        .begin_load(Snowflake::new(GENERAL), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    state.finish_load(
+        initial,
+        page(std::slice::from_ref(&confirmed)),
+        true,
+        &mut events,
+    );
+    assert_eq!(reactions(&state, GENERAL, 10), one(UP, 1, true));
+
+    let ticket = state
+        .begin_load(Snowflake::new(GENERAL), LoadKind::Latest, 2, &mut events)
+        .unwrap();
+    let wish = click(&mut state, false);
+    assert_eq!(ask(&mut state, &wish), Some(DELETE));
+
+    assert_eq!(
+        state.finish_load(ticket, page(&[confirmed]), true, &mut events),
+        PageOutcome::Applied
+    );
+    assert_eq!(reactions(&state, GENERAL, 10), []);
+
+    assert!(
+        answered(&mut state, &wish, false),
+        "refused DELETE must not be swallowed after Missed::Reacted replay"
+    );
+    settle(&mut state, &wish);
+    assert_eq!(reactions(&state, GENERAL, 10), one(UP, 1, true));
+}
+
+#[test]
+fn reconcile_guards_preserve_discord_truth_for_echoed_and_owed_reactions() {
+    // 1. Page-load refresh while asked.echoed == true (and owed is empty): stale wire me: false
+    // must not overwrite own.discord, so a follow-up Unreact still asks DELETE and rolls back to
+    // me: true if DELETE fails.
+    let mut state = viewing(GENERAL);
+    load_page(&mut state, GENERAL, LoadKind::Latest, &[10], true);
+    let wish = click(&mut state, true);
+    assert_eq!(ask(&mut state, &wish), Some(PUT));
+    assert_eq!(add(&mut state, GENERAL, 10, ME, UP), NOTHING);
+    click(&mut state, false);
+    assert_eq!(reactions(&state, GENERAL, 10), []);
+
+    let mut events = Vec::new();
+    state.windows.mark_stale(&mut events);
+    let ticket = state
+        .begin_load(Snowflake::new(GENERAL), LoadKind::Refresh, 1, &mut events)
+        .unwrap();
+    assert_eq!(
+        state.finish_load(ticket, page(&[message(10, GENERAL)]), true, &mut events),
+        PageOutcome::Applied
+    );
+
+    assert!(!answered(&mut state, &wish, true));
+    assert_eq!(ask(&mut state, &wish), Some(DELETE));
+    assert!(answered(&mut state, &wish, false));
+    settle(&mut state, &wish);
+    assert_eq!(reactions(&state, GENERAL, 10), one(UP, 1, true));
+
+    let post_data = |msg: Value| {
+        serde_json::from_str(
+            &json!({"threads": {POST.to_string(): {"first_message": msg, "owner": null}}})
+                .to_string(),
+        )
+        .unwrap()
+    };
+
+    // 2a. Post-preview batch with reacted == None while !own.owed.is_empty(): stale wire me: false
+    // must preserve own.discord = true.
+    let mut state = forum_post();
+    state.open_forum(None, &mut Vec::new());
+    state.view_channel(Snowflake::new(POST), &mut Vec::new());
+    apply(&mut state, "MESSAGE_CREATE", message(POST, POST));
+    let (wish, _) = want(&mut state, POST, POST, UP, true);
+    let wish = wish.unwrap();
+    assert_eq!(ask(&mut state, &wish), Some(PUT));
+    assert!(!answered(&mut state, &wish, true));
+    let _ = want(&mut state, POST, POST, UP, false);
+    state.windows.drop_channel(Snowflake::new(POST));
+    assert!(state.post_preview(Snowflake::new(POST)).is_none());
+
+    state.open_forum(Some(Snowflake::new(FORUM)), &mut Vec::new());
+    assert!(state.want_post_previews(
+        Snowflake::new(FORUM),
+        &[Snowflake::new(POST)],
+        &mut Vec::new(),
+    ));
+    let (forum, batch) = state.next_post_batch().unwrap();
+    state.finish_post_batch(
+        forum,
+        &batch,
+        Some(post_data(message(POST, POST))),
+        &mut Vec::new(),
+    );
+    assert_eq!(ask(&mut state, &wish), Some(DELETE));
+    assert!(answered(&mut state, &wish, false));
+    settle(&mut state, &wish);
+    assert_eq!(card(&state), one(UP, 1, true));
+
+    // 2b. Same-session post-preview batch with reacted == None while asked.echoed == true (and
+    // owed is empty): stale wire me: false must preserve own.discord = true.
+    let mut state = forum_post();
+    state.open_forum(None, &mut Vec::new());
+    state.view_channel(Snowflake::new(POST), &mut Vec::new());
+    apply(&mut state, "MESSAGE_CREATE", message(POST, POST));
+    let (wish, _) = want(&mut state, POST, POST, UP, true);
+    let wish = wish.unwrap();
+    assert_eq!(ask(&mut state, &wish), Some(PUT));
+    assert_eq!(add(&mut state, POST, POST, ME, UP), NOTHING);
+    let _ = want(&mut state, POST, POST, UP, false);
+    state.windows.drop_channel(Snowflake::new(POST));
+    assert!(state.post_preview(Snowflake::new(POST)).is_none());
+
+    state.open_forum(Some(Snowflake::new(FORUM)), &mut Vec::new());
+    assert!(state.want_post_previews(
+        Snowflake::new(FORUM),
+        &[Snowflake::new(POST)],
+        &mut Vec::new(),
+    ));
+    let (forum, batch) = state.next_post_batch().unwrap();
+    state.finish_post_batch(
+        forum,
+        &batch,
+        Some(post_data(message(POST, POST))),
+        &mut Vec::new(),
+    );
+    assert!(!answered(&mut state, &wish, true));
+    assert_eq!(ask(&mut state, &wish), Some(DELETE));
+    assert!(answered(&mut state, &wish, false));
+    settle(&mut state, &wish);
+    assert_eq!(card(&state), one(UP, 1, true));
+}
+
+#[test]
+fn stale_in_flight_load_after_gateway_reaction_and_toggle_does_not_swallow_refusal() {
+    let page_of = |items: &[Value]| -> Vec<crate::model::Message> {
+        items
+            .iter()
+            .map(|value| serde_json::from_str(&serde_json::to_string(value).unwrap()).unwrap())
+            .collect()
+    };
+
+    // 1. In-flight Latest load snapshots me: false; gateway ADD + optimistic Unreact arrive before
+    // the page lands; refusing DELETE must not be swallowed.
+    let mut state = viewing(GENERAL);
+    apply(&mut state, "MESSAGE_CREATE", message(10, GENERAL));
+    let ticket = state
+        .begin_load(
+            Snowflake::new(GENERAL),
+            LoadKind::Latest,
+            1,
+            &mut Vec::new(),
+        )
+        .unwrap();
+    add(&mut state, GENERAL, 10, ME, UP);
+    assert_eq!(reactions(&state, GENERAL, 10), one(UP, 1, true));
+
+    let (wish, _) = want(&mut state, GENERAL, 10, UP, false);
+    let wish = wish.unwrap();
+    assert_eq!(ask(&mut state, &wish), Some(DELETE));
+    assert_eq!(reactions(&state, GENERAL, 10), []);
+
+    state.finish_load(
+        ticket,
+        page_of(&[message(10, GENERAL)]),
+        true,
+        &mut Vec::new(),
+    );
+
+    assert!(answered(&mut state, &wish, false));
+    settle(&mut state, &wish);
+    assert_eq!(reactions(&state, GENERAL, 10), one(UP, 1, true));
+
+    // 2. Symmetric case: initial me: true -> in-flight load captures me: true -> gateway REMOVE ->
+    // optimistic React -> stale page lands -> refusing PUT must roll back to [].
+    let mut state = viewing(GENERAL);
+    let mut with_up = message(10, GENERAL);
+    with_up["reactions"] = json!([{
+        "emoji": {"id": null, "name": UP},
+        "count": 1,
+        "count_details": {"burst": 0, "normal": 1},
+        "me": true,
+        "me_burst": false,
+        "burst_colors": [],
+    }]);
+    let initial = state
+        .begin_load(
+            Snowflake::new(GENERAL),
+            LoadKind::Latest,
+            1,
+            &mut Vec::new(),
+        )
+        .unwrap();
+    state.finish_load(initial, page_of(&[with_up.clone()]), true, &mut Vec::new());
+    let ticket = state
+        .begin_load(
+            Snowflake::new(GENERAL),
+            LoadKind::Latest,
+            2,
+            &mut Vec::new(),
+        )
+        .unwrap();
+    remove(&mut state, GENERAL, 10, ME, UP);
+    assert_eq!(reactions(&state, GENERAL, 10), []);
+
+    let (wish, _) = want(&mut state, GENERAL, 10, UP, true);
+    let wish = wish.unwrap();
+    assert_eq!(ask(&mut state, &wish), Some(PUT));
+    assert_eq!(reactions(&state, GENERAL, 10), one(UP, 1, true));
+
+    state.finish_load(ticket, page_of(&[with_up]), true, &mut Vec::new());
+
+    assert!(answered(&mut state, &wish, false));
+    settle(&mut state, &wish);
+    assert_eq!(reactions(&state, GENERAL, 10), []);
+
+    // 3. Post-READY stale Refresh: another user's reaction (mine: false) must not prevent a
+    // pre-READY PUT from syncing wire truth, while an own gateway ADD + Unreact during the refresh
+    // must keep its live discord truth.
+    let mut state = viewing(GENERAL);
+    let initial = state
+        .begin_load(
+            Snowflake::new(GENERAL),
+            LoadKind::Latest,
+            1,
+            &mut Vec::new(),
+        )
+        .unwrap();
+    state.finish_load(
+        initial,
+        page_of(&[message(10, GENERAL)]),
+        true,
+        &mut Vec::new(),
+    );
+    let (pre_ready, _) = want(&mut state, GENERAL, 10, UP, true);
+    let pre_ready = pre_ready.unwrap();
+    assert_eq!(ask(&mut state, &pre_ready), Some(PUT));
+
+    apply(&mut state, "READY", ready_value());
+    let refresh = state
+        .begin_load(
+            Snowflake::new(GENERAL),
+            LoadKind::Refresh,
+            2,
+            &mut Vec::new(),
+        )
+        .unwrap();
+    // Another user reacts with FIRE while the refresh is in flight.
+    add(&mut state, GENERAL, 10, MIRA, FIRE);
+    // Own device adds HEART, then user optimistically unreacts HEART.
+    let heart = "\u{2764}\u{fe0f}";
+    add(&mut state, GENERAL, 10, ME, heart);
+    let (during_refresh, _) = want(&mut state, GENERAL, 10, heart, false);
+    let during_refresh = during_refresh.unwrap();
+    assert_eq!(ask(&mut state, &during_refresh), Some(DELETE));
+
+    // Stale refresh page has UP (me: true, already landed pre-READY) and neither FIRE nor HEART.
+    let mut refreshed = message(10, GENERAL);
+    refreshed["reactions"] = json!([{
+        "emoji": {"id": null, "name": UP},
+        "count": 1,
+        "count_details": {"burst": 0, "normal": 1},
+        "me": true,
+        "me_burst": false,
+        "burst_colors": [],
+    }]);
+    state.finish_load(refresh, page_of(&[refreshed]), true, &mut Vec::new());
+
+    // Pre-READY UP synced to me: true from wire (next() is None, so answered(_, false) returns false).
+    assert!(!answered(&mut state, &pre_ready, false));
+    settle(&mut state, &pre_ready);
+    // HEART kept its live discord = true, so DELETE refusal is reported and rolls back to HEART.
+    assert!(answered(&mut state, &during_refresh, false));
+    settle(&mut state, &during_refresh);
+    let shown_now = reactions(&state, GENERAL, 10);
+    assert!(
+        shown_now
+            .iter()
+            .any(|(emoji, count, _, me, _)| emoji == heart && *count == 1 && *me),
+        "{shown_now:?}"
+    );
+}
+
+#[test]
+fn optimistic_reactions_and_other_emojis_do_not_pollute_missed_or_block_preview_sync() {
+    let page_of = |items: &[Value]| -> Vec<crate::model::Message> {
+        items
+            .iter()
+            .map(|value| serde_json::from_str(&serde_json::to_string(value).unwrap()).unwrap())
+            .collect()
+    };
+
+    // 1. Optimistic click during an in-flight stale Refresh must not pollute window.missed or
+    // block sync_discord from adopting wire me: true when the HTTP request later fails.
+    let mut state = viewing(GENERAL);
+    load_page(&mut state, GENERAL, LoadKind::Latest, &[10], true);
+    state.windows.mark_stale(&mut Vec::new());
+    let refresh = state
+        .begin_load(
+            Snowflake::new(GENERAL),
+            LoadKind::Refresh,
+            2,
+            &mut Vec::new(),
+        )
+        .unwrap();
+    let (wish, _) = want(&mut state, GENERAL, 10, UP, true);
+    let wish = wish.unwrap();
+    assert_eq!(ask(&mut state, &wish), Some(PUT));
+
+    let mut with_up = message(10, GENERAL);
+    with_up["reactions"] = json!([{
+        "emoji": {"id": null, "name": UP},
+        "count": 1,
+        "count_details": {"burst": 0, "normal": 1},
+        "me": true,
+        "me_burst": false,
+        "burst_colors": [],
+    }]);
+    state.finish_load(refresh, page_of(&[with_up]), true, &mut Vec::new());
+
+    // Wire had me: true -> sync_discord adopted true -> refusal of PUT is harmless and settles to UP.
+    assert!(!answered(&mut state, &wish, false));
+    settle(&mut state, &wish);
+    assert_eq!(reactions(&state, GENERAL, 10), one(UP, 1, true));
+
+    // 2. Forum post preview: another user's FIRE reaction arriving while the preview batch is in
+    // flight must not block sync_discord for an active UP reaction on the same post.
+    let post_data = |msg: Value| {
+        serde_json::from_str(
+            &json!({"threads": {POST.to_string(): {"first_message": msg, "owner": null}}})
+                .to_string(),
+        )
+        .unwrap()
+    };
+    let ready_with_forum = || {
+        let mut ready = ready_value();
+        let mut forum = fixture(include_str!(
+            "../../../../tests/fixtures/channel_guild_text.json"
+        ));
+        forum["id"] = FORUM.to_string().into();
+        forum["type"] = 15.into();
+        ready["guilds"][0]["channels"]
+            .as_array_mut()
+            .unwrap()
+            .push(forum);
+        let mut post = fixture(include_str!(
+            "../../../../tests/fixtures/thread_create.json"
+        ));
+        post["id"] = POST.to_string().into();
+        post["parent_id"] = FORUM.to_string().into();
+        ready["guilds"][0]["threads"]
+            .as_array_mut()
+            .unwrap()
+            .push(post);
+        ready
+    };
+    let mut state = forum_post();
+    state.want_post_previews(
+        Snowflake::new(FORUM),
+        &[Snowflake::new(POST)],
+        &mut Vec::new(),
+    );
+    let (forum, batch) = state.next_post_batch().unwrap();
+    state.finish_post_batch(
+        forum,
+        &batch,
+        Some(post_data(message(POST, POST))),
+        &mut Vec::new(),
+    );
+    apply(&mut state, "READY", ready_with_forum());
+    let (forum, batch) = state.next_post_batch().unwrap();
+    let (wish, _) = want(&mut state, POST, POST, UP, true);
+    let wish = wish.unwrap();
+    assert_eq!(ask(&mut state, &wish), Some(PUT));
+    // Another user reacts with FIRE while the preview batch is in flight.
+    add(&mut state, POST, POST, MIRA, FIRE);
+
+    let mut post_with_up = message(POST, POST);
+    post_with_up["reactions"] = json!([{
+        "emoji": {"id": null, "name": UP},
+        "count": 1,
+        "count_details": {"burst": 0, "normal": 1},
+        "me": true,
+        "me_burst": false,
+        "burst_colors": [],
+    }]);
+    state.finish_post_batch(
+        forum,
+        &batch,
+        Some(post_data(post_with_up)),
+        &mut Vec::new(),
+    );
+
+    assert!(!answered(&mut state, &wish, false));
+    settle(&mut state, &wish);
+    let shown_card = card(&state);
+    assert!(
+        shown_card
+            .iter()
+            .any(|(emoji, count, _, me, _)| emoji == UP && *count == 1 && *me),
+        "{shown_card:?}"
+    );
+}
+
+#[test]
+fn cross_session_ready_allows_post_ready_refresh_to_sync_echoed_asked_reaction() {
+    // Session 1: PUT echoed (own.discord = true), user clicks unreact (want = remove), HTTP answer
+    // still in flight when session disconnects and READY arrives. While offline, another device
+    // removed UP so the post-READY refresh returns me: false. Post-READY refresh must sync
+    // own.discord = false so no redundant DELETE is needed once PUT answers.
+    let mut state = viewing(GENERAL);
+    load_page(&mut state, GENERAL, LoadKind::Latest, &[10], true);
+    let (wish, _) = want(&mut state, GENERAL, 10, UP, true);
+    let wish = wish.unwrap();
+    assert_eq!(ask(&mut state, &wish), Some(PUT));
+    assert_eq!(add(&mut state, GENERAL, 10, ME, UP), NOTHING);
+    let _ = want(&mut state, GENERAL, 10, UP, false);
+
+    apply(&mut state, "READY", ready_value());
+    let refresh = state
+        .begin_load(
+            Snowflake::new(GENERAL),
+            LoadKind::Refresh,
+            2,
+            &mut Vec::new(),
+        )
+        .unwrap();
+    state.finish_load(
+        refresh,
+        page(&[message(10, GENERAL)]),
+        true,
+        &mut Vec::new(),
+    );
+
+    assert!(!answered(&mut state, &wish, true));
+    assert_eq!(ask(&mut state, &wish), None);
+    settle(&mut state, &wish);
+    assert_eq!(reactions(&state, GENERAL, 10), []);
+}
+
+#[test]
+fn search_first_message_reconciles_active_own_reactions() {
+    let mut state = forum_post();
+    apply(&mut state, "MESSAGE_CREATE", message(POST, POST));
+    let (wish, _) = want(&mut state, POST, POST, UP, true);
+    let wish = wish.unwrap();
+    assert_eq!(ask(&mut state, &wish), Some(PUT));
+    assert_eq!(card(&state), one(UP, 1, true));
+
+    // A forum search brings the post's first message without UP yet (me: false): optimistic wish
+    // must stay visible on the card while PUT is in flight.
+    let mut thread = fixture(include_str!(
+        "../../../../tests/fixtures/thread_create.json"
+    ));
+    thread["id"] = POST.to_string().into();
+    thread["parent_id"] = FORUM.to_string().into();
+    let results: crate::model::ThreadSearchResults = serde_json::from_str(
+        &json!({
+            "threads": [thread],
+            "members": [],
+            "first_messages": [message(POST, POST)],
+            "has_more": false,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let generation = state.generation();
+    state.keep_found_threads(results, generation, &mut Vec::new());
+
+    assert_eq!(card(&state), one(UP, 1, true));
+    assert!(answered(&mut state, &wish, false));
+    settle(&mut state, &wish);
+    assert_eq!(card(&state), []);
+}
+
+#[test]
+fn dropped_redundant_refresh_does_not_reconcile_active_own_reactions() {
+    let mut state = viewing(GENERAL);
+    load_page(&mut state, GENERAL, LoadKind::Latest, &[10], true);
+    let (wish, _) = want(&mut state, GENERAL, 10, UP, true);
+    let wish = wish.unwrap();
+    assert_eq!(ask(&mut state, &wish), Some(PUT));
+
+    apply(&mut state, "READY", ready_value());
+    let first_refresh = state
+        .begin_load(
+            Snowflake::new(GENERAL),
+            LoadKind::Refresh,
+            2,
+            &mut Vec::new(),
+        )
+        .unwrap();
+    let redundant_refresh = state
+        .begin_load(
+            Snowflake::new(GENERAL),
+            LoadKind::Refresh,
+            3,
+            &mut Vec::new(),
+        )
+        .unwrap();
+
+    // First refresh lands with me: true and clears staleness, syncing own.discord = true.
+    let mut with_up = message(10, GENERAL);
+    with_up["reactions"] = json!([{
+        "emoji": {"id": null, "name": UP},
+        "count": 1,
+        "count_details": {"burst": 0, "normal": 1},
+        "me": true,
+        "me_burst": false,
+        "burst_colors": [],
+    }]);
+    state.finish_load(first_refresh, page(&[with_up]), true, &mut Vec::new());
+
+    // Second (redundant) refresh arrives with stale me: false after window is no longer stale:
+    // it must be dropped without reverting own.discord back to false.
+    state.finish_load(
+        redundant_refresh,
+        page(&[message(10, GENERAL)]),
+        true,
+        &mut Vec::new(),
+    );
+
+    assert!(!answered(&mut state, &wish, false));
+    settle(&mut state, &wish);
+    assert_eq!(reactions(&state, GENERAL, 10), one(UP, 1, true));
+}
+
+#[test]
+fn remove_emoji_and_remove_all_during_stale_refresh_protect_live_discord_truth() {
+    let reaction_json = |name: &str, me: bool| {
+        json!({
+            "emoji": {"id": null, "name": name},
+            "count": 1,
+            "count_details": {"burst": 0, "normal": 1},
+            "me": me,
+            "me_burst": false,
+            "burst_colors": [],
+        })
+    };
+
+    // 1. RemoveEmoji(UP) during a stale Refresh prevents stale wire UP (me: true) from
+    // overwriting live UP (discord = false), while still allowing FIRE to sync from wire.
+    let mut state = viewing(GENERAL);
+    let mut initial = message(10, GENERAL);
+    initial["reactions"] = json!([reaction_json(UP, true)]);
+    let load = state
+        .begin_load(
+            Snowflake::new(GENERAL),
+            LoadKind::Latest,
+            1,
+            &mut Vec::new(),
+        )
+        .unwrap();
+    state.finish_load(load, page(&[initial.clone()]), true, &mut Vec::new());
+
+    apply(&mut state, "READY", ready_value());
+    let refresh = state
+        .begin_load(
+            Snowflake::new(GENERAL),
+            LoadKind::Refresh,
+            2,
+            &mut Vec::new(),
+        )
+        .unwrap();
+
+    // Moderator sweeps UP while refresh is in flight; user then clicks UP and FIRE.
+    apply(
+        &mut state,
+        "MESSAGE_REACTION_REMOVE_EMOJI",
+        json!({
+            "channel_id": GENERAL.to_string(),
+            "message_id": "10",
+            "emoji": {"id": null, "name": UP},
+        }),
+    );
+    let (up_wish, _) = want(&mut state, GENERAL, 10, UP, true);
+    let up_wish = up_wish.unwrap();
+    assert_eq!(ask(&mut state, &up_wish), Some(PUT));
+    let (fire_wish, _) = want(&mut state, GENERAL, 10, FIRE, true);
+    let fire_wish = fire_wish.unwrap();
+    assert_eq!(ask(&mut state, &fire_wish), Some(PUT));
+
+    // Stale refresh page predates RemoveEmoji(UP) and also carries FIRE (me: true).
+    let mut stale_page = message(10, GENERAL);
+    stale_page["reactions"] = json!([reaction_json(UP, true), reaction_json(FIRE, true)]);
+    state.finish_load(refresh, page(&[stale_page]), true, &mut Vec::new());
+
+    // UP was swept live so PUT refusal rolls back UP; FIRE was unaffected and synced me: true.
+    assert!(answered(&mut state, &up_wish, false));
+    settle(&mut state, &up_wish);
+    assert!(!answered(&mut state, &fire_wish, false));
+    settle(&mut state, &fire_wish);
+    assert_eq!(reactions(&state, GENERAL, 10), one(FIRE, 1, true));
+
+    // 2. RemoveAll during a stale Refresh prevents stale wire UP (me: true) from overwriting
+    // live UP (discord = false).
+    let mut state = viewing(GENERAL);
+    let load = state
+        .begin_load(
+            Snowflake::new(GENERAL),
+            LoadKind::Latest,
+            1,
+            &mut Vec::new(),
+        )
+        .unwrap();
+    state.finish_load(load, page(&[initial.clone()]), true, &mut Vec::new());
+
+    apply(&mut state, "READY", ready_value());
+    let refresh = state
+        .begin_load(
+            Snowflake::new(GENERAL),
+            LoadKind::Refresh,
+            2,
+            &mut Vec::new(),
+        )
+        .unwrap();
+    apply(
+        &mut state,
+        "MESSAGE_REACTION_REMOVE_ALL",
+        json!({
+            "channel_id": GENERAL.to_string(),
+            "message_id": "10",
+        }),
+    );
+    let (up_wish, _) = want(&mut state, GENERAL, 10, UP, true);
+    let up_wish = up_wish.unwrap();
+    assert_eq!(ask(&mut state, &up_wish), Some(PUT));
+
+    state.finish_load(refresh, page(&[initial]), true, &mut Vec::new());
+
+    assert!(answered(&mut state, &up_wish, false));
+    settle(&mut state, &up_wish);
+    assert_eq!(reactions(&state, GENERAL, 10), []);
+}
+
+#[test]
+fn fill_from_cache_projects_active_optimistic_reactions_without_syncing_discord() {
+    let mut state = forum_post();
+    let wire_starter: crate::model::Message =
+        serde_json::from_str(&message(POST, POST).to_string()).unwrap();
+    apply(&mut state, "MESSAGE_CREATE", message(POST, POST));
+    let cached_msg = Arc::new(crate::state::Message::from_wire(wire_starter, &mut |u| {
+        Arc::new(crate::state::User::from_wire(u))
+    }));
+
+    // User clicks UP on the forum card while POST's window is empty and loading from disk cache.
+    let ticket = state
+        .begin_load(Snowflake::new(POST), LoadKind::Latest, 1, &mut Vec::new())
+        .unwrap();
+    let (wish, _) = want(&mut state, POST, POST, UP, true);
+    let wish = wish.unwrap();
+    assert_eq!(ask(&mut state, &wish), Some(PUT));
+
+    let cached = crate::state::CachedMessages {
+        messages: vec![cached_msg],
+        targets: Default::default(),
+    };
+    state.fill_from_cache(ticket, cached, &mut Vec::new());
+
+    // The window copy loaded from disk must carry the active optimistic wish.
+    let window_msg = state
+        .windows
+        .message(Snowflake::new(POST), Snowflake::new(POST))
+        .expect("cached starter in window");
+    assert_eq!(shown(window_msg.reactions()), one(UP, 1, true));
+
+    // Refusing the wish must still roll back cleanly (discord state was not mutated by cache).
+    assert!(answered(&mut state, &wish, false));
+    settle(&mut state, &wish);
+    assert_eq!(reactions(&state, POST, POST), []);
+}
+
+#[test]
+fn reactions_prefer_fresh_or_deleted_forum_preview_over_unchecked_window_copy() {
+    let mut state = forum_post();
+    state.view_channel(Snowflake::new(POST), &mut Vec::new());
+    let ticket = state
+        .begin_load(Snowflake::new(POST), LoadKind::Latest, 1, &mut Vec::new())
+        .unwrap();
+    let mut starter_with_up = message(POST, POST);
+    starter_with_up["reactions"] = json!([{
+        "emoji": {"id": null, "name": UP},
+        "count": 1,
+        "count_details": {"burst": 0, "normal": 1},
+        "me": false,
+        "me_burst": false,
+        "burst_colors": [],
+    }]);
+    state.finish_load(
+        ticket,
+        page(&[starter_with_up, message(POST + 1, POST)]),
+        true,
+        &mut Vec::new(),
+    );
+    assert_eq!(reactions(&state, POST, POST), one(UP, 1, false));
+
+    // Reconnect + partial refresh of only newer replies leaves POST unchecked while !is_stale.
+    state.windows.mark_stale(&mut Vec::new());
+    let refresh = state
+        .begin_load(Snowflake::new(POST), LoadKind::Refresh, 2, &mut Vec::new())
+        .unwrap();
+    state.finish_load(
+        refresh,
+        page(&[message(POST + 1, POST)]),
+        false,
+        &mut Vec::new(),
+    );
+    assert!(!state.windows.is_stale(Snowflake::new(POST)));
+
+    // 1. A fresh post-data preview with FIRE wins over the unchecked window copy's UP.
+    state.want_post_previews(
+        Snowflake::new(FORUM),
+        &[Snowflake::new(POST)],
+        &mut Vec::new(),
+    );
+    let (forum_id, batch) = state.next_post_batch().expect("fresh preview requested");
+    let mut fresh_starter = message(POST, POST);
+    fresh_starter["reactions"] = json!([{
+        "emoji": {"id": null, "name": FIRE},
+        "count": 2,
+        "count_details": {"burst": 0, "normal": 2},
+        "me": false,
+        "me_burst": false,
+        "burst_colors": [],
+    }]);
+    let answer: crate::model::PostData = serde_json::from_str(
+        &json!({"threads": {POST.to_string(): {"first_message": fresh_starter, "owner": null}}})
+            .to_string(),
+    )
+    .unwrap();
+    state.finish_post_batch(forum_id, &batch, Some(answer), &mut Vec::new());
+    assert_eq!(reactions(&state, POST, POST), one(FIRE, 2, false));
+
+    // 2. If the starter is deleted in previews, reactions returns empty rather than unchecked UP.
+    let mut state2 = forum_post();
+    state2.view_channel(Snowflake::new(POST), &mut Vec::new());
+    let ticket2 = state2
+        .begin_load(Snowflake::new(POST), LoadKind::Latest, 1, &mut Vec::new())
+        .unwrap();
+    let mut starter2 = message(POST, POST);
+    starter2["reactions"] = json!([{
+        "emoji": {"id": null, "name": UP},
+        "count": 1,
+        "count_details": {"burst": 0, "normal": 1},
+        "me": false,
+        "me_burst": false,
+        "burst_colors": [],
+    }]);
+    state2.finish_load(
+        ticket2,
+        page(&[starter2, message(POST + 1, POST)]),
+        true,
+        &mut Vec::new(),
+    );
+    state2.windows.mark_stale(&mut Vec::new());
+    let refresh2 = state2
+        .begin_load(Snowflake::new(POST), LoadKind::Refresh, 2, &mut Vec::new())
+        .unwrap();
+    state2.finish_load(
+        refresh2,
+        page(&[message(POST + 1, POST)]),
+        false,
+        &mut Vec::new(),
+    );
+    state2.want_post_previews(
+        Snowflake::new(FORUM),
+        &[Snowflake::new(POST)],
+        &mut Vec::new(),
+    );
+    let (forum_id2, batch2) = state2.next_post_batch().expect("fresh preview requested");
+    let deleted_answer: crate::model::PostData = serde_json::from_str(
+        &json!({"threads": {POST.to_string(): {"first_message": null, "owner": null}}}).to_string(),
+    )
+    .unwrap();
+    state2.finish_post_batch(forum_id2, &batch2, Some(deleted_answer), &mut Vec::new());
+    assert_eq!(reactions(&state2, POST, POST), []);
+}

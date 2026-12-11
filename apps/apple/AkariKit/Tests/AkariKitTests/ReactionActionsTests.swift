@@ -210,4 +210,26 @@ final class ReactionActionsTests {
 
         #expect(failures == [.init(title: "Couldn't Remove Reactions", message: text)])
     }
+
+    @Test
+    func hoverBarMatchesBarAndQuickReactionsWithOneStoreRead() {
+        let actions = model()
+        let allowed = row(reacting())
+        let denied = row(MessageActions(
+            reply: false, replyPings: false, mentionToggle: false, edit: false, delete: false,
+            pin: false, unpin: false, react: false, toggleReaction: false, removeReactions: false,
+            markUnread: true, copyLink: true, createThread: false, viewThread: false))
+
+        for (target, shift) in [(allowed, false), (allowed, true), (denied, false)] {
+            store.log.forget()
+            let combined = actions.hoverBar(for: target, shift: shift)
+            let reads = store.reads.count
+            let expectedItems = actions.bar(for: target, shift: shift)
+            let expectedQuick = actions.quickReactions(for: target, shift: shift, from: .hoverBar)
+
+            #expect(combined.items == expectedItems)
+            #expect(combined.quick == expectedQuick)
+            #expect(reads == 2, "one reactions read and one messageActions read")
+        }
+    }
 }

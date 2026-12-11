@@ -194,8 +194,9 @@ impl Account {
     }
 
     /// Removes `user_id`'s reaction of `kind` (the reactions window's ✕). The user's own goes as
-    /// `unreact` does, that kind only; anyone else's needs `MessageActions.remove_reactions`,
-    /// else `InvalidRequest` before asking, and the store changes when the gateway says so.
+    /// `unreact` does, that kind only, or, without `toggle_reaction`, by ID whatever the
+    /// permissions; anyone else's needs `MessageActions.remove_reactions`, else `InvalidRequest`
+    /// before asking. A removal by ID changes the store when the gateway says so.
     pub async fn remove_reaction(
         &self,
         channel_id: ChannelId,

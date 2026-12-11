@@ -475,13 +475,6 @@ async fn a_502_is_asked_again_once() {
 }
 
 // PUT and DELETE in turn, as each answer finds a newer wish.
-fn alternates(lines: &[String]) -> bool {
-    lines
-        .iter()
-        .enumerate()
-        .all(|(index, line)| line.starts_with(if index % 2 == 0 { "PUT " } else { "DELETE " }))
-}
-
 #[tokio::test]
 async fn the_latest_wish_wins_with_one_request_at_a_time() {
     let online = reacting().await;
@@ -490,14 +483,15 @@ async fn the_latest_wish_wins_with_one_request_at_a_time() {
 
     let (first, (second, third)) = tokio::join!(online.react(), async {
         arrival(&arrived).await;
-        let mut taken = Box::pin(online.unreact());
-        assert!(timeout(Duration::from_millis(1), &mut taken).await.is_err());
+        let taken = begun(online.unreact()).await;
         assert_eq!(online.shown(), []);
-        let mut again = Box::pin(online.react());
-        assert!(timeout(Duration::from_millis(1), &mut again).await.is_err());
+        let again = begun(online.react()).await;
         assert_eq!(online.shown(), one(HEART, 1, true));
+        let second = timeout(WAIT, taken)
+            .await
+            .expect("a superseded wish answers at once");
         release.send(()).unwrap();
-        (taken.await, again.await)
+        (second, again.await)
     });
 
     first.unwrap();
@@ -505,8 +499,8 @@ async fn the_latest_wish_wins_with_one_request_at_a_time() {
     third.unwrap();
     assert_eq!(online.shown(), one(HEART, 1, true), "the last wish");
     let lines = online.lines().await;
-    assert!(alternates(&lines) && lines.len() % 2 == 1, "{lines:?}");
-    assert!(lines.len() <= 3, "{lines:?}");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("PUT "), "{lines:?}");
 }
 
 // The removal is refused: only a call that waited for its own request can say so.
@@ -563,13 +557,7 @@ async fn rapid_toggles_never_queue_a_request_each() {
             .collect();
         let mut pending = Vec::new();
         for toggle in toggles {
-            let mut toggle = Box::pin(toggle);
-            if timeout(Duration::from_millis(1), &mut toggle)
-                .await
-                .is_err()
-            {
-                pending.push(toggle);
-            }
+            pending.push(begun(toggle).await);
         }
         let last = pending.pop();
         for superseded in pending {
@@ -587,7 +575,8 @@ async fn rapid_toggles_never_queue_a_request_each() {
     first.unwrap();
     assert_eq!(online.shown(), one(HEART, 1, true), "the last wish");
     let lines = online.lines().await;
-    assert!(alternates(&lines) && lines.len() <= 3, "{lines:?}");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("PUT "), "{lines:?}");
 }
 
 #[tokio::test]
@@ -598,9 +587,7 @@ async fn a_refusal_of_a_wish_the_user_took_back_changes_nothing() {
 
     let (first, second) = tokio::join!(online.react(), async {
         arrival(&arrived).await;
-        let taken = online.unreact();
-        tokio::pin!(taken);
-        let _ = timeout(Duration::from_millis(10), &mut taken).await;
+        let taken = begun(online.unreact()).await;
         release.send(()).unwrap();
         taken.await
     });
@@ -653,8 +640,7 @@ async fn a_refused_removal_never_puts_back_what_a_moderator_removed_meanwhile() 
 
         let account = &online.account;
         let emoji = heart();
-        let mut taken = Box::pin(account.unreact(general(), target(), &emoji, INLINE));
-        assert!(timeout(Duration::from_millis(1), &mut taken).await.is_err());
+        let taken = begun(account.unreact(general(), target(), &emoji, INLINE)).await;
         arrival(&arrived).await;
         online.seq += 1;
         online
@@ -679,8 +665,7 @@ async fn a_reaction_asked_while_a_moderator_removes_all_shows_once_discord_answe
 
     let account = &online.account;
     let emoji = heart();
-    let mut added = Box::pin(account.react(general(), target(), &emoji, INLINE));
-    assert!(timeout(Duration::from_millis(1), &mut added).await.is_err());
+    let added = begun(account.react(general(), target(), &emoji, INLINE)).await;
     arrival(&arrived).await;
     online.seq += 1;
     online
@@ -714,8 +699,7 @@ async fn a_message_deleted_while_its_reaction_is_asked_takes_the_refusal_quietly
 
     let account = &online.account;
     let emoji = heart();
-    let mut taken = Box::pin(account.unreact(general(), target(), &emoji, INLINE));
-    assert!(timeout(Duration::from_millis(1), &mut taken).await.is_err());
+    let taken = begun(account.unreact(general(), target(), &emoji, INLINE)).await;
     arrival(&arrived).await;
     online.seq += 1;
     online
@@ -1070,6 +1054,57 @@ async fn removing_ones_own_reaction_in_the_window_goes_as_taking_it_back() {
         )]
     );
     assert_eq!(online.shown(), [], "at once");
+}
+
+// Every role gets `permissions` and someone else owns the server.
+async fn with_roles(online: &mut Online, permissions: &str) {
+    let mut ready: Value = serde_json::from_str(READY).unwrap();
+    let mut guild = ready["d"]["guilds"][0]["properties"].take();
+    guild["owner_id"] = MIRA.to_string().into();
+    let mut roles = ready["d"]["guilds"][0]["roles"].take();
+    for role in roles.as_array_mut().unwrap() {
+        role["permissions"] = permissions.into();
+    }
+    guild["roles"] = roles;
+    online.dispatch("GUILD_UPDATE", guild).await;
+    online.events().await;
+}
+
+#[tokio::test]
+async fn ones_own_reaction_goes_by_id_from_the_window_where_toggling_isnt_offered() {
+    let mut online = reacting().await;
+    online.added_by(ME_ID, HEART).await;
+    online.answer_once(refusal(403, 50013)).await;
+    online.answer(204).await;
+    // View Channel alone: no Read Message History, no Manage Messages.
+    with_roles(&mut online, "1024").await;
+    let actions = online.account.store().message_actions(general(), target());
+    assert!(!actions.toggle_reaction && !actions.remove_reactions);
+    let heart = heart();
+    let remove = || {
+        online.account.remove_reaction(
+            general(),
+            target(),
+            &heart,
+            ReactionKind::Normal,
+            Snowflake::new(ME_ID),
+        )
+    };
+
+    let refused = remove().await;
+    assert!(
+        matches!(refused, Err(ReactionError::Forbidden)),
+        "{refused:?}"
+    );
+    remove().await.unwrap();
+
+    let line = format!("DELETE {BASE}/{HEART_PATH}/0/{ME_ID}?location=Message&burst=false");
+    assert_eq!(online.lines().await, [line.clone(), line]);
+    assert_eq!(
+        online.shown(),
+        one(HEART, 1, true),
+        "until the gateway says so"
+    );
 }
 
 #[tokio::test]
@@ -1899,4 +1934,53 @@ async fn a_page_is_full_by_what_discord_sent_and_has_its_users_as_sent() {
         "Mira, renamed",
         "the store's own is older"
     );
+}
+
+#[tokio::test]
+async fn dot_and_empty_unicode_reactions_are_rejected_without_requests() {
+    let online = reacting().await;
+    let before = online.server.received_requests().await.unwrap().len();
+    let account = &online.account;
+    let mira = Snowflake::new(MIRA);
+
+    for bad in ["..", ".", ""] {
+        let emoji = ReactionEmoji::unicode(bad);
+        let r1 = account.react(general(), target(), &emoji, INLINE).await;
+        let r2 = account
+            .remove_reaction(general(), target(), &emoji, ReactionKind::Normal, mira)
+            .await;
+        let r3 = account
+            .remove_reactions(general(), target(), Some(&emoji))
+            .await;
+        let r4 = account
+            .reactors(general(), target(), &emoji, ReactionKind::Normal, None, 3)
+            .await;
+        let sent: Vec<String> = online
+            .server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .skip(before)
+            .map(|req| format!("{} {}", req.method, req.url.path()))
+            .collect();
+        assert_eq!(
+            sent,
+            Vec::<String>::new(),
+            "bad unicode reaction {bad:?} must send no requests"
+        );
+        assert!(matches!(
+            r1,
+            Err(ReactionError::Request(RequestError::InvalidRequest))
+        ));
+        assert!(matches!(
+            r2,
+            Err(ReactionError::Request(RequestError::InvalidRequest))
+        ));
+        assert!(matches!(
+            r3,
+            Err(ReactionError::Request(RequestError::InvalidRequest))
+        ));
+        assert!(matches!(r4, Err(RequestError::InvalidRequest)));
+    }
 }

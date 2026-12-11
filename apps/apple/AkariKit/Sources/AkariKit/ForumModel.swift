@@ -475,11 +475,15 @@ public final class ForumModel {
                 previews[post] = nil
             }
         }
+        let reactionsTouched = batch.reactionsChanged.contains { post, messages in
+            listedIds.contains(post) && messages.contains(MessageId(rawValue: post.rawValue))
+        }
         if batch.everythingChanged || batch.displaySettingsChanged
             || batch.forumsChanged.contains(forumId)
             || batch.postCountsChanged.contains(forumId)
             || batch.threadBrowsersChanged.contains(forumId)
-            || !batch.previewsChanged.isDisjoint(with: listedIds) || touches(batch)
+            || !batch.previewsChanged.isDisjoint(with: listedIds)
+            || reactionsTouched || touches(batch)
         {
             reread()
             askPreviews(for: Set(shownCards.keys))
@@ -587,12 +591,15 @@ public final class ForumModel {
             isNew: isNew, newCount: newCount, reaction: first.flatMap { _ in reaction(of: post.id) })
     }
 
-    // The official client's pick: the most users, then Discord's order.
+    // The official client's pick: the most users, then super reactions, then Discord's order.
     private func reaction(of post: ChannelId) -> Card.Reaction? {
         let first = MessageId(rawValue: post.rawValue)
-        let top = ReactionPill.byCount(
-            ReactionPill.merged(store.reactions(channelId: post, messageId: first))
-        ).first
+        let top = ReactionPill.merged(store.reactions(channelId: post, messageId: first))
+            .max { first, second in
+                first.count != second.count
+                    ? first.count < second.count
+                    : first.burst < second.burst
+            }
         guard top != nil || channel?.forum?.defaultReaction != nil else {
             return nil
         }

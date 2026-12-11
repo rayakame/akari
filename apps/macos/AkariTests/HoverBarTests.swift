@@ -697,6 +697,25 @@ struct HoverBarTests {
     }
 
     @Test
+    func aCellIsReusedOnceItsButtonIsReleased() throws {
+        let list = BarList(height: 300)
+        list.show(Self.joinLines(40, from: list.noon))
+        try settleEvents(in: list.window)
+        let cell = try #require(try list.cell(of: 39) as? MessageCell)
+        cell.reactions?.layoutSubtreeIfNeeded()
+        let button = try #require(cell.reactions?.add)
+        let frame = list.table.convert(button.bounds, from: button)
+        let point = NSPoint(x: frame.midX, y: frame.midY)
+        list.move(to: point)
+
+        #expect(!list.controller.monitored(try list.mouse(.leftMouseDown, [], at: point)))
+        list.buttonDown = false
+        #expect(Self.land(in: list), "message 101 shows")
+        let reused = list.table.view(atColumn: 0, row: list.index(of: 101), makeIfNecessary: false) === cell
+        #expect(reused, "a released button's cell should be returned for reuse")
+    }
+
+    @Test
     func aButtonThatIsOffIsDimmedAndOpensNoMenu() throws {
         let off = HoverBarButton(
             MessageActionItem(action: .pin, title: "Pin Message", symbol: "pin", enabled: false, destructive: false))

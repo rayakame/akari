@@ -395,6 +395,12 @@ final class MessageListBridge: MessageListActions {
         messageActions?.bar(for: row, shift: shift) ?? []
     }
 
+    func hoverBar(
+        for row: MessageListModel.Row, shift: Bool
+    ) -> (items: [MessageActionItem], quick: [QuickReaction]) {
+        messageActions?.hoverBar(for: row, shift: shift) ?? ([], [])
+    }
+
     func messageMenu(for row: MessageListModel.Row) -> [[MessageActionItem]] {
         messageActions?.menu(for: row) ?? []
     }

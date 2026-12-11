@@ -267,6 +267,44 @@ final class ReactorsTests {
     }
 
     @Test
+    func removableUpdatesWhenPermissionsOrSessionChange() async {
+        react(reaction("👍", 2))
+        people(2...3)
+        store.update { $0.allow(reacting(remove: true), message: 100, in: 11) }
+        let model = window()
+        await model.open()
+        #expect(model.reactors.map(\.removable) == [true, true])
+
+        store.update { $0.allow(reacting(remove: false), message: 100, in: 11) }
+        model.apply(EventBatch([.currentMemberUpdated(guildId: id(1))]))
+        #expect(model.reactors.map(\.removable) == [false, false])
+
+        // Also test READY when permissions change while reactions are unchanged.
+        let onReady = window()
+        store.update { $0.allow(reacting(remove: true), message: 100, in: 11) }
+        await onReady.open()
+        #expect(onReady.reactors.map(\.removable) == [true, true])
+
+        store.update { $0.allow(reacting(remove: false), message: 100, in: 11) }
+        onReady.apply(EventBatch([.ready]))
+        #expect(onReady.reactors.map(\.removable) == [false, false])
+    }
+
+    @Test
+    func ownRowKeepsItsRemoveWithoutToggleReactionAndOthersFollowAChannelChange() async {
+        react(reaction("👍", 2, me: true))
+        people(1...2)
+        store.update { $0.allow(reacting(react: false, toggle: false, remove: false), message: 100, in: 11) }
+        let model = window()
+        await model.open()
+        #expect(model.reactors.map(\.removable) == [true, false])
+
+        store.update { $0.allow(reacting(react: true, toggle: true, remove: true), message: 100, in: 11) }
+        model.apply(EventBatch([.channelUpdated(channelId: here, guildId: id(1))]))
+        #expect(model.reactors.map(\.removable) == [true, true])
+    }
+
+    @Test
     func aRemovedRowGoesAtOnceAndNamesItsKind() async throws {
         react(reaction("👍", 1, burst: 1))
         people(2...2)
@@ -432,6 +470,33 @@ final class ReactorsTests {
         model.apply(changed())
 
         try await eventually { self.ids(model) == [3, 4] }
+    }
+
+    @Test
+    func refreshingAfterRemovingTheLastLoadedReactorFetchesAgain() async throws {
+        react(reaction("👍", 1, me: true))
+        people(1...1)
+        let model = window(on: "👍")
+        await model.open()
+        #expect(ids(model) == [1])
+        #expect(!model.hasMore)
+
+        await model.remove(model.reactors[0])
+        #expect(ids(model).isEmpty)
+        #expect(!model.hasMore)
+
+        people(4...4)
+        react(reaction("👍", 1))
+        store.log.forget()
+        model.apply(changed())
+
+        for _ in 0..<5 {
+            await Task.yield()
+        }
+        try await eventually { !model.loading }
+        #expect(calls == [.reactors(here, it, "👍", .normal, after: nil, limit: 100)])
+        #expect(ids(model) == [4])
+        #expect(!model.hasMore)
     }
 
     @Test
@@ -694,6 +759,28 @@ final class ReactorsTests {
         #expect(ids(model) == [2, 3])
     }
 
+    @Test
+    func aSuccessfulRefreshClearsPriorFailure() async throws {
+        react(reaction("👍", 150))
+        people(2...151)
+        let model = window()
+        await model.open()
+        #expect(model.reactors.count == 100)
+        #expect(!model.failed)
+
+        account.reactorsError.withLock { $0 = .Network(kind: .timeout) }
+        await model.loadMore()
+        #expect(model.failed)
+
+        account.reactorsError.withLock { $0 = nil }
+        react(reaction("👍", 151))
+        people(2...152)
+        model.apply(changed())
+        try await eventually { !model.loading && self.calls.count >= 3 }
+
+        #expect(!model.failed)
+    }
+
     // The user reacted again meanwhile: Discord's list has them.
     @Test
     func aRemovalAnsweredDuringARefreshHidesNothingOnceTheEmojiIsChosenAgain() async throws {
@@ -838,6 +925,34 @@ final class ReactorsTests {
     }
 
     @Test
+    func aMessageReturningAfterReconnectWithUnchangedCountRefreshesReactors() async throws {
+        react(reaction("👍", 1))
+        people(2...2)
+        let model = window()
+        await model.open()
+        #expect(ids(model) == [2])
+        let held = store.messages(channelId: here, ids: [it])
+        store.update { state in
+            state.messages[id(100)] = nil
+            state.reactions[id(100)] = nil
+        }
+        store.log.forget()
+
+        model.apply(EventBatch([.ready]))
+        #expect(calls.isEmpty)
+        #expect(ids(model) == [2])
+
+        store.update { state in
+            state.messages[id(100)] = held.first
+            state.reactions[id(100)] = [reaction("👍", 1)]
+        }
+        people(3...3)
+        model.apply(EventBatch([.messagesLoaded(channelId: here, first: it, last: it)]))
+
+        try await eventually { self.ids(model) == [3] }
+    }
+
+    @Test
     func aDeletedMessageEmptiesTheWindow() {
         react(reaction("👍", 2))
         let model = window()
@@ -908,6 +1023,139 @@ final class ReactorsTests {
 
         #expect(store.reads.isEmpty)
         _ = model
+    }
+
+    @Test
+    func aRefreshFetchesNewlyAppearedNormalReactorsForABurstOnlyEmoji() async throws {
+        react(reaction("👍", 0, burst: 1))
+        people(5...5, kind: .burst)
+        let model = window()
+        await model.open()
+        #expect(ids(model) == [5])
+        #expect(model.reactors.map(\.kind) == [.burst])
+
+        react(reaction("👍", 1, burst: 1))
+        people(2...2, kind: .normal)
+        store.log.forget()
+        model.apply(changed())
+
+        try await eventually { !model.loading && self.ids(model) == [2, 5] }
+        #expect(model.reactors.map(\.kind) == [.normal, .burst])
+    }
+
+    @Test
+    func applyEmptiesItselfOnChannelRemovalServerRemovalReadyDeletionAndLostAccess() async {
+        // Channel removal closes without fetching.
+        react(reaction("👍", 2))
+        let byChannel = window()
+        store.log.forget()
+        byChannel.apply(EventBatch([.channelRemoved(channelId: here, guildId: id(1))]))
+        await Task.yield()
+        #expect(byChannel.isEmpty)
+        #expect(calls.isEmpty)
+
+        // Server removal closes without fetching.
+        let byGuild = window()
+        store.log.forget()
+        byGuild.apply(EventBatch([.guildRemoved(guildId: id(1))]))
+        await Task.yield()
+        #expect(byGuild.isEmpty)
+        #expect(calls.isEmpty)
+
+        // Live access loss closes without fetching.
+        let byAccess = window()
+        store.update { $0.permissions[here] = [] }
+        store.log.forget()
+        byAccess.apply(EventBatch([.channelUpdated(channelId: here, guildId: id(1))]))
+        await Task.yield()
+        #expect(byAccess.isEmpty)
+        #expect(calls.isEmpty)
+
+        // Offline channel deletion on READY closes without fetching.
+        store.update { $0.permissions[here] = [.viewChannel] }
+        let byReady = window()
+        store.update { $0.channels[here] = nil }
+        store.log.forget()
+        byReady.apply(EventBatch([.ready]))
+        await Task.yield()
+        #expect(byReady.isEmpty)
+        #expect(calls.isEmpty)
+    }
+
+    @Test
+    func aRefreshFetchesNewlyAppearedBurstReactorsOnceNormalIsExhausted() async throws {
+        react(reaction("👍", 1))
+        people(2...2, kind: .normal)
+        let model = window()
+        await model.open()
+        #expect(ids(model) == [2])
+        #expect(!model.hasMore)
+
+        react(reaction("👍", 1, burst: 1))
+        people(5...5, kind: .burst)
+        store.log.forget()
+        model.apply(changed())
+
+        try await eventually { !model.loading && self.ids(model) == [2, 5] }
+        #expect(model.reactors.map(\.kind) == [.normal, .burst])
+    }
+
+    @Test
+    func aRefreshSkipsNewlyAppearedBurstReactorsWhileNormalHasMorePages() async throws {
+        react(reaction("👍", 200))
+        people(2...101, kind: .normal)
+        let model = window()
+        await model.open()
+        #expect(model.hasMore)
+
+        react(reaction("👍", 200, burst: 1))
+        people(500...500, kind: .burst)
+        store.log.forget()
+        model.apply(changed())
+
+        try await eventually { !model.loading && !self.calls.isEmpty }
+        #expect(calls == [.reactors(here, it, "👍", .normal, after: nil, limit: 100)])
+    }
+
+    @Test
+    func intraPageDuplicatesDoNotInflateRefreshTargetAndRemovedUserCanReappear() async throws {
+        react(reaction("👍", 3))
+        store.update { $0.allow(reacting(remove: true), message: 100, in: 11) }
+        account.reactorsFull.withLock { $0 = true }
+        account.reactorLists.withLock {
+            $0[FakeAccount.reactorsKey(.unicode("👍"), .normal)] = [
+                user(2, name: "user 2"), user(2, name: "user 2"), user(3, name: "user 3"),
+            ]
+        }
+        let model = window()
+        await model.open()
+        #expect(ids(model) == [2, 3])
+
+        // Refresh returns the two unique users with hasMore=true; deduped paging target is 2,
+        // so refresh must stop after a single page instead of chasing a ghost third user.
+        account.reactorLists.withLock {
+            $0[FakeAccount.reactorsKey(.unicode("👍"), .normal)] = [
+                user(2, name: "user 2"), user(3, name: "user 3"),
+            ]
+        }
+        store.log.forget()
+        model.apply(changed())
+        try await eventually { !model.loading && !self.calls.isEmpty }
+        #expect(calls == [.reactors(here, it, "👍", .normal, after: nil, limit: 100)])
+
+        // Removing a user drops them from the paging set so a later page can include them again.
+        let removed = try #require(model.reactors.first { $0.id == id(2) })
+        await model.remove(removed)
+        #expect(ids(model) == [3])
+
+        account.reactorsIgnoringAfter.withLock { $0 = 1 }
+        account.reactorLists.withLock {
+            $0[FakeAccount.reactorsKey(.unicode("👍"), .normal)] = [
+                user(2, name: "user 2"), user(4, name: "user 4"),
+            ]
+        }
+        await model.loadMore()
+        #expect(ids(model) == [3, 2, 4])
     }
 }
 
@@ -1038,6 +1286,42 @@ final class SessionReactionsTests {
     }
 
     @Test
+    func theWindowClosesWhenItsServerIsLeftWhileOfflineBeforeReady() throws {
+        session.viewReactions(of: try row())
+        store.update { state in
+            state.guildIds = []
+            state.guilds[id(1)] = nil
+            state.channelLists[id(1)] = nil
+            state.channels[id(11)] = nil
+            state.windows[id(11)] = nil
+            state.messages[id(100)] = nil
+            state.reactions[id(100)] = nil
+        }
+
+        session.apply(EventBatch([.ready]))
+
+        #expect(session.reactors == nil)
+        session.close()
+    }
+
+    @Test
+    func theWindowClosesWhenItsChannelIsDeletedWhileOfflineBeforeReady() throws {
+        session.viewReactions(of: try row())
+        store.update { state in
+            state.channelLists[id(1)] = []
+            state.channels[id(11)] = nil
+            state.windows[id(11)] = nil
+            state.messages[id(100)] = nil
+            state.reactions[id(100)] = nil
+        }
+
+        session.apply(EventBatch([.ready]))
+
+        #expect(session.reactors == nil)
+        session.close()
+    }
+
+    @Test
     func theWindowStaysWhileItsServerIsDown() throws {
         session.viewReactions(of: try row())
         store.update { state in
@@ -1115,6 +1399,291 @@ final class SessionReactionsTests {
         account.reactionError.withLock { $0 = .Blocked }
         await list.reactions.toggle(.unicode("💯"), on: try row(), from: .hoverBar)
         #expect(session.refusedReactions == 1)
+        session.close()
+    }
+
+    @Test
+    func theWindowClosesWhenViewChannelIsLostLive() throws {
+        session.viewReactions(of: try row())
+        store.update { state in
+            state.permissions[id(11)] = []
+        }
+
+        session.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+
+        #expect(session.reactors == nil)
+        session.close()
+    }
+
+    @Test
+    func theWindowClosesWhenThreadParentLosesViewChannelOnReadyWithoutRefreshing() async throws {
+        store.update { state in
+            state.channels[id(31)] = thread(31, in: 11, guild: 1)
+            state.windows[id(31)] = window([200])
+            state.show(message(200, in: 31, by: user(2)))
+            state.reactions[id(200)] = [reaction("👍", 2)]
+            state.permissions[id(11)] = [.viewChannel]
+            state.permissions[id(31)] = [.viewChannel]
+        }
+        session.viewReactions(channelId: id(31), messageId: id(200))
+        #expect(session.reactors != nil)
+        let askedBefore = store.log.actions.count
+
+        store.update { state in
+            state.channels[id(31)] = nil
+            state.permissions[id(31)] = nil
+            state.permissions[id(11)] = []
+        }
+        session.apply(EventBatch([.ready]))
+        await Task.yield()
+
+        #expect(session.reactors == nil)
+        let askedAfter = store.log.actions.dropFirst(askedBefore).filter {
+            if case .reactors = $0 { true } else { false }
+        }
+        #expect(askedAfter.isEmpty)
+        session.close()
+    }
+
+    @Test
+    func theWindowClosesWhenUnjoinedThreadParentIsDeletedLive() throws {
+        store.update { state in
+            state.channels[id(31)] = thread(31, in: 11, guild: 1)
+            state.windows[id(31)] = window([200])
+            state.show(message(200, in: 31, by: user(2)))
+            state.reactions[id(200)] = [reaction("👍", 2)]
+        }
+        session.viewReactions(channelId: id(31), messageId: id(200))
+        #expect(session.reactors != nil)
+
+        session.apply(EventBatch([.channelRemoved(channelId: id(11), guildId: id(1))]))
+
+        #expect(session.reactors == nil)
+        session.close()
+    }
+
+    @Test
+    func coldLaunchHydratesChannelMetadataForLivePermissionsAndClosing() async throws {
+        // Channel metadata is absent when the window opens (cold launch before READY/Restored).
+        store.update { state in
+            state.channels[id(11)] = nil
+            state.permissions[id(11)] = nil
+            state.allow(reacting(remove: false), message: 100, in: 11)
+        }
+        account.reactorLists.withLock {
+            $0[FakeAccount.reactorsKey(.unicode("👍"), .normal)] = [user(2, name: "Ray")]
+        }
+        let model = ReactorsModel(
+            channelId: id(11), messageId: id(100), userId: id(1), store: store, account: account)
+        await model.open()
+        #expect(model.reactors.map(\.removable) == [false])
+
+        // Channel arrives on READY/Restored; live member permission update then grants removeReactions.
+        store.update { state in
+            state.channels[id(11)] = channel(11, guild: 1)
+            state.permissions[id(11)] = [.viewChannel]
+        }
+        model.apply(EventBatch([.restored]))
+        #expect(!model.isEmpty)
+
+        store.update { state in
+            state.allow(reacting(remove: true), message: 100, in: 11)
+        }
+        model.apply(EventBatch([.currentMemberUpdated(guildId: id(1))]))
+        #expect(model.reactors.map(\.removable) == [true])
+
+        // Losing viewChannel closes the hydrated window.
+        store.update { state in
+            state.permissions[id(11)] = []
+        }
+        model.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+        #expect(model.isEmpty)
+        session.close()
+    }
+
+    @Test
+    func unwindowedForumPostFirstMessageFollowsPostPreviewChangedAndClosesWhenEmptyOrDeleted() async throws {
+        let post: ChannelId = id(41)
+        let first: MessageId = id(41)
+        let starter = message(41, in: 41, by: user(2))
+        store.update { state in
+            state.channels[post] = thread(41, in: 11, guild: 1)
+            state.postPreviews[post] = .loaded(message: starter)
+            state.reactions[first] = [reaction("👍", 2)]
+        }
+        account.reactorLists.withLock {
+            $0[FakeAccount.reactorsKey(.unicode("👍"), .normal)] = [user(2, name: "Ray"), user(3, name: "Kai")]
+        }
+        let model = ReactorsModel(
+            channelId: post, messageId: first, userId: id(1), store: store, account: account)
+        await model.open()
+        #expect(model.tabs.map(\.count) == [2])
+
+        // 1. Live count change arriving only via postPreviewChanged updates tabs.
+        store.update { $0.reactions[first] = [reaction("👍", 3)] }
+        model.apply(EventBatch([.postPreviewChanged(postId: post)]))
+        #expect(model.tabs.map(\.count) == [3])
+
+        // 2. Same-count add+remove via postPreviewChanged still refreshes the reactors list.
+        let asksBefore = store.log.actions.count
+        model.apply(EventBatch([.postPreviewChanged(postId: post)]))
+        try await eventually {
+            store.log.actions.dropFirst(asksBefore).contains {
+                if case .reactors = $0 { true } else { false }
+            }
+        }
+
+        // 3. Last reaction removed with .loaded preview (still unwindowed) empties and closes.
+        store.update { $0.reactions[first] = [] }
+        model.apply(EventBatch([.postPreviewChanged(postId: post)]))
+        #expect(model.isEmpty)
+
+        // 4. First message deleted (.deleted preview, unwindowed) empties and closes.
+        store.update {
+            $0.postPreviews[post] = .loaded(message: starter)
+            $0.reactions[first] = [reaction("👍", 1)]
+        }
+        let deletedModel = ReactorsModel(
+            channelId: post, messageId: first, userId: id(1), store: store, account: account)
+        #expect(!deletedModel.isEmpty)
+        store.update {
+            $0.postPreviews[post] = .deleted
+            $0.reactions[first] = []
+        }
+        deletedModel.apply(EventBatch([.postPreviewChanged(postId: post)]))
+        #expect(deletedModel.isEmpty)
+        session.close()
+    }
+
+    @Test
+    func theWindowClosesWhenChannelOrThreadParentWasDeletedDuringGuildOutage() throws {
+        // 1. Plain channel deleted during outage closes on GuildAdded recovery.
+        session.viewReactions(of: try row())
+        store.update { state in
+            state.guildIds = []
+            state.guilds[id(1)] = nil
+            state.unavailableGuildIds = [id(1)]
+            state.channelLists[id(1)] = nil
+            state.channels[id(11)] = nil
+            state.windows[id(11)] = nil
+            state.messages[id(100)] = nil
+            state.reactions[id(100)] = nil
+        }
+        session.apply(EventBatch([.guildUnavailable(guildId: id(1))]))
+        #expect(session.reactors != nil)
+
+        store.update { state in
+            state.unavailableGuildIds = []
+            state.add(guild(1))
+            // Channel 11 is absent from the recovered guild.
+        }
+        session.apply(EventBatch([.guildAdded(guildId: id(1))]))
+        #expect(session.reactors == nil)
+
+        // 2. Thread stays open on recovery when its parent survives (e.g. archived/unjoined thread),
+        //    and closes when its parent was deleted during the outage.
+        store.update { state in
+            state.list([channel(11)], in: 1)
+            state.channels[id(31)] = thread(31, in: 11, guild: 1)
+            state.windows[id(31)] = window([200])
+            state.show(message(200, in: 31, by: user(2)))
+            state.reactions[id(200)] = [reaction("👍", 2)]
+        }
+        let threadModel = ReactorsModel(
+            channelId: id(31), messageId: id(200), userId: id(1), store: store, account: account)
+        store.update { state in
+            state.channels[id(31)] = nil
+            state.windows[id(31)] = nil
+            state.messages[id(200)] = nil
+            state.reactions[id(200)] = nil
+        }
+        threadModel.apply(EventBatch([.guildAdded(guildId: id(1))]))
+        #expect(!threadModel.isEmpty, "archived thread whose parent survived stays open")
+
+        store.update { state in
+            state.channels[id(11)] = nil
+        }
+        threadModel.apply(EventBatch([.guildAdded(guildId: id(1))]))
+        #expect(threadModel.isEmpty, "thread whose parent disappeared during outage closes")
+        session.close()
+    }
+
+    @Test
+    func closingOrReplacingReactorsRetiresInFlightWorkAndSessionCloseClearsReactors() async throws {
+        account.reactorLists.withLock {
+            $0[FakeAccount.reactorsKey(.unicode("👍"), .normal)] = [user(2, name: "Ray")]
+        }
+        session.viewReactions(of: try row())
+        let model = try #require(session.reactors)
+        await model.open()
+        let reactor = try #require(model.reactors.first)
+
+        // 1. An in-flight removal that gets Forbidden after `closeReactors()` must not bump `refusedReactions`.
+        account.holdReactions.withLock { $0 = true }
+        let removing = Task { await model.remove(reactor) }
+        while !store.log.actions.contains(where: { if case .removeReaction = $0 { true } else { false } }) {
+            await Task.yield()
+        }
+        session.closeReactors()
+        account.reactionError.withLock { $0 = .Forbidden }
+        account.reactionReplies.send(())
+        await removing.value
+        #expect(session.refusedReactions == 0)
+
+        // 2. Subsequent calls on a retired model do no network work.
+        let before = store.log.actions.count
+        await model.open()
+        await model.loadMore()
+        #expect(store.log.actions.count == before)
+
+        // 3. `session.close()` clears `session.reactors`, and `viewReactions` after close is a no-op.
+        session.viewReactions(of: try row())
+        #expect(session.reactors != nil)
+        session.close()
+        #expect(session.reactors == nil)
+        session.viewReactions(of: try row())
+        #expect(session.reactors == nil)
+    }
+
+    @Test
+    func ageGateBlocksOpeningAndClosesOpenReactorsWindow() throws {
+        // 1. Opening directly on an age-gated channel is blocked.
+        store.update { $0.ageGates[id(11)] = .ask(server: false) }
+        session.viewReactions(of: try row())
+        #expect(session.reactors == nil)
+
+        // 2. Direct ReactorsModel init on an age-gated channel is also empty.
+        let blocked = ReactorsModel(
+            channelId: id(11), messageId: id(100), userId: id(1), store: store, account: account)
+        #expect(blocked.isEmpty)
+
+        // 3. Opening while open succeeds, then live age-gate activation closes it.
+        store.update { $0.ageGates[id(11)] = .open }
+        session.viewReactions(of: try row())
+        #expect(session.reactors != nil)
+
+        store.update { $0.ageGates[id(11)] = .tooYoung(server: false) }
+        session.apply(EventBatch([.ageGateChanged(guildId: id(1))]))
+        #expect(session.reactors == nil)
+
+        // 4. Thread reactors window closes when its parent channel becomes age-gated.
+        store.update { state in
+            state.ageGates[id(11)] = .open
+            state.channels[id(31)] = thread(31, in: 11, guild: 1)
+            state.windows[id(31)] = window([200])
+            state.show(message(200, in: 31, by: user(2)))
+            state.reactions[id(200)] = [reaction("👍", 2)]
+        }
+        session.viewReactions(channelId: id(31), messageId: id(200))
+        #expect(session.reactors != nil)
+
+        store.update { $0.ageGates[id(11)] = .ask(server: false) }
+        session.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+        #expect(session.reactors == nil)
+
+        // 5. Opening on a thread whose parent is already age-gated is blocked.
+        session.viewReactions(channelId: id(31), messageId: id(200))
+        #expect(session.reactors == nil)
         session.close()
     }
 }

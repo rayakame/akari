@@ -350,13 +350,15 @@ struct ForumCardReactionTests {
         #expect(clicks.count == 1)
     }
 
-    func forum(_ layout: ForumLayout) throws -> (SessionModel, ForumAccount, ForumModel) {
+    func forum(
+        _ layout: ForumLayout, reacts: Bool = true, posts: Int = 1
+    ) throws -> (SessionModel, ForumAccount, ForumModel) {
         var fakes = ForumFakes()
         fakes.untagged = true
-        fakes.posts = 1
+        fakes.posts = posts
         fakes.layout = layout
         fakes.reactions = [reaction("👍", 2)]
-        fakes.reacts = true
+        fakes.reacts = reacts
         let session = fakes.session()
         return (session, try #require(fakes.account), try #require(session.forum))
     }
@@ -378,6 +380,12 @@ struct ForumCardReactionTests {
         let chip = NSHostingView(rootView: ForumCardReaction(reaction: reaction)).fittingSize.width
 
         #expect(abs(width(reacted) - width(plain) - (chip + 8)) < 0.5)
+
+        let shownFooter = ShownView(
+            ForumCardFooter(card: reacted, now: ForumFakes.now),
+            size: NSSize(width: 300, height: 30))
+        #expect(shownFooter.hands().isEmpty)
+        #expect(shownFooter.hands(.operationNotAllowed).isEmpty)
     }
 
     // Over the card at its footer's left; the footer starts after it.
@@ -409,5 +417,30 @@ struct ForumCardReactionTests {
 
         try await view.waitUntil("the reaction: \(chips)") { !account.reacted.withLock { $0 }.isEmpty }
         #expect(account.reacted.withLock { $0 } == ["👍 on \(ForumFakes.post(0).rawValue) from forumToolbar"])
+    }
+
+    @Test(arguments: [ForumLayout.list, .gallery])
+    func aReadOnlyChipOnACardDoesNotOpenThePost(layout: ForumLayout) async throws {
+        let (session, account, forum) = try forum(layout, reacts: false, posts: 2)
+        let size = layout == .gallery ? NSSize(width: 700, height: 1300) : NSSize(width: 700, height: 500)
+        let view = ShownView(
+            ForumPage(forum: forum, session: session, now: ForumFakes.now), size: size)
+        let chips = view.hands(.operationNotAllowed).filter { $0.height == ForumCardReaction.height }
+        try #require(chips.count == 2, "\(view.hands(.operationNotAllowed))")
+        let other = try #require(
+            view.hands().first { $0.contains(chips[1]) && !$0.contains(chips[0]) }, "\(view.hands())")
+        let body = NSPoint(x: other.midX, y: other.midY)
+        try #require(!chips[1].contains(body))
+
+        try await view.click(at: NSPoint(x: chips[0].midX, y: chips[0].midY))
+        // The other card's post opens after anything the chip's click set going.
+        try await view.click(at: body)
+        try await view.waitUntil("the other card's post") { session.split != nil }
+
+        let split = try #require(session.split?.channelId)
+        let opened = Set(account.openChannels.withLock { $0 }.joined()).subtracting([ForumFakes.forum])
+        #expect(opened == [split])
+        #expect(session.messages == nil)
+        #expect(account.reacted.withLock { $0 }.isEmpty)
     }
 }

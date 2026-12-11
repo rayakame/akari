@@ -143,7 +143,13 @@ public final class SessionModel {
     public private(set) var messageConfirmation: MessageActionsModel.Confirmation?
     /// The open reactions window ("View Reactions"); it closes itself when its message has no
     /// reactions left.
-    public private(set) var reactors: ReactorsModel?
+    public private(set) var reactors: ReactorsModel? {
+        didSet {
+            if oldValue !== reactors {
+                oldValue?.retire()
+            }
+        }
+    }
     /// Counts the reactions Discord refused without words; the host's stand-in for the
     /// official client's shake follows it.
     public private(set) var refusedReactions = 0
@@ -1021,6 +1027,12 @@ public final class SessionModel {
     public func viewReactions(
         channelId: ChannelId, messageId: MessageId, emoji: ReactionPill.ID? = nil
     ) {
+        guard !ended, store.ageGate(channelId: channelId) == .open,
+            store.channel(id: channelId)?.parentId.map({ store.ageGate(channelId: $0) == .open })
+                != false
+        else {
+            return
+        }
         let window = ReactorsModel(
             channelId: channelId, messageId: messageId, emoji: emoji, userId: userId, store: store,
             account: account)
@@ -1251,6 +1263,7 @@ public final class SessionModel {
     /// Ends the session. Releasing the model without calling it ends the event loop too.
     public func close() {
         ended = true
+        reactors = nil
         updateReading()
         tellOpenChannels()
         account.close()
@@ -1405,10 +1418,7 @@ public final class SessionModel {
         threadBrowser?.apply(batch)
         if let window = reactors {
             window.apply(batch)
-            // A deleted channel or a left server takes the message along without an event of its own.
-            if window.isEmpty || batch.removedChannels.contains(window.channelId)
-                || window.guildId.map(batch.removedGuilds.contains) == true
-            {
+            if window.isEmpty {
                 reactors = nil
             }
         }
@@ -1472,18 +1482,8 @@ public final class SessionModel {
         }
     }
 
-    // Discord sends no THREAD_DELETE when the user loses a private thread or its channel.
     private func canView(_ thread: Channel) -> Bool {
-        guard let permissions = store.permissions(channelId: thread.id) else {
-            return true
-        }
-        guard permissions.contains(.viewChannel) else {
-            return false
-        }
-        guard let info = thread.thread, info.private, !info.joined else {
-            return true
-        }
-        return permissions.contains(.manageThreads)
+        store.canView(thread)
     }
 
     private func showSplit(_ list: MessageListModel?, channel: Channel? = nil) {
@@ -1805,6 +1805,7 @@ public final class SessionModel {
             return
         }
         ended = true
+        reactors = nil
         connection = .closed(error: error)
         updateReading()
         onClosed(error)

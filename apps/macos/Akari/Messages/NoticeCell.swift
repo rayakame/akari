@@ -186,6 +186,7 @@ final class NoticeCell: NSTableCellView, MessageMenuRow, FlashableRow {
     override func layout() {
         reactions?.preferredWidth = max(0, bounds.width - Self.leading - Self.trailing)
         super.layout()
+        rowFlash.place(in: box)
     }
 
     func configure(
@@ -276,11 +277,6 @@ final class NoticeCell: NSTableCellView, MessageMenuRow, FlashableRow {
         return text
     }
 
-    override func layout() {
-        super.layout()
-        rowFlash.place(in: box)
-    }
-
     func flash(elapsed: TimeInterval?, reducesMotion: Bool) {
         rowFlash.flash(
             elapsed: elapsed, reducesMotion: reducesMotion, in: box, appearance: effectiveAppearance)
@@ -348,6 +344,10 @@ final class NoticeCell: NSTableCellView, MessageMenuRow, FlashableRow {
         let scale = min(1, icon.bounds.width / image.size.width, icon.bounds.height / image.size.height)
         return image.size.width * scale <= icon.bounds.width + 0.01
             && image.size.height * scale <= icon.bounds.height + 0.01
+    }
+
+    static func textWidth(cell width: CGFloat) -> CGFloat {
+        max(0, width - leading - trailing)
     }
 
     static func textTop(followsDay: Bool, followsLine: Bool) -> CGFloat {

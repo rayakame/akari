@@ -44,6 +44,9 @@ protocol MessageListActions: AnyObject {
     func openLink(_ url: URL, masked: Bool)
     // A message's hover bar and menu, asked when they show: the model's words and order.
     func messageBar(for row: MessageListModel.Row, shift: Bool) -> [MessageActionItem]
+    func hoverBar(
+        for row: MessageListModel.Row, shift: Bool
+    ) -> (items: [MessageActionItem], quick: [QuickReaction])
     func messageMenu(for row: MessageListModel.Row) -> [[MessageActionItem]]
     // A button's or an item's click, with Shift as it was then.
     func perform(_ action: MessageAction, on row: MessageListModel.Row, shift: Bool)
@@ -92,6 +95,11 @@ extension MessageListActions {
     func lastShownJump() -> Int { .max }
     func jumpToOriginal(of row: MessageListModel.Row) {}
     func messageBar(for row: MessageListModel.Row, shift: Bool) -> [MessageActionItem] { [] }
+    func hoverBar(
+        for row: MessageListModel.Row, shift: Bool
+    ) -> (items: [MessageActionItem], quick: [QuickReaction]) {
+        (messageBar(for: row, shift: shift), quickReactions(for: row, shift: shift, from: .hoverBar))
+    }
     func messageMenu(for row: MessageListModel.Row) -> [[MessageActionItem]] { [] }
     func perform(_ action: MessageAction, on row: MessageListModel.Row, shift: Bool) {}
     func markUnread(from row: MessageListModel.Row) {}

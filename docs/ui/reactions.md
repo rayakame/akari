@@ -76,7 +76,7 @@ by their token in [theme.md](theme.md). Who may react is in
   ([reactions.md](../protocol/reactions.md)).
 - Where the user may not toggle reactions (`toggle_reaction`: timed out, an archived thread
   they can't reopen, the system DM) the pills only show: the cursor over them is the
-  not-allowed sign and a click does nothing.
+  not-allowed sign, a click does nothing and they have no tooltip.
 - Joining a reaction that is already there doesn't need the Add Reactions permission; a new
   emoji does.
 - **What a refusal shows:**
@@ -105,7 +105,7 @@ by their token in [theme.md](theme.md). Who may react is in
   people" ("1 person").
 - The names are asked once per message and emoji, three of them, when the pointer has rested
   on the pill for half a second, and kept until that message's reactions change, it leaves the
-  list or a new session starts.
+  list or a new session starts. A pill that only shows has no tooltip; its names are never asked.
 
 *Akari:*
 
@@ -189,9 +189,10 @@ by their token in [theme.md](theme.md). Who may react is in
 - *Closed, the window leaves the keyboard with what had it in the window, the composer of a
   thread beside its channel too, as the official modal gives the focus back; the channel's
   composer takes it only when nothing has it.*
-- *It has the keyboard while it shows, so it also closes when Akari goes to the background or
-  another of its windows takes the key (⌘`, the Window menu, an alert on the session's window),
-  and leaves the key there.*
+- *It has the keyboard while it shows, so it also closes when another of Akari's windows takes
+  the key (⌘`, the Window menu, an alert on the session's window), and leaves the key there.
+  Another app coming forward leaves it open, as the official modal; the click that brings Akari
+  back does only that.*
 - *A page that didn't come says "Couldn't load who reacted." with "Retry".*
 - *A removal Discord refuses puts the row back, with the alert sound for a missing permission,
   and raises no alert, so the window stays open.*
@@ -230,8 +231,10 @@ window to change it yet.
   a default reaction, that emoji stands first as a pill without a number; a click reacts with
   it.
 - **A card** shows one reaction before its count (after it on a gallery card): the first
-  message's reaction with the most users, or, while it has none, the forum's default reaction
-  without a number where the user may react. A click reacts, or takes the user's reaction back.
+  message's reaction with the most users (on a tie the most super reactions, then Discord's
+  order), or, while it has none, the forum's default reaction without a number where the user
+  may react. A click reacts, or takes the user's reaction back. Where the user may not toggle
+  reactions the chip only shows, and a click on it does nothing, not even open the post.
 
 *Akari:*
 

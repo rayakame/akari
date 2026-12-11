@@ -202,6 +202,17 @@ struct ReactionRowViewTests {
     }
 
     @Test
+    func readOnlyPillsSuppressTooltipsOnConfigureAndRefresh() {
+        let row = ReactionRowView()
+        row.tooltip = { _ in "👍 reacted by 2 people" }
+        row.configure(reactions(pill("👍", 2), adds: false, toggles: false))
+        #expect(row.pills[0].toolTip == nil)
+
+        row.refreshTooltips()
+        #expect(row.pills[0].toolTip == nil)
+    }
+
+    @Test
     func aKeptPillShowsItsEmojiAsItIsNow() {
         let row = view(reactions(customPill(7, "party")))
         let kept = row.pills[0]
@@ -266,6 +277,32 @@ struct ReactionRowViewTests {
         ])
         #expect(row.add.accessibilityLabel() == "Add Reaction")
         #expect(row.add.toolTip == "Add Reaction")
+    }
+
+    @Test
+    func unchangedLayoutSkipsNeedsLayoutWhileWidthOrStructureChangeRequestsIt() {
+        let row = view(reactions(pill("👍", 1), pill("🎉", 1)))
+        #expect(!row.needsLayout)
+
+        // Same pill count and digit widths (1 -> 2, mine toggle): no relayout needed.
+        row.configure(reactions(pill("👍", 2, mine: true), pill("🎉", 1)))
+        #expect(!row.needsLayout)
+        #expect(row.pills[0].countText == "2")
+
+        // Identical row again: still no relayout needed.
+        row.configure(reactions(pill("👍", 2, mine: true), pill("🎉", 1)))
+        #expect(!row.needsLayout)
+
+        // Digit count grows (2 -> 10, width 52 -> 64): needs relayout.
+        row.configure(reactions(pill("👍", 10, mine: true), pill("🎉", 1)))
+        #expect(row.needsLayout)
+        row.layoutSubtreeIfNeeded()
+        #expect(row.pills[0].frame.width == 64)
+        #expect(row.pills[1].frame.minX == 68)
+
+        // Adding a pill changes structure: needs relayout.
+        row.configure(reactions(pill("👍", 10, mine: true), pill("🎉", 1), pill("👀", 1)))
+        #expect(row.needsLayout)
     }
 
     // MARK: Colors
@@ -632,5 +669,34 @@ struct ReactionRowViewTests {
         let eyes = try #require(rep.colorAt(x: 13, y: 14)?.usingColorSpace(.sRGB))
         let chin = try #require(rep.colorAt(x: 20, y: 34)?.usingColorSpace(.sRGB))
         #expect(eyes.brightnessComponent < chin.brightnessComponent)
+    }
+
+    @Test
+    func monochromeUnicodeReactionGlyphIsVisibleInDarkTheme() throws {
+        let glyph = EmojiGlyphView(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
+        glyph.appearance = NSAppearance(named: .darkAqua)
+        glyph.emoji = "©"
+        let side = 40
+        let rep = try #require(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: 0, bitsPerPixel: 0))
+        rep.size = NSSize(width: 20, height: 20)
+        glyph.cacheDisplay(in: glyph.bounds, to: rep)
+
+        var brightnesses: [CGFloat] = []
+        for y in 0..<side {
+            for x in 0..<side {
+                if let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                    color.alphaComponent > 0.5
+                {
+                    brightnesses.append(color.brightnessComponent)
+                }
+            }
+        }
+        #expect(!brightnesses.isEmpty)
+        let mean = brightnesses.reduce(0, +) / CGFloat(max(brightnesses.count, 1))
+        #expect(mean > 0.7)
     }
 }

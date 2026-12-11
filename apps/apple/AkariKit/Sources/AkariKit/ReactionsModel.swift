@@ -68,14 +68,25 @@ public final class ReactionsModel {
         for row: MessageListModel.Row, from location: ReactionLocation = .hoverBar
     ) -> [QuickReaction] {
         let own = row.message
-        guard showsReactions(at: location), own.delivery == .sent,
-            store.messageActions(channelId: own.channelId, messageId: own.id).react
-        else {
+        guard showsReactions(at: location), own.delivery == .sent else {
             return []
         }
-        let mine = Set(
-            ReactionPill.merged(store.reactions(channelId: own.channelId, messageId: own.id))
-                .filter(\.mine).map(\.id))
+        let actions = store.messageActions(channelId: own.channelId, messageId: own.id)
+        guard actions.react else {
+            return []
+        }
+        let pills = ReactionPill.merged(store.reactions(channelId: own.channelId, messageId: own.id))
+        return quick(for: row, actions: actions, pills: pills, from: location)
+    }
+
+    func quick(
+        for row: MessageListModel.Row, actions: MessageActions, pills: [ReactionPill],
+        from location: ReactionLocation = .hoverBar
+    ) -> [QuickReaction] {
+        guard showsReactions(at: location), row.message.delivery == .sent, actions.react else {
+            return []
+        }
+        let mine = Set(pills.filter(\.mine).map(\.id))
         return Self.quickDefaults.map { emoji in
             let emoji = ReactionEmoji.unicode(emoji)
             return QuickReaction(emoji: emoji, mine: mine.contains(ReactionPill.ID(emoji)))
@@ -186,6 +197,7 @@ public final class ReactionsModel {
         let ask = asks
         asking[key] = ask
         var found: [String] = []
+        var seen: Set<UserId> = []
         for kind in [ReactionKind.normal, .burst] where found.count < 3 {
             guard (kind == .normal ? pill.normal : pill.burst) > 0 else {
                 continue
@@ -193,8 +205,11 @@ public final class ReactionsModel {
             let page = try? await account.reactors(
                 channelId: channelId, messageId: messageId, emoji: pill.emoji, kind: kind,
                 after: nil, limit: 3)
-            for name in page?.users.map(\.displayName) ?? [] where !found.contains(name) {
-                found.append(name)
+            for user in page?.users ?? [] where seen.insert(user.id).inserted {
+                found.append(user.displayName)
+                if found.count == 3 {
+                    break
+                }
             }
         }
         // The reactions changed meanwhile: these names are of the ones before.
@@ -223,20 +238,41 @@ public final class ReactionsModel {
         }
     }
 
-    func apply(_ batch: EventBatch) {
+    func apply(_ batch: EventBatch, channelId: ChannelId? = nil) {
         if batch.everythingChanged || batch.displaySettingsChanged {
             shows = store.displaySettings().renderReactions
         }
-        // A message that arrives whole again may bring other reactions.
-        let changed =
-            batch.everythingChanged
-            ? nil
-            : [batch.reactionsChanged, batch.updatedMessages].flatMap(\.values)
-                .reduce(into: Set<MessageId>()) { $0.formUnion($1) }
-        guard changed?.isEmpty != true else {
+        guard !names.isEmpty || !asking.isEmpty || resting != nil else {
             return
         }
-        let stale = { (key: NamesKey) in changed?.contains(key.message) ?? true }
+        if batch.everythingChanged {
+            names.removeAll()
+            asking.removeAll()
+            if let resting {
+                resting.task.cancel()
+                self.resting = nil
+            }
+            return
+        }
+        let stale: (NamesKey) -> Bool
+        if let channelId {
+            let reacted = batch.reactionsChanged[channelId]
+            let updated = batch.updatedMessages[channelId]
+            guard reacted != nil || updated != nil else {
+                return
+            }
+            stale = { key in
+                reacted?.contains(key.message) == true || updated?.contains(key.message) == true
+            }
+        } else {
+            guard !batch.reactionsChanged.isEmpty || !batch.updatedMessages.isEmpty else {
+                return
+            }
+            stale = { key in
+                batch.reactionsChanged.values.contains { $0.contains(key.message) }
+                    || batch.updatedMessages.values.contains { $0.contains(key.message) }
+            }
+        }
         names = names.filter { !stale($0.key) }
         asking = asking.filter { !stale($0.key) }
         if let resting, stale(resting.key) {

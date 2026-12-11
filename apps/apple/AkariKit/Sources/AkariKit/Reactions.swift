@@ -33,7 +33,7 @@ public struct ReactionPill: Equatable, Sendable, Identifiable {
     }
 
     public var id: ID { ID(emoji) }
-    public var count: UInt32 { normal + burst }
+    public var count: UInt32 { UInt32(clamping: UInt64(normal) + UInt64(burst)) }
 
     /// The emoji as text names it: itself, or a custom one's `:name:`.
     public var name: String { Self.name(of: emoji) }
@@ -61,8 +61,8 @@ public struct ReactionPill: Equatable, Sendable, Identifiable {
         reactions.map(ReactionPill.init).filter { $0.count > 0 }
     }
 
-    /// The pills by count, the most first, as the reactions window lists its emoji and a forum
-    /// card picks its one; equal counts keep Discord's order.
+    /// The pills by count, the most first, as the reactions window lists its emoji; equal counts
+    /// keep Discord's order.
     public static func byCount(_ pills: [ReactionPill]) -> [ReactionPill] {
         pills.enumerated().sorted { first, second in
             first.element.count != second.element.count

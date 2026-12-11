@@ -752,7 +752,6 @@ impl Store {
         })
     }
 
-    // `None` when the message's actions don't offer it.
     pub(crate) fn want_reaction(
         &self,
         channel: ChannelId,

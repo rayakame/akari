@@ -1739,10 +1739,28 @@ impl State {
             .iter()
             .any(|message| message.id.get() == ticket.channel.get())
             && !dropped_refresh;
+        let wire_reactions = self.snapshot_wire_reactions(
+            ticket.channel,
+            page.iter()
+                .map(|message| (message.id, message.reactions.as_slice())),
+        );
         self.put_threads_of(&page, events);
-        let (outcome, deleted) =
+        let finished =
             self.windows
                 .finish_load(ticket, page, &self.entities.users, reached_end, events);
+        let outcome = finished.outcome;
+        let deleted = finished.deleted;
+        if outcome == PageOutcome::Applied
+            && !finished.dropped_refresh
+            && !wire_reactions.is_empty()
+        {
+            self.reconcile_reacting_after_load(
+                ticket.channel,
+                &wire_reactions,
+                &finished.took_reactions,
+                events,
+            );
+        }
         for id in deleted {
             self.delete_first_message(ticket.channel, id, events);
         }
@@ -1778,9 +1796,10 @@ impl State {
     pub(crate) fn fill_from_cache(
         &mut self,
         ticket: LoadTicket,
-        cached: CachedMessages,
+        mut cached: CachedMessages,
         events: &mut Vec<StoreEvent>,
     ) {
+        self.show_reacting_in_cache(ticket.channel, &mut cached.messages);
         self.windows.fill_from_cache(ticket, cached, events);
     }
 

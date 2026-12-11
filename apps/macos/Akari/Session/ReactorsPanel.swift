@@ -124,21 +124,30 @@ struct ReactorsPanel: View {
 struct ReactorsTab: View {
     let pill: ReactionPill
     let selected: Bool
+    /// Fixed for tests; otherwise the pointer's.
+    var hovered: Bool?
     let select: () -> Void
-    @State private var hovered = false
+    @State private var pointerOver = false
+
+    private var isHovered: Bool { hovered ?? pointerOver }
 
     var body: some View {
         Button(action: select) {
             HStack(spacing: 0) {
-                ReactionEmojiView(emoji: pill.emoji, side: ReactorsLayout.emojiSide)
+                ReactionEmojiView(
+                    emoji: pill.emoji, side: ReactorsLayout.emojiSide, hovered: isHovered)
                     .padding(.vertical, 4)
                     .padding(.leading, 4)
                     .padding(.trailing, 8)
                 Text(pill.count.formatted())
                     .font(TypeScale.forumNewCount.font)
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                     .foregroundStyle(
-                        Color(nsColor: selected || hovered ? Palette.interactiveTextActive : Palette.interactiveText))
+                        Color(
+                            nsColor: selected || isHovered
+                                ? Palette.interactiveTextActive : Palette.interactiveText))
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 4)
@@ -147,7 +156,7 @@ struct ReactorsTab: View {
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
-        .onHover { hovered = $0 }
+        .onHover { pointerOver = $0 }
         .background(CursorArea(.pointingHand))
         .help(pill.name)
         .accessibilityLabel(ReactionWords.tab(pill))
@@ -156,9 +165,9 @@ struct ReactorsTab: View {
 
     private var fill: NSColor {
         if selected {
-            return hovered ? Palette.selectedBackground : Palette.interactiveBackgroundActive
+            return isHovered ? Palette.selectedBackground : Palette.interactiveBackgroundActive
         }
-        return hovered ? Palette.hoverBackground : .clear
+        return isHovered ? Palette.hoverBackground : .clear
     }
 }
 
@@ -179,7 +188,9 @@ struct ReactorRow: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            UserAvatar(reactor.user, size: ReactorsLayout.avatar, hovered: hovered ?? pointerOver)
+            UserAvatar(
+                reactor.user, size: ReactorsLayout.avatar, place: .dmRowAvatar,
+                hovered: hovered ?? pointerOver)
             VStack(alignment: .leading, spacing: 0) {
                 Text(reactor.user.displayName)
                     .font(TypeScale.formTitle.font)

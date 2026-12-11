@@ -42,15 +42,23 @@ impl ReactionEmoji {
         }
     }
 
+    /// Whether this emoji can name a reaction: a custom emoji by ID, or a non-empty Unicode
+    /// string that is not a path dot-segment (`"."` or `".."`).
+    pub fn is_valid(&self) -> bool {
+        self.id.is_some()
+            || self
+                .name
+                .as_deref()
+                .is_some_and(|name| !name.is_empty() && name != "." && name != "..")
+    }
+
     pub(crate) fn from_wire(emoji: model::PartialEmoji) -> Option<Self> {
-        if emoji.id.is_none() && emoji.name.as_deref().is_none_or(str::is_empty) {
-            return None;
-        }
-        Some(Self {
+        let emoji = Self {
             id: emoji.id,
             name: emoji.name.map(String::into_boxed_str),
             animated: emoji.animated,
-        })
+        };
+        emoji.is_valid().then_some(emoji)
     }
 }
 
@@ -123,6 +131,24 @@ pub(crate) enum ReactionChange {
 }
 
 impl ReactionChange {
+    /// Which of the user's own reactions this change affects: `Some(Some(emoji))` for one emoji,
+    /// `Some(None)` for all emoji on the message, and `None` when it cannot change own state.
+    pub(crate) fn own_scope(&self) -> Option<Option<&ReactionEmoji>> {
+        match self {
+            Self::Add {
+                emoji, mine: true, ..
+            }
+            | Self::Remove {
+                emoji, mine: true, ..
+            }
+            | Self::RemoveEmoji(emoji) => Some(Some(emoji)),
+            Self::RemoveAll => Some(None),
+            Self::Add { mine: false, .. } | Self::Remove { mine: false, .. } | Self::Named(_) => {
+                None
+            }
+        }
+    }
+
     // `None`: nothing changes.
     fn apply(&self, reactions: &[Reaction]) -> Option<Vec<Reaction>> {
         let find = |emoji: &ReactionEmoji| {
@@ -624,5 +650,54 @@ mod tests {
             ]
         );
         assert_eq!(reactions(Vec::new()), None);
+    }
+
+    #[test]
+    fn own_scope_identifies_every_variant_that_affects_own_reactions() {
+        let wave = ReactionEmoji::unicode("👋");
+        assert_eq!(
+            ReactionChange::Add {
+                emoji: wave.clone(),
+                burst: false,
+                mine: true,
+                only_once: false,
+            }
+            .own_scope(),
+            Some(Some(&wave))
+        );
+        assert_eq!(
+            ReactionChange::Add {
+                emoji: wave.clone(),
+                burst: true,
+                mine: false,
+                only_once: false,
+            }
+            .own_scope(),
+            None
+        );
+        assert_eq!(
+            ReactionChange::Remove {
+                emoji: wave.clone(),
+                burst: false,
+                mine: true,
+            }
+            .own_scope(),
+            Some(Some(&wave))
+        );
+        assert_eq!(
+            ReactionChange::Remove {
+                emoji: wave.clone(),
+                burst: true,
+                mine: false,
+            }
+            .own_scope(),
+            None
+        );
+        assert_eq!(
+            ReactionChange::RemoveEmoji(wave.clone()).own_scope(),
+            Some(Some(&wave))
+        );
+        assert_eq!(ReactionChange::RemoveAll.own_scope(), Some(None));
+        assert_eq!(ReactionChange::Named(wave).own_scope(), None);
     }
 }

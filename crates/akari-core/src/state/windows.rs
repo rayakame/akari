@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::apply::wall_millis;
 use super::events::StoreEvent;
-use super::reactions::{ReactionChange, react};
+use super::reactions::{ReactionChange, ReactionEmoji, react};
 use super::replies::{ReplyPreview, ReplyTarget, ReplyTargets};
 use super::types::{Delivery, Message, StarterMessage, User};
 use crate::gateway::MessageUpdate;
@@ -27,6 +27,24 @@ const RECENT_AUTHORS: usize = 50;
 pub(crate) enum End {
     Older,
     Newer,
+}
+
+pub(crate) struct FinishedLoad {
+    pub(crate) outcome: PageOutcome,
+    pub(crate) deleted: Vec<MessageId>,
+    pub(crate) took_reactions: Vec<(MessageId, Option<ReactionEmoji>)>,
+    pub(crate) dropped_refresh: bool,
+}
+
+impl FinishedLoad {
+    fn rejected(outcome: PageOutcome) -> Self {
+        Self {
+            outcome,
+            deleted: Vec::new(),
+            took_reactions: Vec::new(),
+            dropped_refresh: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1393,7 +1411,7 @@ impl Windows {
         users: &HashMap<UserId, Arc<User>>,
         reached_end: bool,
         events: &mut Vec<StoreEvent>,
-    ) -> (PageOutcome, Vec<MessageId>) {
+    ) -> FinishedLoad {
         let window_limit = self.limits.messages;
         let generation = self.next_generation();
         let channel_id = ticket.channel;
@@ -1408,9 +1426,10 @@ impl Windows {
             .get_mut(&channel_id)
             .filter(|window| window.generation == ticket.generation)
         else {
-            return (PageOutcome::Outdated, Vec::new());
+            return FinishedLoad::rejected(PageOutcome::Outdated);
         };
         let was_stale = window.stale;
+        let dropped_refresh = ticket.kind == LoadKind::Refresh && !was_stale;
         if ticket.holds {
             window.holding = window.holding.saturating_sub(1);
         }
@@ -1438,7 +1457,7 @@ impl Windows {
             } else {
                 PageOutcome::Overtaken
             };
-            return (outcome, Vec::new());
+            return FinishedLoad::rejected(outcome);
         }
         let (mut page, referenced): (Vec<Arc<Message>>, Vec<Referenced>) = page
             .into_iter()
@@ -1460,9 +1479,10 @@ impl Windows {
             self.targets.arrived(message, events);
         }
         let Some(window) = self.windows.get_mut(&channel_id) else {
-            return (PageOutcome::Outdated, Vec::new());
+            return FinishedLoad::rejected(PageOutcome::Outdated);
         };
         page.sort_by_key(|message| message.id);
+        let mut took_reactions = Vec::new();
         let since_the_load = window
             .missed
             .iter()
@@ -1492,10 +1512,16 @@ impl Windows {
                                 reactions: live.reactions.clone(),
                                 ..(*page[index]).clone()
                             });
+                            took_reactions.push((*id, None));
                         }
-                        Some(_) => {}
+                        Some(_) => {
+                            took_reactions.push((*id, None));
+                        }
                         None => {
                             react(&mut page[index], std::slice::from_ref(change));
+                            if let Some(scope) = change.own_scope() {
+                                took_reactions.push((*id, scope.cloned()));
+                            }
                         }
                     }
                 }
@@ -1597,7 +1623,7 @@ impl Windows {
                 for target_channel in touched {
                     self.loosen_targets(target_channel);
                 }
-                return (PageOutcome::Overtaken, Vec::new());
+                return FinishedLoad::rejected(PageOutcome::Overtaken);
             }
             LoadKind::Latest | LoadKind::Around(_) => {
                 if !window.messages.is_empty() {
@@ -1668,7 +1694,12 @@ impl Windows {
         for target_channel in touched {
             self.loosen_targets(target_channel);
         }
-        (PageOutcome::Applied, reconciled_deleted)
+        FinishedLoad {
+            outcome: PageOutcome::Applied,
+            deleted: reconciled_deleted,
+            took_reactions,
+            dropped_refresh,
+        }
     }
 
     // Escape or a mark as read, where no Latest load runs to drop the page.
@@ -1792,6 +1823,21 @@ impl Windows {
         false
     }
 
+    pub(crate) fn note_missed_reactions(
+        &mut self,
+        channel_id: ChannelId,
+        id: MessageId,
+        changes: &[ReactionChange],
+    ) {
+        if let Some(window) = self.windows.get_mut(&channel_id)
+            && window.loading > 0
+        {
+            for change in changes {
+                window.miss(|| Missed::Reacted(id, change.clone()));
+            }
+        }
+    }
+
     pub(crate) fn react(
         &mut self,
         channel_id: ChannelId,
@@ -1801,11 +1847,6 @@ impl Windows {
     ) -> bool {
         let mut row = false;
         if let Some(window) = self.windows.get_mut(&channel_id) {
-            if window.loading > 0 {
-                for change in changes {
-                    window.miss(|| Missed::Reacted(id, change.clone()));
-                }
-            }
             if let Ok(index) = Window::position(&window.messages, id) {
                 row = react(&mut window.messages[index], changes);
             } else if let Ok(index) = Window::position(&window.held, id) {

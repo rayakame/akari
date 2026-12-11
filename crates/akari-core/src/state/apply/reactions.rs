@@ -6,6 +6,7 @@ use crate::gateway::{MessageReaction, MessageReactionAddMany};
 use crate::model::{ChannelId, ChannelType, MessageId, MessageType, ReactionType};
 use crate::state::events::StoreEvent;
 use crate::state::reactions::{self, Reaction, ReactionChange, ReactionEmoji};
+use crate::state::types::Message;
 
 static NONE: LazyLock<Arc<[Reaction]>> = LazyLock::new(|| Arc::new([]));
 
@@ -100,6 +101,8 @@ struct Asked {
     ask: ReactionAsk,
     // The gateway told of it already.
     echoed: bool,
+    // The echo arrived in an earlier gateway session, so a post-READY load may supersede `discord`.
+    stale_echo: bool,
     // A click changed the wish since it was asked.
     clicked: bool,
 }
@@ -120,6 +123,13 @@ pub(crate) struct OwnReaction {
     owed: VecDeque<ReactionAsk>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnHeard {
+    Other,
+    Active,
+    Owed,
+}
+
 impl OwnReaction {
     fn is(&self, channel: ChannelId, message: MessageId, emoji: &ReactionEmoji) -> bool {
         self.channel == channel && self.message == message && self.emoji.same(emoji)
@@ -136,6 +146,15 @@ impl OwnReaction {
         }
     }
 
+    fn shown(&self) -> Mine {
+        let Some(want) = self.want else {
+            return self.discord;
+        };
+        let burst = self.discord.burst && !want.taken.burst;
+        let normal = (self.discord.normal && !want.taken.normal) || (want.mine && !burst);
+        Mine { normal, burst }
+    }
+
     fn next(&self) -> Option<ReactionAsk> {
         let want = self.want?;
         if want.mine {
@@ -150,8 +169,8 @@ impl OwnReaction {
             .map(|burst| ReactionAsk { add: false, burst })
     }
 
-    // Whether the change is the user's own reaction with the emoji, which the store leaves out.
-    fn hear(&mut self, change: &ReactionChange) -> bool {
+    // How a gateway change relates to the user's own reaction slot for this emoji.
+    fn hear(&mut self, change: &ReactionChange) -> OwnHeard {
         match change {
             ReactionChange::Add {
                 emoji,
@@ -166,7 +185,13 @@ impl OwnReaction {
                     add: true,
                     burst: *burst,
                 });
-                owed || self.want.is_some()
+                if owed {
+                    OwnHeard::Owed
+                } else if self.want.is_some() {
+                    OwnHeard::Active
+                } else {
+                    OwnHeard::Other
+                }
             }
             ReactionChange::Remove {
                 emoji,
@@ -177,17 +202,23 @@ impl OwnReaction {
                     add: false,
                     burst: *burst,
                 });
-                owed || self.want.is_some()
+                if owed {
+                    OwnHeard::Owed
+                } else if self.want.is_some() {
+                    OwnHeard::Active
+                } else {
+                    OwnHeard::Other
+                }
             }
             ReactionChange::RemoveEmoji(emoji) if self.emoji.same(emoji) => {
                 self.cleared();
-                false
+                OwnHeard::Other
             }
             ReactionChange::RemoveAll => {
                 self.cleared();
-                false
+                OwnHeard::Other
             }
-            _ => false,
+            _ => OwnHeard::Other,
         }
     }
 
@@ -206,6 +237,7 @@ impl OwnReaction {
             && asked.ask == said
         {
             asked.echoed = true;
+            asked.stale_echo = false;
         }
         false
     }
@@ -224,24 +256,43 @@ impl OwnReaction {
             && !asked.ask.add
         {
             asked.echoed = true;
+            asked.stale_echo = false;
         }
     }
 
-    // Whether Discord refused what would be asked for again.
-    fn answered(&mut self, done: bool) -> bool {
+    // Whether Discord refused what would be asked for again, and any server-confirmed change
+    // whose gateway echo has not arrived yet.
+    fn answered(&mut self, done: bool, only_once: bool) -> (bool, Option<ReactionChange>) {
         let Some(Asked {
             ask,
             echoed,
             clicked,
+            ..
         }) = self.asked.take()
         else {
-            return false;
+            return (false, None);
         };
         // An echo before the answer is followed by everything the gateway said after it.
-        if done && !echoed {
+        let confirmed = if done && !echoed {
             self.discord.set(ask.burst, ask.add);
             self.owed.push_back(ask);
-        }
+            Some(if ask.add {
+                ReactionChange::Add {
+                    emoji: self.emoji.clone(),
+                    burst: ask.burst,
+                    mine: true,
+                    only_once,
+                }
+            } else {
+                ReactionChange::Remove {
+                    emoji: self.emoji.clone(),
+                    burst: ask.burst,
+                    mine: true,
+                }
+            })
+        } else {
+            None
+        };
         // One request per click, as in the official client: what others did after its echo stands.
         if done
             && echoed
@@ -250,7 +301,65 @@ impl OwnReaction {
         {
             want.granted(ask);
         }
-        !done && self.next() == Some(ask)
+        (!done && self.next() == Some(ask), confirmed)
+    }
+
+    fn fill_name(&mut self, name: Option<&str>) {
+        if self.emoji.name.is_none()
+            && let Some(name) = name
+        {
+            self.emoji.name = Some(name.into());
+        }
+    }
+
+    fn sync_discord(&mut self, name: Option<&str>, wire: Mine) {
+        self.fill_name(name);
+        if self.owed.is_empty()
+            && self
+                .asked
+                .is_none_or(|asked| !asked.echoed || asked.stale_echo)
+        {
+            self.discord = wire;
+        }
+    }
+
+    fn push_wish_diff(&mut self, message: &Message, changes: &mut Vec<ReactionChange>) {
+        let known = message
+            .reactions()
+            .iter()
+            .find(|known| known.emoji.same(&self.emoji));
+        if let Some(known) = known {
+            self.fill_name(known.emoji.name.as_deref());
+        }
+        let current = known.map_or(Mine::default(), |known| Mine {
+            normal: known.me,
+            burst: known.me_burst,
+        });
+        let shown = self.shown();
+        for burst in [false, true] {
+            if shown.has(burst) == current.has(burst) {
+                continue;
+            }
+            changes.push(if shown.has(burst) {
+                ReactionChange::Add {
+                    emoji: self.emoji.clone(),
+                    burst,
+                    mine: true,
+                    only_once: false,
+                }
+            } else {
+                ReactionChange::Remove {
+                    emoji: self.emoji.clone(),
+                    burst,
+                    mine: true,
+                }
+            });
+        }
+    }
+
+    // What is added goes first: an emoji that keeps a count keeps its place in the row.
+    fn sort_changes(changes: &mut [ReactionChange]) {
+        changes.sort_by_key(|change| matches!(change, ReactionChange::Remove { .. }));
     }
 }
 
@@ -265,18 +374,30 @@ pub(crate) struct Wanted {
     pub(crate) changed: bool,
 }
 
+pub(super) struct WireReactions {
+    message: MessageId,
+    entries: Vec<(ReactionEmoji, Mine)>,
+}
+
 impl State {
     pub(crate) fn reactions(&self, channel: ChannelId, id: MessageId) -> Arc<[Reaction]> {
-        self.windows
-            .message(channel, id)
-            .or_else(|| self.windows.starter_of(channel, id))
-            .or_else(|| self.preview_message(channel, id))
-            .or_else(|| {
-                self.latest
-                    .get(&channel)
-                    .filter(|known| known.id == id)
-                    .cloned()
-            })
+        let message = if !self.windows.is_checked(channel, id)
+            && let Some(fresh) = self.fresh_preview_message(channel, id)
+        {
+            fresh
+        } else {
+            self.windows
+                .message(channel, id)
+                .or_else(|| self.windows.starter_of(channel, id))
+                .or_else(|| self.preview_message(channel, id))
+                .or_else(|| {
+                    self.latest
+                        .get(&channel)
+                        .filter(|known| known.id == id)
+                        .cloned()
+                })
+        };
+        message
             // The client draws a thread's starter row without reactions (module 875282).
             .filter(|message| message.kind != MessageType::ThreadStarterMessage)
             .and_then(|message| message.reactions.clone())
@@ -307,7 +428,7 @@ impl State {
         now_millis: i64,
         events: &mut Vec<StoreEvent>,
     ) -> Option<Wanted> {
-        if asked.id.is_none() && asked.name.as_deref().is_none_or(str::is_empty) {
+        if !asked.is_valid() {
             return None;
         }
         let actions = self.message_actions(channel, row, now_millis);
@@ -392,6 +513,7 @@ impl State {
         own.asked = Some(Asked {
             ask,
             echoed: false,
+            stale_echo: false,
             clicked: false,
         });
         Some(ask)
@@ -405,10 +527,19 @@ impl State {
         emoji: &ReactionEmoji,
         done: bool,
     ) -> bool {
-        self.reacting
+        let only_once = self.is_dm(channel);
+        let Some((refused, confirmed)) = self
+            .reacting
             .iter_mut()
             .find(|own| own.is(channel, message, emoji))
-            .is_some_and(|own| own.answered(done))
+            .map(|own| own.answered(done, only_once))
+        else {
+            return false;
+        };
+        if let Some(confirmed) = confirmed {
+            self.note_missed_reactions(channel, message, &[confirmed]);
+        }
+        refused
     }
 
     // The requests for the reaction are over: the store shows what Discord has.
@@ -447,7 +578,7 @@ impl State {
         };
         // What is added goes first: an emoji that keeps a count keeps its place in the row.
         let mut changes = [change(false), change(true)];
-        changes.sort_by_key(|change| matches!(change, ReactionChange::Remove { .. }));
+        OwnReaction::sort_changes(&mut changes);
         if !own.owed.is_empty() {
             self.reacting.push(own);
             let settled = self.reacting.iter().filter(|own| own.want.is_none());
@@ -465,6 +596,170 @@ impl State {
         self.reacting.retain(|own| own.want.is_some());
         for own in &mut self.reacting {
             own.owed.clear();
+            if let Some(asked) = &mut own.asked
+                && asked.echoed
+            {
+                asked.stale_echo = true;
+            }
+        }
+    }
+
+    pub(super) fn has_active_reactions(&self, channel: ChannelId) -> bool {
+        self.reacting
+            .iter()
+            .any(|own| own.channel == channel && own.want.is_some())
+    }
+
+    pub(super) fn snapshot_wire_reactions<'a>(
+        &self,
+        channel: ChannelId,
+        messages: impl Iterator<Item = (MessageId, &'a [crate::model::Reaction])>,
+    ) -> Vec<WireReactions> {
+        if !self.has_active_reactions(channel) {
+            return Vec::new();
+        }
+        messages
+            .filter(|(id, _)| {
+                self.reacting
+                    .iter()
+                    .any(|own| own.channel == channel && own.want.is_some() && own.message == *id)
+            })
+            .map(|(message, reactions)| WireReactions {
+                message,
+                entries: reactions
+                    .iter()
+                    .filter_map(|known| {
+                        let emoji = ReactionEmoji::from_wire(known.emoji.clone())?;
+                        Some((
+                            emoji,
+                            Mine {
+                                normal: known.me,
+                                burst: known.me_burst,
+                            },
+                        ))
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    // A page replaces the window's copy: wishes still asked show again so no pill flickers.
+    pub(super) fn reconcile_reacting_after_load(
+        &mut self,
+        channel: ChannelId,
+        wire_page: &[WireReactions],
+        took_reactions: &[(MessageId, Option<ReactionEmoji>)],
+        events: &mut Vec<StoreEvent>,
+    ) {
+        let mut reapply: Vec<(MessageId, Vec<ReactionChange>)> = Vec::new();
+        for own in &mut self.reacting {
+            if own.channel != channel || own.want.is_none() {
+                continue;
+            }
+            let Some(wire_entry) = wire_page.iter().find(|entry| entry.message == own.message)
+            else {
+                continue;
+            };
+            let Some(message) = self.windows.message(channel, own.message) else {
+                continue;
+            };
+            let wire_known = wire_entry
+                .entries
+                .iter()
+                .find(|(emoji, _)| emoji.same(&own.emoji));
+            let wire_name = wire_known.and_then(|(emoji, _)| emoji.name.as_deref());
+            let kept_live = took_reactions.iter().any(|(id, emoji)| {
+                *id == own.message && emoji.as_ref().is_none_or(|emoji| emoji.same(&own.emoji))
+            });
+            if kept_live {
+                own.fill_name(wire_name);
+            } else {
+                let wire_mine = wire_known.map_or(Mine::default(), |(_, mine)| *mine);
+                own.sync_discord(wire_name, wire_mine);
+            }
+            let mut changes = Vec::new();
+            own.push_wish_diff(&message, &mut changes);
+            if !changes.is_empty() {
+                OwnReaction::sort_changes(&mut changes);
+                reapply.push((own.message, changes));
+            }
+        }
+        for (message, changes) in reapply {
+            self.apply_reactions(channel, message, &changes, events);
+        }
+    }
+
+    pub(super) fn show_reacting_in_cache(
+        &mut self,
+        channel: ChannelId,
+        messages: &mut [Arc<Message>],
+    ) {
+        if self.reacting.is_empty() {
+            return;
+        }
+        for message in messages {
+            let mut changes = Vec::new();
+            for own in &mut self.reacting {
+                if own.channel == channel && own.message == message.id && own.want.is_some() {
+                    own.push_wish_diff(message, &mut changes);
+                }
+            }
+            if !changes.is_empty() {
+                OwnReaction::sort_changes(&mut changes);
+                reactions::react(message, &changes);
+            }
+        }
+    }
+
+    // A preview replaces the post's copy: wishes still asked show again so no pill flickers.
+    pub(super) fn reconcile_reacting_for_post_preview(
+        &mut self,
+        post: ChannelId,
+        message: &mut Arc<Message>,
+        reacted: Option<&[ReactionChange]>,
+    ) {
+        let id = post.cast();
+        let affects_own = |emoji: &ReactionEmoji| {
+            reacted.is_some_and(|changes| {
+                changes.iter().any(|change| {
+                    change
+                        .own_scope()
+                        .is_some_and(|scope| scope.is_none_or(|changed| changed.same(emoji)))
+                })
+            })
+        };
+        for own in &mut self.reacting {
+            if own.channel != post || own.message != id || own.want.is_none() {
+                continue;
+            }
+            let known = message
+                .reactions()
+                .iter()
+                .find(|known| known.emoji.same(&own.emoji));
+            let name = known.and_then(|known| known.emoji.name.as_deref());
+            if affects_own(&own.emoji) {
+                own.fill_name(name);
+            } else {
+                let loaded = known.map_or(Mine::default(), |known| Mine {
+                    normal: known.me,
+                    burst: known.me_burst,
+                });
+                own.sync_discord(name, loaded);
+            }
+        }
+        if let Some(changes) = reacted {
+            reactions::react(message, changes);
+        }
+        let mut changes = Vec::new();
+        for own in &mut self.reacting {
+            if own.channel != post || own.message != id || own.want.is_none() {
+                continue;
+            }
+            own.push_wish_diff(message, &mut changes);
+        }
+        if !changes.is_empty() {
+            OwnReaction::sort_changes(&mut changes);
+            reactions::react(message, &changes);
         }
     }
 
@@ -543,23 +838,48 @@ impl State {
             .filter(|own| own.channel == channel && own.message == id)
             .collect();
         if open.is_empty() {
+            self.note_missed_reactions(channel, id, changes);
             self.apply_reactions(channel, id, changes, events);
             return;
         }
-        let shown: Vec<ReactionChange> = changes
-            .iter()
-            .filter_map(|change| {
-                let own = open.iter_mut().any(|slot| slot.hear(change));
-                match change {
-                    change if !own => Some(change.clone()),
-                    ReactionChange::Add { emoji, .. } => Some(ReactionChange::Named(emoji.clone())),
-                    _ => None,
+        let mut missed = Vec::new();
+        let mut shown = Vec::new();
+        for change in changes {
+            let mut heard = OwnHeard::Other;
+            for slot in &mut open {
+                match slot.hear(change) {
+                    OwnHeard::Owed => heard = OwnHeard::Owed,
+                    OwnHeard::Active if heard == OwnHeard::Other => heard = OwnHeard::Active,
+                    _ => {}
                 }
-            })
-            .collect();
+            }
+            if heard != OwnHeard::Owed {
+                missed.push(change.clone());
+            }
+            match change {
+                change if heard == OwnHeard::Other => shown.push(change.clone()),
+                ReactionChange::Add { emoji, .. } => {
+                    shown.push(ReactionChange::Named(emoji.clone()));
+                }
+                _ => {}
+            }
+        }
         self.reacting
             .retain(|own| own.want.is_some() || !own.owed.is_empty());
+        if !missed.is_empty() {
+            self.note_missed_reactions(channel, id, &missed);
+        }
         self.apply_reactions(channel, id, &shown, events);
+    }
+
+    fn note_missed_reactions(
+        &mut self,
+        channel: ChannelId,
+        id: MessageId,
+        changes: &[ReactionChange],
+    ) {
+        self.windows.note_missed_reactions(channel, id, changes);
+        self.note_missed_first_message_reactions(channel, id, changes);
     }
 
     // Every copy of the message takes the changes; only what shows one says so.
@@ -577,3 +897,6 @@ impl State {
         self.react_to_first_message(channel, id, changes, row, events);
     }
 }
+
+#[cfg(test)]
+mod proptests;

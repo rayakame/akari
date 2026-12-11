@@ -208,6 +208,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
     // fling first reaches a row, which moves the bottom under it.
     private var rowHeights: [MessageTimeline.ItemId: CGFloat] = [:]
     private var rowHeightsWidth: CGFloat = 0
+    private(set) var measuredRowCount = 0
     private var placeholderHeight = PlaceholderCell.height(forViewHeight: 0)
     private struct Applied {
         let started: ContinuousClock.Instant
@@ -714,6 +715,30 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
 
     private func apply(_ next: MessageTimeline, _ changes: TimelineChanges) {
         let firstFill = !filled && !state.rows.isEmpty
+        let width = tableView.tableColumns.first?.width ?? 0
+        var reactionHeightChanged = IndexSet()
+        for index in changes.reacted {
+            let old = timeline.items.indices.contains(index) ? timeline.items[index] : nil
+            let same =
+                changes.removed.isEmpty && changes.inserted.isEmpty
+                && old.map { sameReactionHeight(old: $0, new: next.items[index], width: width) }
+                    == true
+            if !same {
+                reactionHeightChanged.insert(index)
+            }
+        }
+        if !firstFill, changes.removed.isEmpty, changes.inserted.isEmpty, changes.reloaded.isEmpty,
+            !changes.reacted.isEmpty, reactionHeightChanged.isEmpty
+        {
+            timeline = next
+            barStale = true
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            showReactions(of: changes.reacted, notingHeights: IndexSet(), layOutVisible: true)
+            updatePointer()
+            return
+        }
         let pin = firstFill || pinsToBottom
         let bottomBefore = tableView.contentHeight
         // Taken right before the update, live scroll or not: compensating for it moves nothing
@@ -747,7 +772,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         for index in changes.reloaded {
             rowHeights[next.items[index].id] = nil
         }
-        for index in changes.reacted {
+        for index in reactionHeightChanged {
             rowHeights[next.items[index].id] = nil
         }
         timeline = next
@@ -765,7 +790,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
                 tableView.reloadData(forRowIndexes: changes.reloaded, columnIndexes: [0])
                 noteHeights(of: changes.reloaded)
             }
-            showReactions(of: changes.reacted)
+            showReactions(of: changes.reacted, notingHeights: reactionHeightChanged)
         }
         if firstFill {
             filled = true
@@ -791,9 +816,37 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         updatePointer()
     }
 
+    // Whether a reaction-only change on a message row keeps its exact cached height.
+    private func sameReactionHeight(
+        old: MessageTimeline.Item, new: MessageTimeline.Item, width: CGFloat
+    ) -> Bool {
+        guard width > 0, width == rowHeightsWidth, rowHeights[new.id] != nil,
+            case .message(let oldRow, let oldStarts) = old,
+            case .message(let newRow, let newStarts) = new,
+            oldRow.id == newRow.id, oldStarts == newStarts
+        else {
+            return false
+        }
+        switch (oldRow.reactions, newRow.reactions) {
+        case (nil, nil):
+            return true
+        case (let before?, let after?):
+            let column =
+                newRow.noticeParts != nil
+                ? NoticeCell.textWidth(cell: width)
+                : MessageCell.textWidth(cell: width)
+            return ReactionRowView.height(before, width: column)
+                == ReactionRowView.height(after, width: column)
+        case (nil, .some), (.some, nil):
+            return false
+        }
+    }
+
     // Rows whose reactions alone changed keep their cells: the pills change in place, a count
-    // rolls, and the row's height follows its lines of pills.
-    private func showReactions(of rows: IndexSet) {
+    // rolls, and the row's height follows its lines of pills when those change.
+    private func showReactions(
+        of rows: IndexSet, notingHeights heightChanged: IndexSet, layOutVisible: Bool = false
+    ) {
         guard !rows.isEmpty else {
             return
         }
@@ -804,8 +857,11 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             let cell = tableView.view(atColumn: 0, row: index, makeIfNecessary: false)
             (cell as? MessageCell)?.showReactions(row.reactions, animated: true)
             (cell as? NoticeCell)?.showReactions(row.reactions, animated: true)
+            if layOutVisible, let cell {
+                cell.layoutSubtreeIfNeeded()
+            }
         }
-        noteHeights(of: rows)
+        noteHeights(of: heightChanged)
     }
 
     // A count rolls only where it can be seen moving: in the key window, with motion allowed.
@@ -1104,6 +1160,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         }
         let height = height(
             of: item, followsDay: followsDay(row), followsLine: followsLine(row), width: width)
+        measuredRowCount += 1
         rowHeights[item.id] = height
         return height
     }
@@ -1213,6 +1270,8 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             }
             cell.reactionsRoll = { [weak self] in self?.reactionsRoll() ?? false }
             cell.show(bar, hasReplies: hasReplies)
+            cell.animatesEmoji = emojiPlays(
+                at: index, visible: tableView.visibleRect, nearBottom: nearBottomStart())
             return cell
         case .message(let row, let startsGroup):
             let message = row.shown
@@ -1556,12 +1615,14 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         of row: MessageListModel.Row, under button: NSView, from location: ReactionLocation
     ) {
         let items = reactionItems(for: row, from: location)
+        let menuRow: MessageTimeline.ItemId = location == .forumToolbar ? .postBar : .message(row.id)
         for item in items {
-            (item.representedObject as? MenuAction)?.row = RowMenu(list: self, row: .message(row.id))
+            (item.representedObject as? MenuAction)?.row = RowMenu(list: self, row: menuRow)
         }
         guard let menu = MessageMenu.menu(items) else {
             return
         }
+        barPressed = false
         popUp(menu, NSPoint(x: 0, y: button.isFlipped ? button.bounds.maxY + 4 : -4), button)
     }
 
@@ -2156,7 +2217,8 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         add?.isHovered = true
         hoveredAdd = add
         let pill = target?.view as? ReactionPillButton
-        if hoveredPill !== pill {
+        let pillChanged = hoveredPill !== pill
+        if pillChanged {
             hoveredPill?.isHovered = false
         }
         pill?.isHovered = true
@@ -2168,7 +2230,9 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         more?.isHovered = true
         hoveredMore = more
         // The pointer resting on a pill asks for the names its tooltip shows.
-        if let pill, let shown = pill.pill, let row = reactionRow(of: pill) {
+        if let pill, pill.isEnabled, let shown = pill.pill, shown.count > 0,
+            let row = reactionRow(of: pill)
+        {
             actions?.reactionHovered(shown, on: row)
         } else {
             actions?.reactionHovered(nil, on: nil)
@@ -2196,10 +2260,13 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         }
         starterJump?.isHovered = true
         hoveredJump = starterJump
-        if hoveredTile !== tile {
+        let tileChanged = hoveredTile !== tile
+        if tileChanged {
             hoveredTile?.isHovered = false
             tile?.isHovered = true
             hoveredTile = tile
+        }
+        if tileChanged || pillChanged {
             updateMediaAnimation()
         }
         target?.cursor.set()
@@ -2406,9 +2473,8 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             return
         }
         if barStale || barShown?.row != hovered || barShown?.shift != shift {
-            hoverBar.show(
-                actions.messageBar(for: row, shift: shift),
-                quick: actions.quickReactions(for: row, shift: shift, from: .hoverBar))
+            let (items, quick) = actions.hoverBar(for: row, shift: shift)
+            hoverBar.show(items, quick: quick)
             barShown = (hovered, shift)
             barStale = false
             // Rows with the same buttons keep the bar's views: the lit one would stay lit.
@@ -2526,6 +2592,10 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         let visible = tableView.visibleRect
         let nearBottom = nearBottomStart()
         tableView.enumerateAvailableRowViews { rowView, index in
+            if let bar = rowView.view(atColumn: 0) as? PostBarCell {
+                bar.animatesEmoji = emojiPlays(at: index, visible: visible, nearBottom: nearBottom)
+                return
+            }
             if let line = rowView.view(atColumn: 0) as? NoticeCell {
                 line.animatesEmoji = emojiPlays(at: index, visible: visible, nearBottom: nearBottom)
             }
@@ -2613,9 +2683,19 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         return state.motion.plays(.sticker, context)
     }
 
-    // What the policy asks about a message row: hovered, how much of it shows.
+    // What the policy asks about a message or post bar row: hovered, how much of it shows.
     private func mediaContext(at index: Int, visible: NSRect, nearBottom: Bool) -> MotionPolicy.Context? {
-        guard timeline.items.indices.contains(index), case .message = timeline.items[index] else {
+        guard timeline.items.indices.contains(index) else {
+            return nil
+        }
+        let isHovered: Bool
+        switch timeline.items[index] {
+        case .message:
+            isHovered = timeline.items[index].id == hovered
+        case .postBar:
+            let pillInRow = hoveredPill.map { tableView.row(for: $0) == index } ?? false
+            isHovered = timeline.items[index].id == hovered || pillInRow
+        default:
             return nil
         }
         let rect = tableView.rect(ofRow: index)
@@ -2623,7 +2703,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         let fraction = rect.height > 0 && !shown.isNull ? shown.height / rect.height : 0
         return MotionPolicy.Context(
             windowKey: state.focused, appActive: state.focused,
-            hovered: timeline.items[index].id == hovered, visibleFraction: fraction,
+            hovered: isHovered, visibleFraction: fraction,
             nearBottom: nearBottom)
     }
 

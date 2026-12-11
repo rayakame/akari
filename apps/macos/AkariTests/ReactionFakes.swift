@@ -19,6 +19,8 @@ nonisolated final class ReactionsStore: Store, @unchecked Sendable {
 
     override func displaySettings() -> DisplaySettings { displayDefaults() }
 
+    override func ageGate(channelId: ChannelId) -> AgeGate { .open }
+
     override func channel(id: ChannelId) -> Channel? { nil }
 
     override func reactions(channelId: ChannelId, messageId: MessageId) -> [Reaction] {

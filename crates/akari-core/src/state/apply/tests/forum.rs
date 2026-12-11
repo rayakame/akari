@@ -3741,3 +3741,61 @@ fn a_search_replaces_an_unchecked_first_message() {
     assert_eq!(preview(&state, OLD).as_deref(), Some("fresh search"));
     assert!(card_changed(&events, OLD), "{events:?}");
 }
+
+#[test]
+fn react_to_first_message_notifies_card_when_checked_window_changes_even_with_loaded_preview() {
+    let mut state = forum_with_posts();
+    // Checked window copy of OLD has a reaction.
+    state.view_channel(Snowflake::new(OLD), &mut Vec::new());
+    let ticket = state
+        .begin_load(Snowflake::new(OLD), LoadKind::Latest, 1, &mut Vec::new())
+        .unwrap();
+    let mut with_thumb = starter(OLD, "first");
+    with_thumb["reactions"] = json!([{
+        "emoji": {"id": null, "name": "👍"},
+        "count": 1,
+        "count_details": {"burst": 0, "normal": 1},
+        "me": false,
+        "me_burst": false,
+        "burst_colors": [],
+    }]);
+    let loaded: Vec<crate::model::Message> =
+        vec![serde_json::from_str(&with_thumb.to_string()).unwrap()];
+    state.finish_load(ticket, loaded, true, &mut Vec::new());
+
+    // A search snapshot with equal edited_timestamp and 0 reactions populates StoredPreview::Loaded,
+    // leaving previews.messages[OLD] with 0 reactions while the checked window still has 1.
+    let results: crate::model::ThreadSearchResults = serde_json::from_str(
+        &json!({
+            "threads": [],
+            "members": [],
+            "first_messages": [starter(OLD, "first")],
+            "has_more": false,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let generation = state.generation();
+    state.keep_found_threads(results, generation, &mut Vec::new());
+
+    // Removing the thumb changes the checked window copy (which State::reactions reads),
+    // even though the StoredPreview copy already had 0 reactions.
+    let events = apply(
+        &mut state,
+        "MESSAGE_REACTION_REMOVE",
+        json!({
+            "user_id": MIRA.to_string(),
+            "channel_id": OLD.to_string(),
+            "message_id": OLD.to_string(),
+            "guild_id": G1.to_string(),
+            "emoji": {"id": null, "name": "👍"},
+            "type": 0,
+        }),
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event == &format!("PostPreviewChanged({OLD})")),
+        "checked window change should emit PostPreviewChanged even when preview already matched: {events:?}"
+    );
+}

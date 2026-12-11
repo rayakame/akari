@@ -778,6 +778,7 @@ public final class MessageListModel {
     }
 
     func apply(_ batch: EventBatch) {
+        let wasPlaced = placed
         // Before the rows are read: their system lines and a post's first message depend on it.
         var justPlaced = false
         if !placed, let channel = store.channel(id: channelId) {
@@ -806,7 +807,7 @@ public final class MessageListModel {
         let updated = (batch.updatedMessages[channelId] ?? []).union(repliers(to: batch))
         let hadRows = hasMessages
         let guildDropped = guildId.map(batch.droppedGuilds.contains) == true
-        reactions.apply(batch)
+        reactions.apply(batch, channelId: channelId)
         // How attachments show and what covers them come with the records; a new session
         // brings new settings and conversations.
         let everyRow =
@@ -825,14 +826,15 @@ public final class MessageListModel {
         {
             actionsVersion += 1
         }
-        if !everyRow, !batch.reactionsChanged.isEmpty {
-            rereadReactions(batch.reactionsChanged.values.reduce(into: Set()) { $0.formUnion($1) })
+        if !everyRow, let reacted = batch.reactionsChanged[channelId] {
+            rereadReactions(reacted)
         }
         // The cache's copy comes stale, before the page that refreshes it.
         if !hadRows, hasMessages, isStale, openedFrom == .network, lastLoad == nil {
             openedFrom = .disk
             fromDisk = Set(rows.map(\.message.id))
         }
+        let composerState = (composer.canSend, composer.locked)
         composer.apply(batch)
         if let target = composer.reply?.messageId,
             everyRow || updated.contains(target)
@@ -840,7 +842,17 @@ public final class MessageListModel {
         {
             nameReplyAuthor(of: target)
         }
-        readPost()
+        if place == .forumPost {
+            let first = MessageId(rawValue: channelId.rawValue)
+            if !wasPlaced || postBar == nil || everyRow
+                || composerState != (composer.canSend, composer.locked)
+                || batch.windowsChanged.contains(channelId)
+                || updated.contains(first)
+                || batch.reactionsChanged[channelId]?.contains(first) == true
+            {
+                readPost()
+            }
+        }
     }
 
     // The rows whose reply line shows a target that changed: the "@" is on the reply itself.
@@ -1145,7 +1157,9 @@ public final class MessageListModel {
         Date(timeIntervalSince1970: Double((id.rawValue >> 22) + 1_420_070_400_000) / 1000)
     }
 
-    private func readRows(for ids: [MessageId]) -> [Row] {
+    private func readRows(
+        for ids: [MessageId], reactions: [MessageId: ReactionRow]? = nil
+    ) -> [Row] {
         let fresh = store.messages(channelId: channelId, ids: ids)
         let resolved = fresh.map { message -> (Message, Row.Starter?, Message) in
             let starter = starter(of: message)
@@ -1154,9 +1168,12 @@ public final class MessageListModel {
             return (message, starter, shown)
         }
         let replies = ReplyLine.batch(for: resolved.map(\.2), in: store)
+        let reacted = reactions ?? reactionRows(of: ids)
         return zip(resolved, replies).map { resolved, reply in
             let (message, starter, shown) = resolved
-            return row(message.id, message, starter: starter, shown: shown, reply: reply)
+            return row(
+                message.id, message, starter: starter, shown: shown, reply: reply,
+                reactions: reacted[message.id])
         }
     }
 

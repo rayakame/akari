@@ -31,6 +31,7 @@ final class ReactionRowView: NSView {
     var images: ImageCache? {
         didSet {
             if images !== oldValue {
+                offer.images = images
                 pills.forEach { $0.images = images }
             }
         }
@@ -39,6 +40,7 @@ final class ReactionRowView: NSView {
     var animatesEmoji = false {
         didSet {
             if animatesEmoji != oldValue {
+                offer.animates = !offer.isHidden && animatesEmoji
                 pills.forEach { $0.animates = animatesEmoji }
             }
         }
@@ -122,15 +124,28 @@ final class ReactionRowView: NSView {
     /// A post bar's line: the forum's default reaction while the post has none, the pills, and
     /// "+N" for those the bar has no room for.
     func configure(_ row: ReactionRow?, offer emoji: ReactionEmoji?, more hidden: Int, animated: Bool) {
+        let beforeOfferHidden = offer.isHidden
+        let beforeMoreHidden = more.isHidden
+        let beforeMoreCount = more.count
+        let beforeWidths = shownWidths
         configure(row, animated: animated)
         offer.isHidden = emoji == nil
         if let emoji {
             offer.images = images
+            offer.animates = animatesEmoji
             offer.showOffer(emoji)
+        } else {
+            offer.clear()
         }
         more.isHidden = hidden <= 0
         more.show(hidden)
         setAccessibilityChildren(shownButtons)
+        if beforeOfferHidden != offer.isHidden || beforeMoreHidden != more.isHidden
+            || beforeMoreCount != more.count || beforeWidths != shownWidths
+        {
+            invalidateIntrinsicContentSize()
+            needsLayout = true
+        }
     }
 
     private var shownButtons: [NSView] {
@@ -158,16 +173,24 @@ final class ReactionRowView: NSView {
     /// Shows `row`; pills that stay keep their views, and a count that changed rolls when
     /// `animated`.
     func configure(_ row: ReactionRow?, animated: Bool = false) {
+        let previous = self.row
+        let beforeIds = pills.compactMap { $0.pill?.id }
+        let beforeWidths = shownWidths
+        let beforeAddHidden = add.isHidden
         self.row = row
         let shown = row?.pills ?? []
         var held = Dictionary(pills.compactMap { pill in pill.pill.map { ($0.id, pill) } }) { first, _ in first }
         var next: [ReactionPillButton] = []
+        let toggles = row?.toggles ?? false
         for pill in shown {
             let button = held.removeValue(forKey: pill.id) ?? makePill()
+            let labelChanged = button.pill != pill || button.isEnabled != toggles
             button.show(pill, animated: animated)
-            button.isEnabled = row?.toggles ?? false
-            button.setAccessibilityLabel(pill.accessibilityLabel(toggles: button.isEnabled))
-            button.toolTip = tooltip(pill)
+            button.isEnabled = toggles
+            if labelChanged {
+                button.setAccessibilityLabel(pill.accessibilityLabel(toggles: toggles))
+            }
+            button.toolTip = toggles ? tooltip(pill) : nil
             next.append(button)
         }
         for button in pills where !next.contains(where: { $0 === button }) {
@@ -175,15 +198,21 @@ final class ReactionRowView: NSView {
         }
         pills = next
         add.isHidden = row?.adds != true
-        setAccessibilityChildren(pills + (add.isHidden ? [] : [add]))
-        invalidateIntrinsicContentSize()
-        needsLayout = true
+        let nextIds = pills.compactMap { $0.pill?.id }
+        let structureChanged = beforeIds != nextIds || beforeAddHidden != add.isHidden
+        if structureChanged {
+            setAccessibilityChildren(pills + (add.isHidden ? [] : [add]))
+        }
+        if structureChanged || beforeWidths != shownWidths || (previous == nil) != (row == nil) {
+            invalidateIntrinsicContentSize()
+            needsLayout = true
+        }
     }
 
     /// Reads every pill's tooltip again: its names arrived.
     func refreshTooltips() {
         for button in pills {
-            button.toolTip = button.pill.flatMap(tooltip)
+            button.toolTip = button.isEnabled ? button.pill.flatMap(tooltip) : nil
         }
     }
 
@@ -335,8 +364,30 @@ final class ReactionPillButton: NSButton {
         setAccessibilityLabel("\(ReactionPill.name(of: emoji)), press to react")
     }
 
+    /// Drops the shown emoji and stops animation so a hidden button holds no cache pin or player.
+    func clear() {
+        pill = nil
+        countText = ""
+        countLayer.string = ""
+        animates = false
+        picture.show(nil)
+        picture.isHidden = true
+        glyph.emoji = ""
+        glyph.isHidden = true
+    }
+
     private func show(_ pill: ReactionPill, count: String, animated: Bool) {
+        if !animated {
+            countLayer.removeAnimation(forKey: Self.rollKey)
+            ghostLayer.removeAnimation(forKey: Self.rollKey)
+            ghostLayer.removeAnimation(forKey: "shown")
+            layer?.removeAnimation(forKey: "backgroundColor")
+            layer?.removeAnimation(forKey: "borderColor")
+        }
         let before = self.pill
+        if before == pill, countText == count {
+            return
+        }
         self.pill = pill
         if before?.emoji != pill.emoji {
             if let key = pill.emoji.key {
@@ -356,8 +407,8 @@ final class ReactionPillButton: NSButton {
         countText = count
         countLayer.string = count
         needsLayout = true
-        layoutSubtreeIfNeeded()
         if rolling, rolls() {
+            layoutSubtreeIfNeeded()
             roll(from: old, increased: (before?.count ?? 0) < pill.count)
         }
         if before?.mine != pill.mine {
@@ -620,12 +671,21 @@ final class EmojiGlyphView: NSView {
         nil
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard !emoji.isEmpty, bounds.width > 0, let context = NSGraphicsContext.current?.cgContext
         else {
             return
         }
-        Self.draw(emoji, in: bounds, context: context, flipped: true)
+        var color = Palette.textDefault
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            color = NSColor(cgColor: Palette.textDefault.cgColor) ?? Palette.textDefault
+        }
+        Self.draw(emoji, in: bounds, context: context, flipped: true, color: color)
     }
 
     private static let measuring: CGContext? = {
@@ -646,17 +706,20 @@ final class EmojiGlyphView: NSView {
 
     /// Draws `emoji` in `box`: a face fills it, and other emoji stand where a line of faces
     /// would have them. What the font draws as several pictures is made smaller to fit.
-    static func draw(_ emoji: String, in box: NSRect, context: CGContext, flipped: Bool) {
+    static func draw(
+        _ emoji: String, in box: NSRect, context: CGContext, flipped: Bool,
+        color: NSColor = Palette.textDefault
+    ) {
         let scale = min(box.width, box.height) / max(face.width, face.height)
         var size = 16 * scale
-        var line = line(emoji, size: size)
+        var line = line(emoji, size: size, color: color)
         // The face's middle for every emoji, so a face's pixels are the box's.
         var middle = CGPoint(x: face.midX * scale, y: face.midY * scale)
         if CTLineGetGlyphCount(line) > 1, var whole = ink(line) {
             // A picture doesn't shrink exactly with its font's size: measured again after each step.
             for _ in 0..<2 where whole.width > box.width {
                 size *= box.width / whole.width
-                line = self.line(emoji, size: size)
+                line = self.line(emoji, size: size, color: color)
                 guard let measured = ink(line) else {
                     break
                 }
@@ -672,9 +735,10 @@ final class EmojiGlyphView: NSView {
         context.restoreGState()
     }
 
-    private static func line(_ emoji: String, size: CGFloat) -> CTLine {
+    private static func line(_ emoji: String, size: CGFloat, color: NSColor = Palette.textDefault) -> CTLine {
         CTLineCreateWithAttributedString(
             NSAttributedString(
-                string: emoji, attributes: [.font: NSFont.systemFont(ofSize: size)]))
+                string: emoji,
+                attributes: [.font: NSFont.systemFont(ofSize: size), .foregroundColor: color]))
     }
 }
