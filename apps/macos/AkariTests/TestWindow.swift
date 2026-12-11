@@ -21,6 +21,7 @@ class OutOfSightWindow: NSWindow {
         _ sheetWindow: NSWindow, completionHandler handler: ((NSApplication.ModalResponse) -> Void)? = nil
     ) {
         sheetWindow.alphaValue = 0
+        sheetWindow.animationBehavior = .none
         super.beginSheet(sheetWindow, completionHandler: handler)
     }
 }

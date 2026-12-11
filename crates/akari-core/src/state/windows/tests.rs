@@ -144,7 +144,7 @@ impl Harness {
 
     fn update(&mut self, update: MessageUpdate) -> Vec<String> {
         let mut events = Vec::new();
-        self.windows.update(update, &self.users, &mut events);
+        self.windows.update(&update, &self.users, &mut events);
         describe(&events)
     }
 
@@ -480,7 +480,7 @@ impl Harness {
     ) -> (PageOutcome, Vec<String>) {
         let mut events = Vec::new();
         let page = ids.iter().map(|id| wire(*id)).collect();
-        let outcome =
+        let (outcome, _) =
             self.windows
                 .finish_load(ticket, page, &self.users, ids.len() < limit, &mut events);
         (outcome, describe(&events))
@@ -587,7 +587,7 @@ fn refresh_reconciles_a_stale_window() {
     harness.live(wire(14));
 
     let ticket = harness.begin(LoadKind::Refresh).unwrap();
-    let events = harness.edited_finish(ticket, vec![edited_wire(11), wire(13)], 5);
+    let events = harness.edited_finish(ticket, vec![edited_wire(11), wire(13)], 2);
 
     assert_eq!(
         events,
@@ -614,10 +614,42 @@ fn reconcile_touches_only_the_pages_range() {
     harness.windows.mark_stale(&mut Vec::new());
 
     let ticket = harness.begin(LoadKind::Refresh).unwrap();
-    let events = harness.finish(ticket, &[8, 10], 5);
+    let events = harness.finish(ticket, &[8, 10], 2);
 
     assert_eq!(events, ["Deleted(9)", "Loaded(10..10)", "Refreshed(1)"]);
     assert_eq!(harness.ids(), [5, 6, 7, 8, 10]);
+}
+
+#[test]
+fn refresh_at_channel_end_deletes_missing_older_rows() {
+    let mut harness = Harness::viewing(LOADS);
+    for id in [10, 20, 30] {
+        harness.live(wire(id));
+    }
+    harness.windows.mark_stale(&mut Vec::new());
+
+    let ticket = harness.begin(LoadKind::Refresh).unwrap();
+    let events = harness.finish(ticket, &[30], 5);
+
+    assert_eq!(events, ["Deleted(10)", "Deleted(20)", "Refreshed(1)"]);
+    assert_eq!(harness.ids(), [30]);
+    let window = harness.window();
+    assert!(window.oldest && window.latest && !window.stale);
+}
+
+#[test]
+fn refresh_deletes_newest_messages_removed_while_offline() {
+    let mut harness = Harness::viewing(LOADS);
+    for id in 10..13 {
+        harness.live(wire(id));
+    }
+    harness.windows.mark_stale(&mut Vec::new());
+
+    let ticket = harness.begin(LoadKind::Refresh).unwrap();
+    let events = harness.finish(ticket, &[10, 11], 5);
+
+    assert_eq!(events, ["Deleted(12)", "Refreshed(1)"]);
+    assert_eq!(harness.ids(), [10, 11]);
 }
 
 #[test]
@@ -1353,8 +1385,10 @@ fn an_empty_refresh_page_keeps_the_window_live() {
     harness.windows.mark_stale(&mut Vec::new());
     let ticket = harness.begin(LoadKind::Refresh).unwrap();
 
-    harness.finish(ticket, &[], 3);
+    let events = harness.finish(ticket, &[], 3);
 
+    assert_eq!(events, ["Refreshed(1)"]);
+    assert_eq!(harness.ids(), [10]);
     let window = harness.window();
     assert!(window.latest && !window.stale);
     assert_eq!(harness.live(wire(12)), ["Inserted(12)"]);
@@ -1623,6 +1657,47 @@ fn cached_rows_older_than_the_fresh_page_are_dropped() {
 }
 
 #[test]
+fn older_load_before_refresh_keeps_from_disk_until_reconcile() {
+    let mut harness = Harness::viewing(DISK);
+    let latest = harness.begin(LoadKind::Latest).unwrap();
+    harness.fill(latest, &[2, 3, 4, 5]);
+
+    let older = harness.begin(LoadKind::Older).unwrap();
+    harness.finish(older, &[1], 5);
+
+    let events = harness.finish(latest, &[3, 4, 5, 6, 7], 5);
+
+    assert_eq!(harness.ids(), [3, 4, 5, 6, 7]);
+    assert!(events.contains(&"Trimmed(3..7)".to_owned()), "{events:?}");
+    let window = harness.window();
+    assert!(window.latest && !window.stale && !window.oldest);
+}
+
+#[test]
+fn detached_refresh_on_disk_window_does_not_mark_filled_or_clear_from_disk() {
+    let mut harness = Harness::viewing(DISK);
+    let latest = harness.begin(LoadKind::Latest).unwrap();
+    harness.fill(latest, &[1, 2, 3]);
+    let refresh = harness.begin(LoadKind::Refresh).unwrap();
+    harness.windows.abort_load(latest, &mut Vec::new());
+
+    let events = harness.finish(refresh, &[10, 11, 12], 3);
+
+    assert!(events.contains(&"Stale(1)".to_owned()), "{events:?}");
+    let window = harness.window();
+    assert!(!window.latest && window.stale);
+    assert!(!harness.windows.windows[&channel(CH)].filled);
+    assert!(harness.windows.windows[&channel(CH)].from_disk);
+    // Subsequent Refresh that still reaches the cached rows drops unchecked pre-range rows.
+    let retry = harness.begin(LoadKind::Refresh).unwrap();
+    harness.finish(retry, &[2, 3, 4], 3);
+    assert_eq!(harness.ids(), [2, 3, 4]);
+    assert!(harness.window().latest && !harness.window().stale);
+    assert!(harness.windows.windows[&channel(CH)].filled);
+    assert!(!harness.windows.windows[&channel(CH)].from_disk);
+}
+
+#[test]
 fn a_refresh_after_a_new_session_keeps_the_older_rows() {
     let mut harness = Harness::viewing(DISK);
     let ticket = harness.begin(LoadKind::Latest).unwrap();
@@ -1693,7 +1768,7 @@ fn held_messages_past_the_limit_replace_the_rows_after_a_refresh() {
     }
     harness.delete(17);
 
-    let events = harness.finish(ticket, &[11, 12], 3);
+    let events = harness.finish(ticket, &[11, 12], 2);
 
     assert_eq!(
         events,
@@ -1753,4 +1828,339 @@ fn held_messages_dropped_within_the_page_keep_the_rows() {
 
     assert_eq!(harness.ids(), [22, 23, 24, 26, 27]);
     assert!(harness.window().latest);
+}
+
+#[test]
+fn pre_stale_loads_are_outdated_and_leave_window_stale_for_post_ready_refresh() {
+    // Latest started before mark_stale must not clear stale or block post-READY Refresh.
+    let mut harness = Harness::new(LOADS);
+    harness.view(CH);
+    let initial = harness.begin(LoadKind::Latest).unwrap();
+    harness.finish(initial, &[1, 2, 3], 10);
+    let pre_latest = harness.begin(LoadKind::Latest).unwrap();
+    harness.windows.mark_stale(&mut Vec::new());
+    let post_refresh = harness.begin(LoadKind::Refresh).unwrap();
+
+    let (outcome, events) = harness.finish_with_outcome(pre_latest, &[1, 2, 3], 10);
+    assert_eq!(outcome, PageOutcome::Outdated);
+    assert!(
+        events.is_empty(),
+        "pre-READY Latest must not emit Refreshed"
+    );
+    assert!(harness.window().stale);
+
+    let (outcome, _) = harness.finish_with_outcome(post_refresh, &[1, 2, 3, 4], 10);
+    assert_eq!(outcome, PageOutcome::Applied);
+    assert!(!harness.window().stale);
+    assert_eq!(harness.ids(), [1, 2, 3, 4]);
+
+    // Pre-READY Refresh from an earlier session is Outdated after a second mark_stale.
+    let mut harness = Harness::new(LOADS);
+    harness.view(CH);
+    let initial = harness.begin(LoadKind::Latest).unwrap();
+    harness.finish(initial, &[1, 2, 3], 10);
+    harness.windows.mark_stale(&mut Vec::new());
+    let pre_refresh = harness.begin(LoadKind::Refresh).unwrap();
+    harness.windows.mark_stale(&mut Vec::new());
+    let post_refresh = harness.begin(LoadKind::Refresh).unwrap();
+
+    let (outcome, events) = harness.finish_with_outcome(pre_refresh, &[1, 2, 3], 10);
+    assert_eq!(outcome, PageOutcome::Outdated);
+    assert!(
+        events.is_empty(),
+        "pre-READY Refresh must not emit Refreshed"
+    );
+    assert!(harness.window().stale);
+
+    let (outcome, _) = harness.finish_with_outcome(post_refresh, &[1, 2, 3, 4], 10);
+    assert_eq!(outcome, PageOutcome::Applied);
+    assert!(!harness.window().stale);
+    assert_eq!(harness.ids(), [1, 2, 3, 4]);
+
+    // Detached-window loads (Latest jump, Older, Around, partial Newer) are not refreshed by READY and still apply.
+    let mut harness = Harness::detached(LOADS, &[10, 11, 12]);
+    let pre_older = harness.begin(LoadKind::Older).unwrap();
+    let pre_around = harness.begin(LoadKind::Around(Snowflake::new(11))).unwrap();
+    harness.windows.mark_stale(&mut Vec::new());
+
+    assert_eq!(
+        harness.finish_with_outcome(pre_older, &[8, 9], 10).0,
+        PageOutcome::Applied
+    );
+    assert_eq!(harness.ids(), [8, 9, 10, 11, 12]);
+    assert!(harness.window().stale);
+    assert_eq!(
+        harness.finish_with_outcome(pre_around, &[10, 11, 12], 10).0,
+        PageOutcome::Applied
+    );
+    assert_eq!(harness.ids(), [10, 11, 12]);
+
+    // Pre-READY Newer that reaches the present must not clear staleness; a partial page still applies.
+    let mut harness = Harness::detached(LOADS, &[10, 11, 12]);
+    let pre_newer_end = harness.begin(LoadKind::Newer).unwrap();
+    let pre_newer_partial = harness.begin(LoadKind::Newer).unwrap();
+    harness.windows.mark_stale(&mut Vec::new());
+    let (outcome, events) = harness.finish_with_outcome(pre_newer_end, &[13, 14], 10);
+    assert_eq!(outcome, PageOutcome::Outdated);
+    assert!(events.is_empty(), "{events:?}");
+    assert!(harness.window().stale);
+    assert!(!harness.window().latest);
+    let (outcome, _) = harness.finish_with_outcome(pre_newer_partial, &[13, 14], 2);
+    assert_eq!(outcome, PageOutcome::Applied);
+    assert!(harness.window().stale);
+    assert!(!harness.window().latest);
+    assert_eq!(harness.ids(), [10, 11, 12, 13, 14]);
+}
+
+#[test]
+fn replacing_a_window_preserves_viewed_at_and_stale_epoch() {
+    let mut harness = Harness::detached(LOADS, &[10, 11, 12]);
+    harness.windows.mark_stale(&mut Vec::new());
+    let jump = harness.begin(LoadKind::Latest).unwrap();
+    let viewed_at = harness.windows.windows[&channel(CH)].viewed_at;
+    let stale_epoch = harness.windows.windows[&channel(CH)].stale_epoch;
+    assert!(viewed_at > 0);
+    assert!(stale_epoch > 0);
+
+    harness.finish(jump, &[20, 21, 22], 10);
+
+    let window = &harness.windows.windows[&channel(CH)];
+    assert_eq!(window.viewed_at, viewed_at);
+    assert_eq!(window.stale_epoch, stale_epoch);
+    assert_eq!(harness.windows.cache_windows(5)[0].1.viewed_at, viewed_at);
+}
+
+#[test]
+fn aborting_pre_stale_holding_load_does_not_detach_stale_window() {
+    let mut harness = Harness::new(LOADS);
+    harness.view(CH);
+    let initial = harness.begin(LoadKind::Latest).unwrap();
+    harness.finish(initial, &[1, 2, 3], 10);
+
+    harness.windows.mark_stale(&mut Vec::new());
+    let pre_refresh = harness.begin(LoadKind::Refresh).unwrap();
+    harness.windows.mark_stale(&mut Vec::new());
+    harness.live(wire(5));
+
+    let mut events = Vec::new();
+    harness.windows.abort_load(pre_refresh, &mut events);
+
+    assert!(harness.window().stale);
+    assert!(
+        harness.window().latest,
+        "pre-READY abort must not detach window before post-READY refresh begins"
+    );
+    assert_eq!(harness.windows.stale_channels(), vec![channel(CH)]);
+    let post_refresh = harness.begin(LoadKind::Refresh).unwrap();
+    harness.finish(post_refresh, &[1, 2, 3, 4], 10);
+    assert_eq!(harness.ids(), [1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn cached_messages_never_overwrite_a_freshly_loaded_empty_window() {
+    // Post-READY empty refresh finishes before an earlier Latest load's disk read returns.
+    let mut harness = Harness::viewing(LOADS);
+    let pre = harness.begin(LoadKind::Latest).unwrap();
+    harness.windows.mark_stale(&mut Vec::new());
+    let refresh = harness.begin(LoadKind::Refresh).unwrap();
+    harness.finish(refresh, &[], 50);
+
+    let events = harness.fill(pre, &[1, 2]);
+
+    assert!(events.is_empty(), "{events:?}");
+    assert!(harness.ids().is_empty());
+    assert!(!harness.window().stale);
+
+    // Same with two concurrent Latest loads where the second finishes empty first.
+    let mut harness = Harness::viewing(LOADS);
+    let first = harness.begin(LoadKind::Latest).unwrap();
+    let second = harness.begin(LoadKind::Latest).unwrap();
+    harness.finish(second, &[], 50);
+
+    let events = harness.fill(first, &[1, 2]);
+
+    assert!(events.is_empty(), "{events:?}");
+    assert!(harness.ids().is_empty());
+    assert!(!harness.window().stale);
+}
+
+#[test]
+fn stale_updates_never_revert_an_edited_message_in_window_held_or_page_replay() {
+    let later = "2026-10-08T12:05:00+00:00";
+    let earlier = "2026-10-08T12:01:00+00:00";
+    let edited_wire = |id: u64, content: &str, edited_at: &str| -> model::Message {
+        serde_json::from_str(
+            &json!({
+                "id": id.to_string(),
+                "channel_id": CH.to_string(),
+                "type": 0,
+                "content": content,
+                "timestamp": "2026-10-08T12:00:00+00:00",
+                "edited_timestamp": edited_at,
+                "author": author(7),
+            })
+            .to_string(),
+        )
+        .unwrap()
+    };
+    let update_with = |id: u64, content: &str, edited_at: Value| -> MessageUpdate {
+        serde_json::from_str(
+            &json!({
+                "id": id.to_string(),
+                "channel_id": CH.to_string(),
+                "content": content,
+                "edited_timestamp": edited_at,
+            })
+            .to_string(),
+        )
+        .unwrap()
+    };
+
+    // 1. Page replay must ignore stale unedited (edited_timestamp: null) and older edits.
+    let mut harness = Harness::viewing(LOADS);
+    let ticket = harness.begin(LoadKind::Latest).unwrap();
+    let mut events = Vec::new();
+    harness.windows.update(
+        &update_with(1, "stale null", Value::Null),
+        &no_users(),
+        &mut events,
+    );
+    harness.windows.update(
+        &update_with(1, "stale older", earlier.into()),
+        &no_users(),
+        &mut events,
+    );
+    harness.windows.finish_load(
+        ticket,
+        vec![edited_wire(1, "fresh", later)],
+        &no_users(),
+        true,
+        &mut events,
+    );
+    let msg = harness
+        .windows
+        .message(channel(CH), Snowflake::new(1))
+        .unwrap();
+    assert_eq!(&*msg.content, "fresh");
+    assert!(msg.edited_timestamp.is_some());
+
+    // 2. Live update on visible window row must ignore stale null and older edited_timestamp.
+    events.clear();
+    assert!(!harness.windows.update(
+        &update_with(1, "stale null", Value::Null),
+        &no_users(),
+        &mut events
+    ));
+    assert!(!harness.windows.update(
+        &update_with(1, "stale older", earlier.into()),
+        &no_users(),
+        &mut events
+    ));
+    assert!(events.is_empty(), "{events:?}");
+    let msg = harness
+        .windows
+        .message(channel(CH), Snowflake::new(1))
+        .unwrap();
+    assert_eq!(&*msg.content, "fresh");
+    assert!(msg.edited_timestamp.is_some());
+
+    // 3. Live update on held row must also ignore stale null and older edited_timestamp.
+    harness.windows.mark_stale(&mut Vec::new());
+    let refresh = harness.begin(LoadKind::Refresh).unwrap();
+    harness.live(edited_wire(2, "held fresh", later));
+    harness.windows.update(
+        &update_with(2, "held null", Value::Null),
+        &no_users(),
+        &mut events,
+    );
+    harness.windows.update(
+        &update_with(2, "held older", earlier.into()),
+        &no_users(),
+        &mut events,
+    );
+    harness.windows.finish_load(
+        refresh,
+        vec![edited_wire(1, "fresh", later)],
+        &no_users(),
+        true,
+        &mut events,
+    );
+    let held = harness
+        .windows
+        .message(channel(CH), Snowflake::new(2))
+        .unwrap();
+    assert_eq!(&*held.content, "held fresh");
+    assert!(held.edited_timestamp.is_some());
+}
+
+#[test]
+fn deleting_a_message_in_both_window_and_held_does_not_resurrect_it() {
+    let mut harness = Harness::viewing(LOADS);
+    let initial = harness.begin(LoadKind::Latest).unwrap();
+    harness.finish(initial, &[1, 2], 10);
+    harness.windows.mark_stale(&mut Vec::new());
+
+    let held_ids = |h: &Harness| -> Vec<u64> {
+        h.windows
+            .held(channel(CH))
+            .into_iter()
+            .map(|m| m.id.get())
+            .collect()
+    };
+
+    // Two concurrent holding loads: a live message lands in `held`, then the first load
+    // brings it into `messages` while the second load keeps `holding > 0`.
+    let first = harness.begin(LoadKind::Refresh).unwrap();
+    let second = harness.begin(LoadKind::Refresh).unwrap();
+    harness.live(wire(3));
+    assert_eq!(held_ids(&harness), [3]);
+
+    harness.finish(first, &[1, 2, 3], 10);
+    assert_eq!(harness.ids(), [1, 2, 3]);
+    assert_eq!(held_ids(&harness), [3]);
+
+    harness.delete(3);
+    assert_eq!(harness.ids(), [1, 2]);
+    assert!(held_ids(&harness).is_empty());
+
+    // Ending the second holding load must not resurrect the deleted message from `held`.
+    harness.windows.abort_load(second, &mut Vec::new());
+    assert_eq!(harness.ids(), [1, 2]);
+}
+
+#[test]
+fn dropping_a_channel_with_pending_outbox_preserves_viewed_at_stale_epoch_and_placing() {
+    let mut harness = Harness::viewing(LOADS);
+    harness.windows.mark_stale(&mut Vec::new());
+    harness.windows.supersede_around(channel(CH), 42);
+    let me: model::User = serde_json::from_str(&author(7).to_string()).unwrap();
+    let pending = Arc::new(Message::pending(
+        Snowflake::new(900),
+        channel(CH),
+        Arc::new(User::from_wire(me)),
+        "unsent".to_owned(),
+        0,
+    ));
+    harness.queue(pending);
+
+    let before = &harness.windows.windows[&channel(CH)];
+    let expected_viewed_at = before.viewed_at;
+    let expected_stale_epoch = before.stale_epoch;
+    let expected_placing = before.placing;
+    assert!(expected_viewed_at > 0);
+    assert!(expected_stale_epoch > 0);
+    assert_eq!(expected_placing, 42);
+
+    harness.windows.drop_channel(channel(CH));
+    let after = &harness.windows.windows[&channel(CH)];
+    assert_eq!(after.viewed_at, expected_viewed_at);
+    assert_eq!(after.stale_epoch, expected_stale_epoch);
+    assert_eq!(after.placing, expected_placing);
+
+    // A non-Latest load promoted to Latest without re-viewing keeps a valid cache viewed_at.
+    let ticket = harness.begin(LoadKind::Older).unwrap();
+    harness.finish(ticket, &[1], 10);
+    let cached = harness.windows.cache_windows(10);
+    assert_eq!(cached.len(), 1);
+    assert_eq!(cached[0].1.viewed_at, expected_viewed_at);
 }

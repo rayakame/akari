@@ -92,8 +92,8 @@ A click opens a popout to the right of the item, centered on it (to the left nea
 edge), 288 wide and as tall as its content; a press outside or Escape closes it. *Akari: it's a
 key panel attached to the window, as the Threads browser is
 ([thread-browser.md](thread-browser.md)): it has the keyboard while it shows and closes with the
-window, its minimizing and full screen, the app going to the background, and another of the
-app's windows taking the key, which keeps it.*
+window, its minimizing and full screen, and another of the app's windows taking the key, which
+keeps it; another app coming forward leaves it open.*
 
 - **Custom emoji**: the emoji at 48, `:name:` (16 semibold), one line of what it is, then on a
   darker band the server it's from: "This emoji is from" (a server the user is in) or "Get this

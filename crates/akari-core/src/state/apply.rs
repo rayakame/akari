@@ -172,7 +172,7 @@ impl Entities {
 
     // The official client's rule: the newest pin is past the one acknowledged, in a channel that
     // can be unread (not muted, not a thread the user hasn't joined or that is archived, not a
-    // Server Guide resource channel).
+    // message-request or spam DM, not a Server Guide resource channel).
     pub(crate) fn pins_unread(&self, channel: ChannelId, now: Timestamp) -> bool {
         let Some(stored) = self.channels.get(&channel) else {
             return false;
@@ -181,6 +181,8 @@ impl Entities {
             return false;
         };
         let untracked = stored.is_guild_resource()
+            || stored.message_request
+            || stored.spam
             || stored
                 .thread
                 .as_deref()
@@ -598,14 +600,26 @@ impl State {
                 .filter(|id| next.channels.contains_key(id)),
         );
         if let Some(diff) = diff {
-            events.extend(diff.events);
+            events.extend(diff.events.into_iter().filter(|event| {
+                !matches!(
+                    event,
+                    StoreEvent::ChannelRemoved { channel_id, .. }
+                        if next.channels.contains_key(channel_id)
+                )
+            }));
             for channel in diff.removed_channels {
-                self.windows.drop_channel(channel);
-                self.latest.remove(&channel);
+                if !next.channels.contains_key(&channel) {
+                    self.windows.drop_channel(channel);
+                    self.latest.remove(&channel);
+                }
             }
-            // Pages loaded since a restore predate this session too: what happened in between
-            // never comes as a dispatch.
+        }
+        // Pages loaded before READY predate this session; a first READY without a restore leaves
+        // never-loaded windows alone.
+        if self.ready || self.restored {
             self.windows.mark_stale(events);
+        } else {
+            self.windows.mark_loaded_stale(events);
         }
         let first = !self.ready;
         self.ready = true;
@@ -868,8 +882,8 @@ impl State {
                 if self.update_latest(&update) {
                     self.reread_boxes(update.channel_id, events);
                 }
-                self.update_first_message(&update, events);
-                self.windows.update(*update, &self.entities.users, events);
+                let row_changed = self.windows.update(&update, &self.entities.users, events);
+                self.update_first_message(&update, row_changed, events);
             }
             E::MessageDelete(delete) => {
                 if self.count_deleted(delete.channel_id, &[delete.id])
@@ -1310,6 +1324,17 @@ impl State {
         events.push(StoreEvent::ChannelUpdated(next));
     }
 
+    // Clears ephemeral per-channel state; read states stay when a guild is only unavailable.
+    fn forget_channel_state(&mut self, channel: ChannelId) {
+        self.windows.drop_channel(channel);
+        self.latest.remove(&channel);
+        self.unconfirmed.remove(&channel);
+        self.older.remove(&channel);
+        self.forum_pages.retain(|key, _| key.forum != channel);
+        self.forget_first_message(channel);
+        self.forget_post_count(channel);
+    }
+
     fn channel_delete(&mut self, delete: ChannelDelete, events: &mut Vec<StoreEvent>) {
         let Some(removed) = self.entities.channels.remove(&delete.id) else {
             tracing::debug!(
@@ -1318,11 +1343,7 @@ impl State {
             );
             return;
         };
-        self.windows.drop_channel(removed.id);
-        self.latest.remove(&removed.id);
-        self.unconfirmed.remove(&removed.id);
-        self.older.remove(&removed.id);
-        self.forum_pages.retain(|key, _| key.forum != removed.id);
+        self.forget_channel_state(removed.id);
         self.entities.read_states.forget(removed.id);
         self.dirty.channel(removed.id);
         // Gone from the store, a post no longer leads the badges to its forum.
@@ -1333,7 +1354,6 @@ impl State {
             channel_id: removed.id,
             guild_id: removed.guild_id,
         });
-        self.forget_first_message(removed.id);
         self.forum_post_deleted(&removed, events);
         let threads: Vec<ChannelId> = self.threads.of(removed.id).collect();
         self.threads.remove(&removed);
@@ -1341,11 +1361,7 @@ impl State {
             if let Some(gone) = self.entities.channels.remove(&thread) {
                 self.threads.remove(&gone);
             }
-            self.windows.drop_channel(thread);
-            self.latest.remove(&thread);
-            self.unconfirmed.remove(&thread);
-            self.forget_first_message(thread);
-            self.forget_post_count(thread);
+            self.forget_channel_state(thread);
             self.entities.read_states.forget(thread);
             self.dirty.channel(thread);
             events.push(StoreEvent::ChannelRemoved {
@@ -1415,10 +1431,7 @@ impl State {
                     self.entities.channels.remove(id);
                     self.threads.remove(channel);
                     self.entities.read_states.forget(*id);
-                    self.windows.drop_channel(*id);
-                    self.latest.remove(id);
-                    self.unconfirmed.remove(id);
-                    self.forget_post_count(*id);
+                    self.forget_channel_state(*id);
                 }
             }
             None => events.push(StoreEvent::GuildAdded(after)),
@@ -1534,23 +1547,19 @@ impl State {
         self.dirty.guild(Some(id));
         self.entities.guilds.remove(&id);
         self.entities.members.remove(&id);
-        let windows = &mut self.windows;
         let threads = &mut self.threads;
-        let latest = &mut self.latest;
-        let older = &mut self.older;
-        let unconfirmed = &mut self.unconfirmed;
+        let mut removed = Vec::new();
         self.entities.channels.retain(|channel_id, channel| {
             let keep = channel.guild_id != Some(id);
             if !keep {
-                windows.drop_channel(*channel_id);
-                latest.remove(channel_id);
-                older.remove(channel_id);
-                unconfirmed.remove(channel_id);
                 threads.remove(channel);
+                removed.push(*channel_id);
             }
             keep
         });
-        self.prune_post_counts();
+        for channel_id in removed {
+            self.forget_channel_state(channel_id);
+        }
     }
 
     fn put_role(&mut self, event: GuildRoleEvent, events: &mut Vec<StoreEvent>) {
@@ -1688,16 +1697,23 @@ impl State {
             .max()
             .filter(|_| present);
         // A refresh the window no longer needs is dropped: its rows aren't the page's.
+        let dropped_refresh =
+            ticket.kind == LoadKind::Refresh && !self.windows.is_stale(ticket.channel);
         let first = page
             .iter()
             .any(|message| message.id.get() == ticket.channel.get())
-            && (ticket.kind != LoadKind::Refresh || self.windows.is_stale(ticket.channel));
+            && !dropped_refresh;
         self.put_threads_of(&page, events);
-        let outcome =
+        let (outcome, deleted) =
             self.windows
                 .finish_load(ticket, page, &self.entities.users, reached_end, events);
+        for id in deleted {
+            self.delete_first_message(ticket.channel, id, events);
+        }
         if outcome == PageOutcome::Applied
+            && !dropped_refresh
             && ticket.cursor == Cursor::Latest
+            && self.windows.at_present(ticket.channel)
             && self.note_newest_window(ticket.channel)
         {
             self.reread_boxes(ticket.channel, events);
@@ -1705,7 +1721,10 @@ impl State {
         if first && outcome == PageOutcome::Applied {
             self.first_message_loaded(ticket.channel, events);
         }
-        if let Some(newest) = newest {
+        if outcome != PageOutcome::Outdated
+            && !dropped_refresh
+            && let Some(newest) = newest
+        {
             self.reach_present(ticket.channel, newest, events);
         }
         self.settle(self.now_millis(), events);

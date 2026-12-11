@@ -48,6 +48,7 @@ struct TestWindowTests {
         window.orderFrontRegardless()
         #expect(window.isVisible)
         #expect(window.alphaValue == 0)
+        #expect(window.animationBehavior == .none)
         #expect(!onAScreen(window), "AppKit pulls titled windows onto a screen")
 
         window.setContentSize(NSSize(width: 900, height: 700))
@@ -92,5 +93,26 @@ struct TestWindowTests {
                     windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
                     pressure: 1)))
         #expect(target.clicks == 1)
+    }
+
+    @Test
+    func sheetsStayOutOfSightWithoutAnimation() {
+        let window = TestWindow.make(size: NSSize(width: 400, height: 300))
+        window.orderFrontRegardless()
+        let sheet = TestWindow.make(size: NSSize(width: 200, height: 120))
+        sheet.alphaValue = 1
+        sheet.animationBehavior = .default
+        defer {
+            if window.attachedSheet != nil {
+                window.endSheet(sheet)
+            }
+            sheet.close()
+            window.close()
+        }
+
+        window.beginSheet(sheet)
+
+        #expect(sheet.alphaValue == 0)
+        #expect(sheet.animationBehavior == .none)
     }
 }

@@ -142,6 +142,21 @@ struct MessageJumpTests {
         #expect(model.rows.last?.message.content == "edited meanwhile", "after the page's events")
     }
 
+    @Test
+    func jumpingInsideAStaleWindowReloadsAroundTheTarget() async {
+        store.update { [here] in
+            $0.windows[here] = window([5, 6, 7, 8], latest: false, stale: true)
+        }
+        let model = makeModel()
+        #expect(model.isStale)
+
+        await model.jump(to: id(6))
+
+        #expect(loads == [around(6)])
+        #expect(!model.isStale)
+        #expect(model.messageJump == .init(messageId: id(6), number: 1))
+    }
+
     // Deleted since it was pinned: its neighbors are loaded already, and the view goes to the
     // next one.
     @Test

@@ -13,8 +13,20 @@ struct CursorArea: NSViewRepresentable {
     }
 
     final class Area: NSView {
-        var cursor = NSCursor.pointingHand
+        var cursor = NSCursor.pointingHand {
+            didSet {
+                guard cursor != oldValue, let point = hoveredAt, let window,
+                    !isHiddenOrHasHiddenAncestor, clippedWindowRect?.contains(point) == true
+                else {
+                    return
+                }
+                CursorArea.cursor(at: point, in: window).set()
+            }
+        }
         private var tracking: NSTrackingArea?
+        private var hoveredAt: NSPoint?
+        private weak var lastWindow: NSWindow?
+        private var leavingPoint: NSPoint?
 
         private static let shown = NSHashTable<Area>.weakObjects()
 
@@ -27,11 +39,18 @@ struct CursorArea: NSViewRepresentable {
             nil
         }
 
+        // On macOS 14+, NSView doesn't clip to bounds by default, so visibleRect is the
+        // nearest clipping ancestor's rect until intersected with bounds.
+        private var clippedWindowRect: NSRect? {
+            let clipped = bounds.intersection(visibleRect)
+            return clipped.isEmpty ? nil : convert(clipped, to: nil)
+        }
+
         /// The cursor of the smallest area at `point` (window coordinates) in `window`.
         static func cursor(at point: NSPoint, in window: NSWindow) -> NSCursor? {
             shown.allObjects
                 .filter { $0.window === window && !$0.isHiddenOrHasHiddenAncestor }
-                .map { (area: $0, rect: $0.convert($0.bounds, to: nil)) }
+                .compactMap { area in area.clippedWindowRect.map { (area: area, rect: $0) } }
                 .filter { $0.rect.contains(point) }
                 .min { $0.rect.width * $0.rect.height < $1.rect.width * $1.rect.height }?
                 .area.cursor
@@ -55,15 +74,47 @@ struct CursorArea: NSViewRepresentable {
             self.tracking = tracking
         }
 
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            if newWindow == nil {
+                leavingPoint = hoveredAt
+                hoveredAt = nil
+            } else {
+                leavingPoint = nil
+                if newWindow !== lastWindow {
+                    hoveredAt = nil
+                }
+            }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window {
+                lastWindow = window
+                leavingPoint = nil
+                return
+            }
+            let left = lastWindow
+            let point = leavingPoint
+            lastWindow = nil
+            leavingPoint = nil
+            if let left, let point {
+                CursorArea.cursor(at: point, in: left).set()
+            }
+        }
+
         override func mouseEntered(with event: NSEvent) {
+            hoveredAt = event.locationInWindow
             show(event)
         }
 
         override func mouseMoved(with event: NSEvent) {
+            hoveredAt = event.locationInWindow
             show(event)
         }
 
         override func mouseExited(with event: NSEvent) {
+            hoveredAt = nil
             show(event)
         }
 

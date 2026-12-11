@@ -184,6 +184,7 @@ final class MessageListBridge: MessageListActions {
     let startThread: (MessageId) -> Void
     let expressions: (ExpressionTarget) -> ExpressionPopoutModel?
     let follow: (Bool) -> Void
+    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
     init(
         messages: MessageListModel, link: MessageTableLink, links: LinkFollower,
@@ -234,9 +235,12 @@ final class MessageListBridge: MessageListActions {
     }
 
     func openMedia(_ key: ImageKey) {
-        Task { [messages] in
-            if let url = await messages.originalURL(key) {
-                NSWorkspace.shared.open(url)
+        Task { [messages, openURL] in
+            if let url = await messages.originalURL(key),
+                let scheme = url.scheme?.lowercased(),
+                scheme == "http" || scheme == "https"
+            {
+                openURL(url)
             }
         }
     }

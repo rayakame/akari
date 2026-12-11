@@ -2060,7 +2060,7 @@ fn a_page_without_the_first_message_leaves_the_card() {
     let mut state = old_row_and_newer_card();
 
     let newest = [OLD + 2, OLD + 3];
-    let events = load_page(&mut state, OLD, LoadKind::Latest, &newest, true);
+    let events = load_page(&mut state, OLD, LoadKind::Latest, &newest, false);
 
     assert_eq!(first_row(&state), "before");
     assert_eq!(preview(&state, OLD).as_deref(), Some("after"));
@@ -2079,7 +2079,13 @@ fn a_refresh_the_window_no_longer_needs_puts_no_old_row_on_the_card() {
     let refresh = state
         .begin_load(Snowflake::new(OLD), LoadKind::Refresh, 2, &mut events)
         .unwrap();
-    load_page(&mut state, OLD, LoadKind::Latest, &[OLD + 2, OLD + 3], true);
+    load_page(
+        &mut state,
+        OLD,
+        LoadKind::Latest,
+        &[OLD + 2, OLD + 3],
+        false,
+    );
     assert!(!state.messages(Snowflake::new(OLD)).unwrap().stale);
 
     let whole = first_message_page("newest", &[OLD + 1, OLD + 2, OLD + 3]);
@@ -2102,6 +2108,30 @@ fn a_reaction_while_a_first_message_is_asked_for_isnt_lost() {
 
     assert_eq!(thumbs_on_the_card(&state, OLD), 1);
     assert_eq!(state.next_post_batch(), None);
+}
+
+#[test]
+fn editing_a_posts_window_first_message_without_post_data_notifies_the_card() {
+    let mut state = forum_with_posts();
+    open(&mut state);
+
+    let mut load_events = Vec::new();
+    let ticket = state
+        .begin_load(Snowflake::new(OLD), LoadKind::Latest, 1, &mut load_events)
+        .unwrap();
+    let page = first_message_page("before", &[]);
+    state.finish_load(ticket, page, true, &mut load_events);
+    assert!(
+        card_changed(&load_events, OLD),
+        "loading a post window's first message should notify the card: {load_events:?}"
+    );
+
+    let update_events = apply(&mut state, "MESSAGE_UPDATE", edit_at(OLD, "after", NOON));
+    assert!(
+        update_events.contains(&format!("PostPreviewChanged({OLD})")),
+        "editing a window-backed first message should notify the card: {update_events:?}"
+    );
+    assert_eq!(preview(&state, OLD).as_deref(), Some("after"));
 }
 
 // H-4: a post read beside its forum never moves the forum's ack back to its newest post; every
@@ -3154,4 +3184,560 @@ fn a_post_without_a_message_count_shows_discords_count() {
     let counts = state.post_new_counts(&[Snowflake::new(OLD)]);
     assert_eq!(counts.len(), 1);
     assert_eq!(counts[0].count, Some(3));
+}
+
+// The post viewed with its first message and a reply, then refreshed after a new session.
+fn refreshed_post(state: &mut State, page: &[u64]) -> Vec<StoreEvent> {
+    state.view_channel(Snowflake::new(OLD), &mut Vec::new());
+    let ticket = state
+        .begin_load(Snowflake::new(OLD), LoadKind::Latest, 1, &mut Vec::new())
+        .unwrap();
+    state.finish_load(
+        ticket,
+        first_message_page("first", &[OLD + 1]),
+        true,
+        &mut Vec::new(),
+    );
+    state.windows.mark_stale(&mut Vec::new());
+    let mut events = Vec::new();
+    let refresh = state
+        .begin_load(Snowflake::new(OLD), LoadKind::Refresh, 2, &mut events)
+        .unwrap();
+    let page = page
+        .iter()
+        .map(|id| serde_json::from_str(&message(*id, OLD).to_string()).unwrap())
+        .collect();
+    state.finish_load(refresh, page, true, &mut events);
+    events
+}
+
+#[test]
+fn an_empty_refresh_page_keeps_the_first_message() {
+    let mut state = forum_with_posts();
+    open(&mut state);
+
+    refreshed_post(&mut state, &[]);
+
+    assert_eq!(preview(&state, OLD).as_deref(), Some("first"));
+}
+
+#[test]
+fn a_refresh_without_the_first_message_says_its_answered_preview_went() {
+    let mut state = forum_with_posts();
+    open(&mut state);
+    let (forum, batch) = asking(&mut state, OLD);
+    state.finish_post_batch(
+        forum,
+        &batch,
+        Some(answered(OLD, "first", None)),
+        &mut Vec::new(),
+    );
+
+    let events = refreshed_post(&mut state, &[OLD + 1]);
+
+    assert_eq!(
+        state.post_preview(Snowflake::new(OLD)),
+        Some(PostPreview::Deleted)
+    );
+    assert!(card_changed(&events, OLD), "{events:?}");
+}
+
+#[test]
+fn a_refresh_without_the_first_message_says_the_windows_preview_went() {
+    let mut state = forum_with_posts();
+    open(&mut state);
+
+    let events = refreshed_post(&mut state, &[OLD + 1]);
+
+    assert_eq!(
+        state.post_preview(Snowflake::new(OLD)),
+        Some(PostPreview::Deleted)
+    );
+    assert!(card_changed(&events, OLD), "{events:?}");
+}
+
+// The first guild with the forum and its post, and the guild's ID.
+fn guild_with_the_forum() -> (String, Value) {
+    let mut guild = ready_value()["guilds"][0].clone();
+    let guild_id = guild["id"].as_str().unwrap().to_owned();
+    guild["channels"].as_array_mut().unwrap().push(forum());
+    guild["threads"]
+        .as_array_mut()
+        .unwrap()
+        .push(listed_post(OLD, OLD + 5, &[]));
+    (guild_id, guild)
+}
+
+fn ready_with_the_post() -> Value {
+    let mut ready = ready_value();
+    ready["guilds"][0] = guild_with_the_forum().1;
+    ready
+}
+
+#[test]
+fn an_outage_forgets_the_forums_previews() {
+    let mut state = forum_with_posts();
+    open(&mut state);
+    let (forum_id, batch) = asking(&mut state, OLD);
+    state.finish_post_batch(
+        forum_id,
+        &batch,
+        Some(answered(OLD, "before outage", None)),
+        &mut Vec::new(),
+    );
+    let (guild_id, guild) = guild_with_the_forum();
+
+    apply(
+        &mut state,
+        "GUILD_DELETE",
+        json!({"id": guild_id, "unavailable": true}),
+    );
+    apply(&mut state, "GUILD_CREATE", guild);
+
+    assert_eq!(state.post_preview(Snowflake::new(OLD)), None);
+    state.want_post_previews(
+        Snowflake::new(FORUM),
+        &[Snowflake::new(OLD)],
+        &mut Vec::new(),
+    );
+    assert_eq!(
+        state.next_post_batch(),
+        Some((Snowflake::new(FORUM), vec![Snowflake::new(OLD)]))
+    );
+}
+
+#[test]
+fn a_guild_create_without_the_forum_forgets_its_previews() {
+    let mut state = forum_with_posts();
+    open(&mut state);
+    let (forum_id, batch) = asking(&mut state, OLD);
+    state.finish_post_batch(
+        forum_id,
+        &batch,
+        Some(answered(OLD, "cached", None)),
+        &mut Vec::new(),
+    );
+
+    apply(
+        &mut state,
+        "GUILD_CREATE",
+        ready_value()["guilds"][0].clone(),
+    );
+
+    assert_eq!(state.post_preview(Snowflake::new(OLD)), None);
+}
+
+#[test]
+fn an_answer_for_a_post_deleted_meanwhile_is_dropped() {
+    let mut state = forum_with_posts();
+    open(&mut state);
+    let (forum_id, batch) = asking(&mut state, OLD);
+    apply(
+        &mut state,
+        "THREAD_DELETE",
+        json!({"id": OLD.to_string(), "guild_id": G1.to_string(), "parent_id": FORUM.to_string(), "type": 11}),
+    );
+
+    let mut events = Vec::new();
+    state.finish_post_batch(
+        forum_id,
+        &batch,
+        Some(answered(OLD, "ghost", None)),
+        &mut events,
+    );
+
+    assert_eq!(state.post_preview(Snowflake::new(OLD)), None);
+    assert!(events.is_empty(), "{events:?}");
+}
+
+#[test]
+fn a_batch_that_failed_over_an_outage_doesnt_hold_back_the_next() {
+    let mut state = forum_with_posts();
+    open(&mut state);
+    let (forum_id, batch) = asking(&mut state, OLD);
+    let (guild_id, guild) = guild_with_the_forum();
+    apply(
+        &mut state,
+        "GUILD_DELETE",
+        json!({"id": guild_id, "unavailable": true}),
+    );
+    state.finish_post_batch(forum_id, &batch, None, &mut Vec::new());
+    apply(&mut state, "GUILD_CREATE", guild);
+
+    assert!(state.want_post_previews(
+        Snowflake::new(FORUM),
+        &[Snowflake::new(OLD)],
+        &mut Vec::new()
+    ));
+    assert_eq!(
+        state.next_post_batch(),
+        Some((Snowflake::new(FORUM), vec![Snowflake::new(OLD)]))
+    );
+}
+
+#[test]
+fn an_answer_from_before_ready_is_dropped_and_its_post_asked_again() {
+    let mut state = forum_with_posts();
+    open(&mut state);
+    let (forum_id, initial) = asking(&mut state, OLD);
+    state.finish_post_batch(
+        forum_id,
+        &initial,
+        Some(answered(OLD, "v1", None)),
+        &mut Vec::new(),
+    );
+    apply(&mut state, "READY", ready_with_the_post());
+    let (forum_id, before_ready) = state.next_post_batch().unwrap();
+    apply(&mut state, "READY", ready_with_the_post());
+
+    let mut events = Vec::new();
+    state.finish_post_batch(
+        forum_id,
+        &before_ready,
+        Some(answered(OLD, "stale", None)),
+        &mut events,
+    );
+
+    assert_eq!(preview(&state, OLD).as_deref(), Some("v1"));
+    assert!(events.is_empty(), "{events:?}");
+    let (forum_id, after_ready) = state.next_post_batch().unwrap();
+    assert_eq!(after_ready, vec![Snowflake::new(OLD)]);
+    state.finish_post_batch(
+        forum_id,
+        &after_ready,
+        Some(answered(OLD, "v2", None)),
+        &mut events,
+    );
+    assert_eq!(preview(&state, OLD).as_deref(), Some("v2"));
+}
+
+fn found(post: u64, first: Value) -> crate::model::ThreadSearchResults {
+    serde_json::from_str(
+        &json!({
+            "threads": [listed_post(post, post + 10, &[])],
+            "members": [],
+            "first_messages": [first],
+            "has_more": false,
+        })
+        .to_string(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_search_from_before_ready_leaves_the_preview() {
+    let mut state = forum_with_posts();
+    let before_ready = state.generation();
+    apply(&mut state, "READY", ready_with_the_post());
+    let (forum_id, batch) = asking(&mut state, OLD);
+    state.finish_post_batch(
+        forum_id,
+        &batch,
+        Some(answered(OLD, "fresh", None)),
+        &mut Vec::new(),
+    );
+
+    let mut events = Vec::new();
+    state.keep_found_threads(found(OLD, starter(OLD, "stale")), before_ready, &mut events);
+
+    assert_eq!(preview(&state, OLD).as_deref(), Some("fresh"));
+    assert!(events.is_empty(), "{events:?}");
+}
+
+#[test]
+fn a_created_posts_answer_after_its_live_edit_leaves_the_preview() {
+    let mut state = forum_with_new_posts();
+    open(&mut state);
+    apply(&mut state, "THREAD_CREATE", own_post(LATER));
+    apply(&mut state, "MESSAGE_CREATE", starter(LATER, "v1"));
+    apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": LATER.to_string(),
+            "channel_id": LATER.to_string(),
+            "content": "v2",
+            "edited_timestamp": "2026-10-08T12:00:00+00:00",
+        }),
+    );
+
+    state.keep_created_post(
+        created_post(LATER),
+        Some(first_message(LATER)),
+        &mut Vec::new(),
+    );
+
+    assert_eq!(preview(&state, LATER).as_deref(), Some("v2"));
+}
+
+#[test]
+fn a_search_doesnt_bring_back_a_deleted_first_message() {
+    let mut state = forum_with_posts();
+    apply(
+        &mut state,
+        "MESSAGE_DELETE",
+        json!({"id": OLD.to_string(), "channel_id": OLD.to_string()}),
+    );
+
+    let generation = state.generation();
+    state.keep_found_threads(
+        found(OLD, starter(OLD, "ghost")),
+        generation,
+        &mut Vec::new(),
+    );
+
+    assert_eq!(
+        state.post_preview(Snowflake::new(OLD)),
+        Some(PostPreview::Deleted)
+    );
+}
+
+#[test]
+fn a_search_leaves_a_preview_being_asked_for() {
+    let mut state = forum_with_posts();
+    asking(&mut state, OLD);
+
+    let generation = state.generation();
+    state.keep_found_threads(
+        found(OLD, starter(OLD, "from search")),
+        generation,
+        &mut Vec::new(),
+    );
+
+    assert_eq!(preview(&state, OLD), None);
+}
+
+#[test]
+fn a_search_takes_only_an_edit_as_new_as_the_previews() {
+    let mut state = forum_with_posts();
+    let (forum_id, batch) = asking(&mut state, OLD);
+    state.finish_post_batch(
+        forum_id,
+        &batch,
+        Some(answered(OLD, "edited", Some("2026-10-08T12:05:00+00:00"))),
+        &mut Vec::new(),
+    );
+    let generation = state.generation();
+    let edited_at = |content: &str, edited: &str| {
+        let mut first = starter(OLD, content);
+        first["edited_timestamp"] = edited.into();
+        found(OLD, first)
+    };
+
+    state.keep_found_threads(
+        found(OLD, starter(OLD, "unedited")),
+        generation,
+        &mut Vec::new(),
+    );
+    assert_eq!(preview(&state, OLD).as_deref(), Some("edited"));
+    let older = edited_at("older edit", "2026-10-08T12:01:00+00:00");
+    state.keep_found_threads(older, generation, &mut Vec::new());
+    assert_eq!(preview(&state, OLD).as_deref(), Some("edited"));
+    let newer = edited_at("newer edit", "2026-10-08T12:10:00+00:00");
+    state.keep_found_threads(newer, generation, &mut Vec::new());
+    assert_eq!(preview(&state, OLD).as_deref(), Some("newer edit"));
+}
+
+// The post viewed, its first message edited at 12:05.
+fn edited_first_message_in_the_window(state: &mut State, content: &str) {
+    state.view_channel(Snowflake::new(OLD), &mut Vec::new());
+    let ticket = state
+        .begin_load(Snowflake::new(OLD), LoadKind::Latest, 0, &mut Vec::new())
+        .unwrap();
+    let mut first = starter(OLD, content);
+    first["edited_timestamp"] = "2026-10-08T12:05:00+00:00".into();
+    state.finish_load(
+        ticket,
+        vec![serde_json::from_str(&first.to_string()).unwrap()],
+        true,
+        &mut Vec::new(),
+    );
+}
+
+#[test]
+fn post_data_asked_before_a_page_leaves_the_windows_first_message() {
+    let mut state = forum_with_posts();
+    let (forum_id, batch) = asking(&mut state, OLD);
+    edited_first_message_in_the_window(&mut state, "from window");
+
+    let mut events = Vec::new();
+    state.finish_post_batch(
+        forum_id,
+        &batch,
+        Some(answered(OLD, "stale post-data", None)),
+        &mut events,
+    );
+
+    assert_eq!(preview(&state, OLD).as_deref(), Some("from window"));
+    assert!(events.is_empty(), "{events:?}");
+}
+
+#[test]
+fn a_search_with_an_older_edit_leaves_the_windows_first_message() {
+    let mut state = forum_with_posts();
+    edited_first_message_in_the_window(&mut state, "window edited");
+
+    let generation = state.generation();
+    state.keep_found_threads(
+        found(OLD, starter(OLD, "stale search")),
+        generation,
+        &mut Vec::new(),
+    );
+
+    assert_eq!(preview(&state, OLD).as_deref(), Some("window edited"));
+}
+
+#[test]
+fn stale_updates_never_revert_an_edited_forum_first_message_preview() {
+    let mut state = forum_with_posts();
+    let (forum_id, batch) = asking(&mut state, OLD);
+    state.finish_post_batch(
+        forum_id,
+        &batch,
+        Some(answered(OLD, "fresh", Some("2026-10-08T12:05:00+00:00"))),
+        &mut Vec::new(),
+    );
+
+    let events_null = apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": OLD.to_string(),
+            "channel_id": OLD.to_string(),
+            "content": "stale null",
+            "edited_timestamp": null,
+        }),
+    );
+    let events_old = apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": OLD.to_string(),
+            "channel_id": OLD.to_string(),
+            "content": "stale old",
+            "edited_timestamp": "2026-10-08T12:01:00+00:00",
+        }),
+    );
+
+    assert_eq!(preview(&state, OLD).as_deref(), Some("fresh"));
+    assert!(events_null.is_empty(), "{events_null:?}");
+    assert!(events_old.is_empty(), "{events_old:?}");
+}
+
+// The forum with the first page of its default list.
+fn forum_with_a_page() -> State {
+    let any = view(ForumSort::LatestActivity, &[], TagMatching::Some);
+    let key = crate::state::PageKey::new(Snowflake::new(FORUM), &any);
+    let results = serde_json::from_str(r#"{"threads": [], "members": [], "has_more": false}"#)
+        .expect("search results");
+    let mut state = forum_with_posts();
+    let page = state
+        .begin_older_posts(key.clone(), &mut Vec::new())
+        .expect("a first page");
+    state.finish_older_posts(&key, page, results, &mut Vec::new());
+    assert!(!state.forum_pages.is_empty());
+    state
+}
+
+#[test]
+fn an_outage_forgets_the_forums_pages_but_not_its_read_state() {
+    let mut state = forum_with_a_page();
+    apply(
+        &mut state,
+        "MESSAGE_ACK",
+        json!({"channel_id": FORUM.to_string(), "message_id": OLD.to_string()}),
+    );
+
+    apply(
+        &mut state,
+        "GUILD_DELETE",
+        json!({"id": G1.to_string(), "unavailable": true}),
+    );
+
+    assert!(state.forum_pages.is_empty());
+    assert!(
+        state
+            .entities
+            .read_states
+            .get(Snowflake::new(FORUM))
+            .is_some()
+    );
+}
+
+#[test]
+fn a_guild_create_without_the_forum_forgets_its_pages_and_older_threads() {
+    let mut state = forum_with_a_page();
+    let _ = state.begin_older_threads(Snowflake::new(FORUM), &mut Vec::new());
+    assert!(state.older.contains_key(&Snowflake::new(FORUM)));
+
+    apply(
+        &mut state,
+        "GUILD_CREATE",
+        ready_value()["guilds"][0].clone(),
+    );
+
+    assert!(state.forum_pages.is_empty());
+    assert!(!state.older.contains_key(&Snowflake::new(FORUM)));
+}
+
+// A refresh that brings only the reply leaves the first message unchecked in a fresh window.
+fn unchecked_first_message() -> State {
+    let mut state = forum_with_posts();
+    state.view_channel(Snowflake::new(OLD), &mut Vec::new());
+    let ticket = state
+        .begin_load(Snowflake::new(OLD), LoadKind::Latest, 1, &mut Vec::new())
+        .unwrap();
+    let mut first = starter(OLD, "old edited");
+    first["edited_timestamp"] = LATER_THAT_DAY.into();
+    let initial: Vec<crate::model::Message> = vec![
+        serde_json::from_str(&first.to_string()).unwrap(),
+        serde_json::from_str(&message(OLD + 1, OLD).to_string()).unwrap(),
+    ];
+    state.finish_load(ticket, initial, true, &mut Vec::new());
+    state.windows.mark_stale(&mut Vec::new());
+    let refresh = state
+        .begin_load(Snowflake::new(OLD), LoadKind::Refresh, 2, &mut Vec::new())
+        .unwrap();
+    let newest_only: Vec<crate::model::Message> =
+        vec![serde_json::from_str(&message(OLD + 1, OLD).to_string()).unwrap()];
+    state.finish_load(refresh, newest_only, false, &mut Vec::new());
+    assert!(!state.windows.is_stale(Snowflake::new(OLD)));
+    state
+}
+
+#[test]
+fn an_unchecked_first_message_is_asked_for_and_answered() {
+    let mut state = unchecked_first_message();
+
+    state.want_post_previews(
+        Snowflake::new(FORUM),
+        &[Snowflake::new(OLD)],
+        &mut Vec::new(),
+    );
+    let (forum_id, batch) = state.next_post_batch().unwrap();
+    assert_eq!(batch, [Snowflake::new(OLD)]);
+    let mut events = Vec::new();
+    state.finish_post_batch(
+        forum_id,
+        &batch,
+        Some(answered(OLD, "fresh post-data", None)),
+        &mut events,
+    );
+
+    assert_eq!(preview(&state, OLD).as_deref(), Some("fresh post-data"));
+    assert!(card_changed(&events, OLD), "{events:?}");
+}
+
+#[test]
+fn a_search_replaces_an_unchecked_first_message() {
+    let mut state = unchecked_first_message();
+    let mut first = starter(OLD, "fresh search");
+    first["edited_timestamp"] = NOON.into();
+    let found: crate::model::Message = serde_json::from_str(&first.to_string()).unwrap();
+
+    let mut events = Vec::new();
+    state.note_first_message(&found, false, &mut events);
+
+    assert_eq!(preview(&state, OLD).as_deref(), Some("fresh search"));
+    assert!(card_changed(&events, OLD), "{events:?}");
 }

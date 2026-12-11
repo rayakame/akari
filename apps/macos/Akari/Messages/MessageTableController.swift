@@ -1718,8 +1718,9 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
     // pointer, and the cursor, from what's there now. Nothing in the rows tracks the pointer.
     private func updatePointer() {
         let location = pointer()
-        updateHover(at: location)
-        let target = location.flatMap(target(at:))
+        let hit = hitView(at: location)
+        updateHover(at: location, hit: hit)
+        let target = location.flatMap { self.target(at: $0, hit: hit) }
         let text = target?.view as? MessageTextView
         if underlinedText !== text {
             underlinedText?.underline(at: nil)
@@ -1735,7 +1736,6 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         box?.hovered = true
         hoveredBox = box
         let overlay = target?.view as? OverlayButton
-        let hit = hitView(at: location)
         let tile = (target?.view as? MediaTileView) ?? (overlay?.superview as? MediaTileView)
             ?? enclosing(MediaTileView.self, around: hit)
         let action = target?.view as? HoverActionButton
@@ -1825,12 +1825,15 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
     }
 
     private func target(at location: NSPoint) -> (view: NSView?, cursor: NSCursor)? {
+        self.target(at: location, hit: hitView(at: location))
+    }
+
+    private func target(at location: NSPoint, hit: NSView?) -> (view: NSView?, cursor: NSCursor)? {
         guard tableView.visibleRect.contains(tableView.convert(location, from: nil)),
             let content = tableView.window?.contentView
         else {
             return nil
         }
-        let hit = content.hitTest(content.superview?.convert(location, from: nil) ?? location)
         guard let hit, hit.isDescendant(of: tableView) else {
             // A bar over the list, or a floating split's card: what lies there decides.
             let window = content.window
@@ -1849,11 +1852,11 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         return (nil, .arrow)
     }
 
-    private func updateHover(at location: NSPoint?) {
+    private func updateHover(at location: NSPoint?, hit: NSView?) {
         var row = -1
         if let location {
             let point = tableView.convert(location, from: nil)
-            if tableView.visibleRect.contains(point) {
+            if tableView.visibleRect.contains(point), hit?.isDescendant(of: tableView) == true {
                 row = tableView.row(at: point)
             }
             // The space before a group and the scrollbar's gutter belong to no message.
@@ -1866,10 +1869,8 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             }
         }
         hovered = timeline.items.indices.contains(row) ? timeline.items[row].id : nil
-        let visible = tableView.rows(in: tableView.visibleRect)
-        for index in visible.location..<(visible.location + visible.length) {
-            let cell = tableView.view(atColumn: 0, row: index, makeIfNecessary: false)
-            (cell as? MessageCell)?.isHovered = index == row
+        tableView.enumerateAvailableRowViews { rowView, index in
+            (rowView.view(atColumn: 0) as? MessageCell)?.isHovered = index == row
         }
         // The table can briefly hold more rows than the timeline while it updates.
         let group =

@@ -710,7 +710,8 @@ public final class SessionModel {
 
     private func syncForm() {
         let shown = messages.flatMap { list in
-            shownForms.contains(list.channelId) ? formModels[list.channelId] : nil
+            shownForms.contains(list.channelId) && store.ageGate(channelId: list.channelId) == .open
+                ? formModels[list.channelId] : nil
         }
         if threadForm !== shown {
             threadForm = shown
@@ -1137,6 +1138,7 @@ public final class SessionModel {
         // Before anything here sets the channel as being read, which the core acks at once.
         if batch.ready {
             sawReady = true
+            checkedSplits.removeAll()
             messages?.newSession()
             split?.newSession()
         }
@@ -1164,6 +1166,10 @@ public final class SessionModel {
             || !batch.guildsChanged.isEmpty || !batch.channelsChanged.isEmpty
         {
             ageGates += 1
+            if let browser = threadBrowser, store.ageGate(channelId: browser.parentId) != .open {
+                threadBrowser = nil
+            }
+            shownForms = shownForms.filter { store.ageGate(channelId: $0) == .open }
         }
         // A list the session replaces on its own isn't one the user chose to read.
         if case .guild(let id) = place, batch.ready || batch.guildListChanged,
@@ -1184,7 +1190,7 @@ public final class SessionModel {
         directMessages.apply(batch)
         channels?.apply(batch)
         if batch.ready {
-            forgetSplitsOfLeftServers()
+            forgetSplitsOfLeftServers(removed: batch.removedChannels)
         } else {
             keepSplits { channel, split in
                 !batch.removedChannels.contains(channel)
@@ -1203,13 +1209,23 @@ public final class SessionModel {
         // Before a channel the user can no longer see gives way, so its split goes with it.
         syncSplit(onItsOwn: onItsOwn)
         // DMs and threads the list doesn't show leave when removed, a thread also with its parent.
+        let lostThread = open.flatMap { store.channel(id: $0) }.flatMap {
+            $0.isThread && !canView($0) ? $0 : nil
+        }
         if let open,
             batch.removedChannels.contains(open) || (wasListed && listed(open) == nil)
-                || (parentWasListed && parent.flatMap(listed) == nil)
+                || (parentWasListed && parent.flatMap(listed) == nil) || lostThread != nil
         {
             engaged = false
             if case .guild(let guildId) = place, let list = channels {
-                openListedChannel(in: list, guildId: guildId)
+                // Discord's SelectedChannelStore: a thread the user can't view gives way to its parent.
+                if let parent = lostThread?.parentId,
+                    list.channels.contains(where: { $0.id == parent && $0.opensPage })
+                {
+                    show(channel: parent)
+                } else {
+                    openListedChannel(in: list, guildId: guildId)
+                }
             } else {
                 closePage()
                 rememberSpot()
@@ -1260,11 +1276,13 @@ public final class SessionModel {
         }
     }
 
-    // READY leaves out a server the user left meanwhile and lists one that's down as unavailable.
-    private func forgetSplitsOfLeftServers() {
+    // READY leaves out a server the user left, or a channel, and lists a server that's down as
+    // unavailable. A split thread it didn't list is checked instead: READY omits archived ones.
+    private func forgetSplitsOfLeftServers(removed: Set<ChannelId>) {
         let down = Set(store.unavailableGuildIds())
-        keepSplits { _, split in
-            store.guild(id: split.guild) != nil || down.contains(split.guild)
+        keepSplits { channel, split in
+            (store.guild(id: split.guild) != nil && !removed.contains(channel))
+                || down.contains(split.guild)
         }
     }
 
@@ -1288,8 +1306,8 @@ public final class SessionModel {
             showSplit(nil)
             return
         }
-        // READY lists the joined threads; the cache keeps the others, deleted ones too.
-        if sawReady, found.thread?.joined != true {
+        // READY lists the active joined threads; the cache keeps the others, deleted ones too.
+        if sawReady, found.thread?.joined != true || found.thread?.archived == true {
             checkSplit(thread, of: open)
         }
         guard split?.channelId != thread else {

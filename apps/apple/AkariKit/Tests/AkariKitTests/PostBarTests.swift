@@ -220,6 +220,28 @@ final class PostBarTests {
     }
 
     @Test
+    func aPostTheStoreLearnsOfLaterHydratesGuildAndOwnerForLinksAndUpdates() {
+        let early = list()
+        #expect(early.postLink == nil)
+        #expect(early.threadOwner == nil)
+
+        world()
+        store.update { $0.users[id(2)] = user(2, name: "Ray") }
+        early.apply(EventBatch([.ready, .messageInserted(channelId: id(41), messageId: id(41))]))
+
+        #expect(early.postLink == "https://discord.com/channels/1/41")
+        #expect(early.threadOwner == "Ray")
+
+        store.update { $0.users[id(2)] = user(2, name: "Mina") }
+        early.apply(EventBatch([.userUpdated(userId: id(2))]))
+        #expect(early.threadOwner == "Mina")
+
+        store.log.forget()
+        early.apply(EventBatch([.currentMemberUpdated(guildId: id(1))]))
+        #expect(store.reads.contains(.messages(id(41), [id(41), id(5)])))
+    }
+
+    @Test
     func aMediaChannelsPostSaysSo() {
         world()
         #expect(list().postStart?.isMedia == false)

@@ -555,3 +555,26 @@ fn a_guild_create_says_nothing_of_the_dots_of_what_it_adds() {
     assert_eq!(again, [format!("ChannelAdded({NEW})")]);
     assert!(unread(&state, WELCOME) && unread(&state, NEW));
 }
+
+#[test]
+fn message_request_and_spam_dms_have_no_pins_dot() {
+    let mut ready = ready_value();
+    let dm0_id: u64 = ready["private_channels"][0]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let dm1_id: u64 = ready["private_channels"][1]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    ready["private_channels"][0]["is_message_request"] = true.into();
+    ready["private_channels"][0]["last_pin_timestamp"] = PINNED.into();
+    ready["private_channels"][1]["is_spam"] = true.into();
+    ready["private_channels"][1]["last_pin_timestamp"] = PINNED.into();
+
+    let state = state_from(&ready);
+    assert!(!unread(&state, dm0_id), "message request DM");
+    assert!(!unread(&state, dm1_id), "spam DM");
+}

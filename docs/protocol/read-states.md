@@ -39,10 +39,10 @@ pin time the user acknowledged, compared by milliseconds.
 - The acknowledged time is the read state entry's `last_pin_timestamp` (Discord's epoch for
   never, which Akari keeps as none) and CHANNEL_PINS_ACK's `timestamp`; an ack without a time is
   taken to be for the channel's newest pin, as the official client takes its own.
-- No dot for a muted channel, a thread the user hasn't joined or that is archived, or a Server
-  Guide resource channel (flag 128): the client's `canBeUnread`, whose `canTrackUnreads` leaves
-  out a thread that isn't active and a resource channel. *Akari:* its recency rules for servers
-  with opt-in channels aren't applied.
+- No dot for a muted channel, a thread the user hasn't joined or that is archived, a message-request
+  or spam DM, or a Server Guide resource channel (flag 128): the client's `canBeUnread`, whose
+  `canTrackUnreads` leaves out a thread that isn't active and a resource channel. *Akari:* its
+  recency rules for servers with opt-in channels aren't applied.
 - `PinsUnreadChanged { channel_id }` says the answer changed through one of these, also in a
   later READY's diff, and when an archive or a channel's flags changed it. A mute and a
   thread's join change it too, with their own events (`GuildSettingsChanged`,

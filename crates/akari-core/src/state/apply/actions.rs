@@ -15,7 +15,6 @@ const REPLYABLE: [u16; 21] = [
 const UNDELETABLE: [u16; 11] = [1, 2, 3, 4, 5, 21, 35, 56, 57, 64, 68];
 const AUTO_MODERATION_ACTION: u16 = 24;
 const MEDIA_MENTION: u16 = 68;
-const IS_VOICE_MESSAGE: u64 = 1 << 13;
 
 impl State {
     pub(crate) fn message_actions(
@@ -112,7 +111,7 @@ impl State {
                 && user_message
                 && kind != MEDIA_MENTION
                 && !sticker_alone
-                && message.flags & IS_VOICE_MESSAGE == 0
+                && message.flags & Message::IS_VOICE_MESSAGE == 0
                 && !forward
                 && writable
                 && can(Permissions::SEND_MESSAGES),
@@ -127,20 +126,15 @@ impl State {
             remove_reactions: moderator && writable,
             mark_unread: writable,
             copy_link: true,
-            create_thread: self.starts_thread(message, now_millis),
+            create_thread: self.starts_thread_with(message, channel, permissions),
             view_thread: self.views_thread_of(message, now_millis),
         }
     }
 
     fn acted_on(&self, channel: ChannelId, id: MessageId) -> Option<Arc<Message>> {
         self.message(channel, id)
-            .or_else(|| self.windows.shown(channel, id))
-            .or_else(|| {
-                self.messages(channel)?
-                    .pending
-                    .into_iter()
-                    .find(|message| message.id == id)
-            })
+            .or_else(|| self.windows.starter_of(channel, id))
+            .or_else(|| self.windows.outbox_message(channel, id))
     }
 
     fn is_system_dm(&self, channel: &Channel) -> bool {

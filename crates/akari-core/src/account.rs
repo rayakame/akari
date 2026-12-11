@@ -1120,7 +1120,11 @@ impl Shared {
                 self.deliver(channel, pending, content),
             );
             if let Err(err) = jumped {
-                tracing::debug!(error = %err, "couldn't jump to the present before sending");
+                tracing::debug!(
+                    channel_id = channel.get(),
+                    error = err.kind(),
+                    "couldn't jump to the present before sending",
+                );
             }
             return delivered;
         }

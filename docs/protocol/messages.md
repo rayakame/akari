@@ -67,9 +67,9 @@ before compression. The 4 MiB body limit applies to the decompressed body.
   they didn't decode still count.
 - Edits and deletes that arrive while a page is loading are applied to the page when it
   lands, since it may predate them: a deleted message never comes back. An edit older than
-  the page's own version of the message is skipped. Only what arrived after a page's own load
-  began is applied to it: a load that begins later asks Discord later and has it. Reactions
-  are kept the same way ([dispatches.md](dispatches.md#reactions)).
+  the page's own version of the message is skipped, as live ([below](#live-messages)). Only
+  what arrived after a page's own load began is applied to it: a load that begins later asks
+  Discord later and has it. Reactions are kept the same way ([dispatches.md](dispatches.md#reactions)).
 - On an error the window stays as it was, except a stale one (below). A load whose future
   is dropped before its page arrives, e.g. because its task was cancelled, ends the same
   way.
@@ -78,11 +78,13 @@ before compression. The 4 MiB body limit applies to the decompressed body.
 
 A new session (READY after a failed resume) can have missed anything. Every window is
 marked stale (`MessagesStale`): its messages stay, so a UI keeps its scroll position,
-and new messages are held back until a refresh. Right after READY, `Account` refreshes
-every stale window with the latest 100 messages:
+and new messages are held back until a refresh. The first READY marks the windows loaded
+before it too, since their pages predate the session, but not an empty one that never loaded.
+Right after READY, `Account` refreshes every stale window with the latest 100 messages:
 
 - If the page reaches the window (its oldest message is at or before the window's
-  newest), the page is the truth within its ID range: messages missing from it are
+  newest), the page is the truth from its oldest message onward, and a short one, which reaches
+  the channel's start, for the whole window: messages missing from it are
   deleted (`MessageDeleted`), changed ones updated (`MessageUpdated`), missed ones
   inserted (`MessagesLoaded` with the range). The held live messages follow, and the
   window is fresh and at the present again (`MessagesRefreshed`, sent also when the page
@@ -97,8 +99,11 @@ every stale window with the latest 100 messages:
 - An empty window takes the page as it is. An empty page (no messages, or no
   `READ_MESSAGE_HISTORY`) leaves the messages and makes the window fresh again.
 - A refresh that finishes after another load already refreshed the window changes
-  nothing.
-- Older parts of a window aren't re-checked, like the official client.
+  nothing. A page whose load began before the new session is dropped (`Outdated`) when it would
+  have brought the window to the present: a refresh, a `Latest` page for a window at the
+  present, or a `Newer` page that reached it.
+- Older parts of a window aren't re-checked, like the official client, unless the page is
+  short.
 
 ## A thread's box
 
@@ -115,9 +120,10 @@ without one) needs the thread and its newest message:
   has the post's ID), up to 100,000, and with every delete, never below 0; thread payloads set
   it again. It changes without a channel event: the box's row gets `MessageUpdated`.
 - **The newest message** (`Store::latest_message`) comes from THREAD_LIST_SYNC's
-  `most_recent_messages`, live messages and the thread's newest page (an empty one clears it
-  and the count), newer only, never a starter; an edit patches it, deleting it leaves none, and
-  a thread payload naming a newer `last_message_id` drops it. It isn't cached.
+  `most_recent_messages`, live messages and the thread's newest page (an empty one, or one
+  with only the starter, clears it and the count), newer only, never a starter; an edit
+  patches it, deleting it leaves none, and a thread payload naming a newer `last_message_id`
+  drops it. It isn't cached.
 
 ## Replies
 
@@ -133,9 +139,9 @@ messages apart from the replies, as the official client's ReferencedMessageStore
   has the message, else the target stays what it was and is `NotLoaded` when new.
 - Any message that arrives whole (a page, MESSAGE_CREATE) and is a target some reply named
   becomes `Loaded` with its current content, so "not loaded" ends as soon as a load brings it.
-- MESSAGE_UPDATE patches a `Loaded` target, in the window or not; MESSAGE_DELETE and
-  MESSAGE_DELETE_BULK make a known target `Deleted`, as does a refresh whose page lacks a row
-  within its range. What happens to a target while a page
+- MESSAGE_UPDATE patches a `Loaded` target, in the window or not, unless it's older than the
+  target's edit ([live messages](#live-messages)); MESSAGE_DELETE and MESSAGE_DELETE_BULK make
+  a known target `Deleted`, as does a refresh whose page lacks a row within its range. What happens to a target while a page
   loads is put over what the page brings, as for the page's messages.
 - `ReplyTargetChanged { channel_id, target_id }` says the answer changed; the IDs are the
   target's. Every reply to it reads the same answer.
@@ -308,6 +314,11 @@ subscribed to the guild, so `Account` subscribes every guild with a viewed chann
 large guilds it also subscribes the viewed channels' member lists, like the official
 client; that isn't needed for live messages, even in a guild of millions (verified on
 2026-10-09, [gateway.md](gateway.md#guild-subscriptions)).
+
+*Akari:* a MESSAGE_UPDATE older than the edit shown (an earlier `edited_timestamp`, or none for
+an edited message) is skipped in windows, reply targets, forum previews and thread boxes; the
+official client merges every update (module 432005). An update is a full message, so an edited
+message's update carries its edit time.
 
 Observed on 2026-10-09 with `akari-cli tail` on a test account:
 

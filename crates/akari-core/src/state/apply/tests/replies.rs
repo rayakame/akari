@@ -210,8 +210,7 @@ fn a_forwarded_target_sent_along_says_so() {
 #[test]
 fn an_edit_patches_each_part_of_the_preview() {
     let mut state = viewing(GENERAL);
-    let mut before = original(GENERAL, "before");
-    before["edited_timestamp"] = "2026-10-08T12:00:00+00:00".into();
+    let before = original(GENERAL, "before");
     apply(
         &mut state,
         "MESSAGE_CREATE",
@@ -246,7 +245,11 @@ fn an_edit_patches_each_part_of_the_preview() {
         ("webhook_id", "900000000000000001".into(), |preview| {
             preview.webhook
         }),
-        ("edited_timestamp", Value::Null, |preview| !preview.edited),
+        (
+            "edited_timestamp",
+            "2026-10-08T12:00:00+00:00".into(),
+            |preview| preview.edited,
+        ),
     ];
 
     for (field, value, holds) in edits {
@@ -708,7 +711,9 @@ fn a_cache_fill_keeps_the_bound() {
     let general = Snowflake::new(GENERAL);
     let ids: Vec<u64> = (3001..=3150).collect();
     let replies: Vec<Value> = ids.iter().map(|id| with_own_target(*id)).collect();
-    load(&mut state, GENERAL, LoadKind::Latest, &replies);
+    for reply in replies {
+        apply(&mut state, "MESSAGE_CREATE", reply);
+    }
     let gone: Vec<String> = ids.iter().map(u64::to_string).collect();
     apply(
         &mut state,
@@ -1337,4 +1342,340 @@ fn many_targets_are_read_at_once_in_the_order_asked() {
     assert_eq!(targets[0], ReplyTarget::Deleted);
     assert_eq!(targets[1], ReplyTarget::NotLoaded);
     assert!(matches!(targets[2], ReplyTarget::Loaded(_)));
+}
+
+#[test]
+fn missed_older_edit_during_load_does_not_roll_back_reply_target() {
+    let mut state = viewing(GENERAL);
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(Snowflake::new(GENERAL), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+
+    apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": TARGET.to_string(),
+            "channel_id": GENERAL.to_string(),
+            "content": "v1",
+            "edited_timestamp": "2026-10-08T12:01:00+00:00",
+        }),
+    );
+
+    let mut v2 = original(GENERAL, "v2");
+    v2["edited_timestamp"] = "2026-10-08T12:02:00+00:00".into();
+    let page_reply = reply(TARGET + 10, GENERAL, Some(v2.clone()));
+
+    state.finish_load(ticket, page(&[v2, page_reply]), true, &mut events);
+
+    let msg = state
+        .message(Snowflake::new(GENERAL), Snowflake::new(TARGET))
+        .unwrap();
+    assert_eq!(&*msg.content, "v2");
+    assert_eq!(target(&state, GENERAL, TARGET), "v2 (edited)");
+}
+
+#[test]
+fn a_stale_unedited_update_does_not_roll_back_an_edited_reply_target() {
+    let mut state = viewing(GENERAL);
+    let mut edited = original(GENERAL, "edited");
+    edited["edited_timestamp"] = "2026-10-08T12:02:00+00:00".into();
+    apply(
+        &mut state,
+        "MESSAGE_CREATE",
+        reply(10, GENERAL, Some(edited)),
+    );
+    assert_eq!(target(&state, GENERAL, TARGET), "edited (edited)");
+
+    let events = apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": TARGET.to_string(),
+            "channel_id": GENERAL.to_string(),
+            "content": "original",
+            "edited_timestamp": null,
+        }),
+    );
+
+    assert!(
+        !events.contains(&changed(GENERAL, TARGET)),
+        "stale unedited update should not emit ReplyTargetChanged: {events:?}"
+    );
+    assert_eq!(target(&state, GENERAL, TARGET), "edited (edited)");
+}
+
+#[test]
+fn older_or_unedited_snapshot_does_not_roll_back_edited_reply_target() {
+    let mut state = viewing(GENERAL);
+    let mut v2 = original(GENERAL, "v2");
+    v2["edited_timestamp"] = "2026-10-08T12:02:00+00:00".into();
+    apply(&mut state, "MESSAGE_CREATE", reply(10, GENERAL, Some(v2)));
+    assert_eq!(target(&state, GENERAL, TARGET), "v2 (edited)");
+
+    let mut v1 = original(GENERAL, "v1");
+    v1["edited_timestamp"] = "2026-10-08T12:01:00+00:00".into();
+    let older_events = apply(&mut state, "MESSAGE_CREATE", reply(11, GENERAL, Some(v1)));
+    assert!(!older_events.contains(&changed(GENERAL, TARGET)));
+    assert_eq!(target(&state, GENERAL, TARGET), "v2 (edited)");
+
+    let unedited = original(GENERAL, "v0");
+    let unedited_events = apply(
+        &mut state,
+        "MESSAGE_CREATE",
+        reply(12, GENERAL, Some(unedited)),
+    );
+    assert!(!unedited_events.contains(&changed(GENERAL, TARGET)));
+    assert_eq!(target(&state, GENERAL, TARGET), "v2 (edited)");
+
+    let mut v3 = original(GENERAL, "v3");
+    v3["edited_timestamp"] = "2026-10-08T12:03:00+00:00".into();
+    let newer_events = apply(&mut state, "MESSAGE_CREATE", reply(13, GENERAL, Some(v3)));
+    assert!(newer_events.contains(&changed(GENERAL, TARGET)));
+    assert_eq!(target(&state, GENERAL, TARGET), "v3 (edited)");
+}
+
+#[test]
+fn cross_channel_reply_targets_are_bounded_on_receive_and_load() {
+    let mut state = viewing(GENERAL);
+    let other = Snowflake::new(999);
+    // Cross-channel replies whose targets live in an unviewed channel; once the window trims
+    // past them, their targets must be pruned too.
+    for i in 1..=250_u64 {
+        let mut ref_msg = original(999, "cross");
+        ref_msg["id"] = i.to_string().into();
+        let mut msg = reply_to(1000 + i, GENERAL, i, Some(ref_msg));
+        msg["message_reference"]["channel_id"] = "999".into();
+        apply(&mut state, "MESSAGE_CREATE", msg);
+    }
+    assert!(
+        state.windows.targets_len(other) <= 200,
+        "expected cross-channel targets to stay bounded by the window, got {}",
+        state.windows.targets_len(other)
+    );
+
+    // Replacing the window via finish_load drops old cross-channel targets that are no longer named.
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(
+            Snowflake::new(GENERAL),
+            LoadKind::Around(Snowflake::new(5000)),
+            1,
+            &mut events,
+        )
+        .unwrap();
+    let mut ref_msg = original(999, "fresh");
+    ref_msg["id"] = "900".into();
+    let mut around_msg = reply_to(5000, GENERAL, 900, Some(ref_msg));
+    around_msg["message_reference"]["channel_id"] = "999".into();
+    state.finish_load(ticket, page(&[around_msg]), false, &mut events);
+    assert_eq!(state.windows.targets_len(other), 1);
+    assert_eq!(target(&state, 999, 900), "fresh");
+}
+
+#[test]
+fn cached_unreferenced_cross_channel_targets_are_pruned() {
+    use crate::state::{CachedMessages, ReplyPreview};
+
+    let mut state = viewing(GENERAL);
+    let general = Snowflake::new(GENERAL);
+    let other = Snowflake::new(999);
+    let convert = |value: Value| {
+        let wire = page(&[value]).remove(0);
+        Arc::new(Message::from_wire(wire, &mut |user| {
+            Arc::new(crate::state::User::from_wire(user))
+        }))
+    };
+    let cached_preview = |content: &str| {
+        ReplyTarget::Loaded(Arc::new(ReplyPreview::of(&convert(original(999, content)))))
+    };
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(general, LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    let cached = CachedMessages {
+        messages: vec![convert(message(10, GENERAL))],
+        targets: [((other, Snowflake::new(42)), cached_preview("orphaned"))].into(),
+    };
+    state.fill_from_cache(ticket, cached, &mut events);
+
+    assert_eq!(state.windows.targets_len(other), 0);
+}
+
+#[test]
+fn deleting_a_channel_drops_cross_channel_reply_targets_and_starter_targets() {
+    let mut state = viewing(THREAD);
+    let other = Snowflake::new(999);
+
+    // Starter in THREAD is itself a reply to (GENERAL, TARGET), and THREAD also has a row
+    // replying to (GENERAL, TARGET) plus a row replying to an unviewed channel 999.
+    let mut starter = message(21, THREAD);
+    starter["type"] = 21.into();
+    starter["message_reference"] = json!({
+        "message_id": "19", "channel_id": GENERAL.to_string(),
+    });
+    let mut origin = reply_to(
+        19,
+        GENERAL,
+        TARGET,
+        Some(original(GENERAL, "starter target")),
+    );
+    origin["content"] = "started here".into();
+    starter["referenced_message"] = origin;
+    apply(&mut state, "MESSAGE_CREATE", starter);
+
+    let mut same_as_starter = reply_to(22, THREAD, TARGET, None);
+    same_as_starter["message_reference"]["channel_id"] = GENERAL.to_string().into();
+    apply(&mut state, "MESSAGE_CREATE", same_as_starter);
+
+    let mut cross_ref = original(999, "cross");
+    cross_ref["id"] = "77".into();
+    let mut cross_reply = reply_to(23, THREAD, 77, Some(cross_ref));
+    cross_reply["message_reference"]["channel_id"] = "999".into();
+    apply(&mut state, "MESSAGE_CREATE", cross_reply);
+
+    assert_eq!(state.windows.targets_len(Snowflake::new(GENERAL)), 1);
+    assert_eq!(state.windows.targets_len(other), 1);
+
+    apply(
+        &mut state,
+        "CHANNEL_DELETE",
+        json!({"id": THREAD.to_string(), "guild_id": G1.to_string()}),
+    );
+
+    assert_eq!(state.windows.targets_len(Snowflake::new(GENERAL)), 0);
+    assert_eq!(state.windows.targets_len(other), 0);
+}
+
+const ELSEWHERE: u64 = 999;
+
+// A reply in THREAD to `target_id` in a channel no window shows.
+fn cross_reply(id: u64, target_id: u64) -> Value {
+    let mut target = original(ELSEWHERE, "cross");
+    target["id"] = target_id.to_string().into();
+    let mut reply = reply_to(id, THREAD, target_id, Some(target));
+    reply["message_reference"]["channel_id"] = ELSEWHERE.to_string().into();
+    reply
+}
+
+fn elsewhere_targets(state: &State) -> usize {
+    state.windows.targets_len(Snowflake::new(ELSEWHERE))
+}
+
+#[test]
+fn deleting_a_cross_channel_reply_loosens_its_target() {
+    let mut state = viewing(THREAD);
+    apply(&mut state, "MESSAGE_CREATE", cross_reply(30, 70));
+    assert_eq!(elsewhere_targets(&state), 1);
+
+    apply(
+        &mut state,
+        "MESSAGE_DELETE",
+        json!({"id": "30", "channel_id": THREAD.to_string()}),
+    );
+
+    assert_eq!(elsewhere_targets(&state), 0);
+}
+
+#[test]
+fn a_refresh_without_a_cross_channel_reply_loosens_its_target() {
+    let mut state = viewing(THREAD);
+    apply(&mut state, "MESSAGE_CREATE", message(30, THREAD));
+    apply(&mut state, "MESSAGE_CREATE", cross_reply(31, 71));
+    assert_eq!(elsewhere_targets(&state), 1);
+    state.windows.mark_stale(&mut Vec::new());
+
+    let mut events = Vec::new();
+    let refresh = state
+        .begin_load(Snowflake::new(THREAD), LoadKind::Refresh, 1, &mut events)
+        .unwrap();
+    state.finish_load(
+        refresh,
+        page(&[message(30, THREAD), message(32, THREAD)]),
+        true,
+        &mut events,
+    );
+
+    assert_eq!(elsewhere_targets(&state), 0);
+}
+
+#[test]
+fn an_aborted_refresh_loosens_the_targets_of_the_replies_it_held() {
+    let mut state = viewing(THREAD);
+    apply(&mut state, "MESSAGE_CREATE", message(30, THREAD));
+    state.windows.mark_stale(&mut Vec::new());
+    let mut events = Vec::new();
+    let refresh = state
+        .begin_load(Snowflake::new(THREAD), LoadKind::Refresh, 2, &mut events)
+        .unwrap();
+    apply(&mut state, "MESSAGE_CREATE", cross_reply(33, 73));
+    assert_eq!(elsewhere_targets(&state), 1);
+
+    state.abort_load(refresh, &mut events);
+
+    assert_eq!(elsewhere_targets(&state), 0);
+}
+
+#[test]
+fn a_page_that_trims_cross_channel_replies_loosens_their_targets() {
+    let mut events = Vec::new();
+    let mut limited = viewing(THREAD);
+    limited.windows = crate::state::windows::Windows::new(crate::state::windows::WindowLimits {
+        channels: 4,
+        messages: 2,
+    });
+    limited
+        .windows
+        .view(Snowflake::new(THREAD), &mut Vec::new());
+    let load = limited
+        .begin_load(
+            Snowflake::new(THREAD),
+            LoadKind::Around(Snowflake::new(41)),
+            1,
+            &mut events,
+        )
+        .unwrap();
+    limited.finish_load(
+        load,
+        page(&[cross_reply(40, 74), message(41, THREAD)]),
+        false,
+        &mut events,
+    );
+    assert_eq!(elsewhere_targets(&limited), 1);
+
+    let newer = limited
+        .begin_load(Snowflake::new(THREAD), LoadKind::Newer, 2, &mut events)
+        .unwrap();
+    limited.finish_load(newer, page(&[message(42, THREAD)]), true, &mut events);
+
+    assert_eq!(elsewhere_targets(&limited), 0);
+}
+
+#[test]
+fn discarding_a_failed_cross_channel_reply_loosens_its_target() {
+    let mut events = Vec::new();
+    let mut outbox_state = viewing(THREAD);
+    let mut pending = stored(cross_reply(50, 75));
+    let mut inner = (*pending).clone();
+    inner.delivery = crate::state::Delivery::Failed;
+    pending = Arc::new(inner);
+    apply(&mut outbox_state, "MESSAGE_CREATE", cross_reply(49, 75));
+    outbox_state
+        .windows
+        .queue(Snowflake::new(THREAD), pending, &mut events);
+    apply(
+        &mut outbox_state,
+        "MESSAGE_DELETE",
+        json!({"id": "49", "channel_id": THREAD.to_string()}),
+    );
+    assert_eq!(elsewhere_targets(&outbox_state), 1);
+
+    assert!(
+        outbox_state
+            .windows
+            .discard(Snowflake::new(THREAD), Snowflake::new(50), &mut events)
+    );
+
+    assert_eq!(elsewhere_targets(&outbox_state), 0);
 }

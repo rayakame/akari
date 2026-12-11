@@ -1206,3 +1206,39 @@ fn a_starter_row_without_its_message_offers_nothing_either() {
         );
     }
 }
+
+#[test]
+fn an_unjoined_private_thread_offers_no_permissions_or_actions_without_manage_threads() {
+    let private_thread = |ready: &mut Value| {
+        ready["guilds"][0]["threads"][0]["type"] = 12.into(); // PrivateThread
+    };
+    let leave = |state: &mut State| {
+        apply(
+            state,
+            "THREAD_MEMBERS_UPDATE",
+            json!({
+                "id": THREAD.to_string(),
+                "guild_id": G1.to_string(),
+                "member_count": 1,
+                "removed_member_ids": [ME.to_string()],
+            }),
+        );
+    };
+    let mut state = member(MEMBER, private_thread);
+    leave(&mut state);
+    assert_eq!(
+        state.permissions(Snowflake::new(THREAD), state.now_millis()),
+        Some(Permissions::NONE)
+    );
+    let act = actions(state, sent(THREAD, MIRA, 0));
+    assert_eq!(act, MessageActions::default());
+
+    let mut mod_state = member(MEMBER | MANAGE_THREADS, private_thread);
+    leave(&mut mod_state);
+    assert!(
+        mod_state
+            .permissions(Snowflake::new(THREAD), mod_state.now_millis())
+            .unwrap()
+            .contains(Permissions::VIEW_CHANNEL)
+    );
+}

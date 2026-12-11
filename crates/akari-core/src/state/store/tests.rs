@@ -2209,6 +2209,67 @@ async fn a_thread_fetched_between_readys_build_and_diff_isnt_reported_removed() 
     )));
 }
 
+#[tokio::test]
+async fn a_thread_kept_during_swap_keeps_its_window_and_emits_no_channel_removed() {
+    let store = ready_store();
+    // Put an unjoined archived thread in the store without viewing or fetching it yet.
+    store.apply(dispatch(
+        "THREAD_CREATE",
+        &json!({
+            "id": FETCHED.to_string(), "type": 11, "name": "archived plans",
+            "guild_id": G1.to_string(), "parent_id": GENERAL.to_string(),
+            "thread_metadata": {"archived": true, "auto_archive_duration": 1440,
+                "archive_timestamp": "2024-03-03T08:30:00.250000+00:00", "locked": false}
+        }),
+    ));
+    assert!(store.channel(fetched_id()).is_some());
+
+    // Prepare READY before the user opens/fetches the thread: diff marks it removed.
+    let prepared = store.prepare_ready(ready_where(|_| {}));
+
+    // Before swap, the user fetches and opens the thread with a loaded message window.
+    assert!(matches!(
+        store.learn_thread(fetched(true, false)),
+        Learned::Kept
+    ));
+    let ticket = store
+        .begin_load(fetched_id(), LoadKind::Latest, Some(1))
+        .expect("load ticket");
+    let page = vec![
+        serde_json::from_str(&json!({
+            "id": "500000000000000001", "channel_id": FETCHED.to_string(), "type": 0,
+            "content": "still here", "timestamp": "2024-03-03T09:00:00+00:00",
+            "author": {"id": "100000000000000001", "username": "akari_tester", "discriminator": "0"},
+            "attachments": [], "embeds": [], "mentions": []
+        }).to_string()).unwrap(),
+    ];
+    store.finish_load(ticket, page, true);
+    assert_eq!(store.messages(fetched_id()).unwrap().messages.len(), 1);
+    assert!(store.latest_message(fetched_id()).is_some());
+
+    let subscription = store.subscribe();
+    store.replace(prepared);
+
+    assert!(store.channel(fetched_id()).is_some());
+    assert_eq!(
+        store
+            .messages(fetched_id())
+            .expect("kept thread window must survive swap")
+            .messages
+            .len(),
+        1
+    );
+    assert!(
+        store.latest_message(fetched_id()).is_some(),
+        "kept thread latest message must survive swap"
+    );
+    let events = subscription.next_batch(1000).await;
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        StoreEvent::ChannelRemoved { channel_id, .. } if *channel_id == fetched_id()
+    )));
+}
+
 fn nsfw_general(data: &mut Value) {
     for channel in data["guilds"][0]["channels"].as_array_mut().unwrap() {
         if channel["id"].as_str().and_then(|id| id.parse().ok()) == Some(GENERAL) {

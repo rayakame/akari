@@ -10,6 +10,7 @@ import os
 /// The account's originals and saves, as the viewer's actions use them.
 nonisolated final class ViewerAccount: Account, @unchecked Sendable {
     let links = OSAllocatedUnfairLock<[ImageKey: String]>(initialState: [:])
+    let linkLookups = OSAllocatedUnfairLock<Int>(initialState: 0)
     let saves = OSAllocatedUnfairLock<[(ImageKey, String)]>(initialState: [])
     /// Holds every link back until it fires.
     let linkGate = OSAllocatedUnfairLock<Gate?>(initialState: nil)
@@ -30,6 +31,7 @@ nonisolated final class ViewerAccount: Account, @unchecked Sendable {
         guard let link = links.withLock({ $0[key] }) else {
             throw ImageError.Unavailable
         }
+        linkLookups.withLock { $0 += 1 }
         return link
     }
 
@@ -85,6 +87,7 @@ final class ViewerTests {
     let source = FakeImageSource.stalling()
     let cache: ImageCache
     let viewer = MediaViewer()
+    let notifications = NotificationCenter()
     let pasteboard = NSPasteboard(name: NSPasteboard.Name("akari.viewer.tests.\(UUID().uuidString)"))
     var opened: [URL] = []
     var keyed: [NSWindow] = []
@@ -101,7 +104,8 @@ final class ViewerTests {
         cache = ImageCache(source: source)
         viewer.pasteboard = pasteboard
         viewer.reducesMotion = { true }
-        viewer.focus = WindowFocus { [weak self] in self?.keyed.append($0) }
+        viewer.focus = WindowFocus(
+            makeKey: { [weak self] in self?.keyed.append($0) }, notifications: notifications)
         viewer.openURL = { [weak self] in self?.opened.append($0) }
     }
 
@@ -111,6 +115,7 @@ final class ViewerTests {
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 viewer.close()
+                window.contentView = nil
                 window.close()
             }
         }
@@ -685,7 +690,7 @@ final class ViewerTests {
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
         try await eventually { view.stage.tile.isLooping }
         plays = false
-        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
         #expect(!view.stage.tile.isLooping)
     }
 
@@ -927,6 +932,45 @@ final class ViewerTests {
         let name = author.convert(NSPoint(x: author.name.frame.midX, y: author.name.frame.midY), to: view)
         #expect(view.hitTest(view.convert(name, to: view.superview)) === author)
         #expect(view.hitTest(view.convert(NSPoint(x: 400, y: ViewerLayout.marginY + 20), to: view.superview)) === view.stage)
+    }
+
+    // Open in Browser passes http/https (case-insensitively) and drops non-web schemes before openURL.
+    @Test
+    func openInBrowserRejectsNonHttpSchemes() async throws {
+        let disallowedFile = item(1)
+        let disallowedScript = item(2)
+        let allowedHttp = item(3)
+        let allowedUpperHttps = item(4)
+        account.links.withLock {
+            $0[disallowedFile.key] = "file:///etc/passwd"
+            $0[disallowedScript.key] = "javascript:alert(1)"
+            $0[allowedHttp.key] = "http://example.com/a.png"
+            $0[allowedUpperHttps.key] = "HTTPS://cdn.discordapp.com/attachments/10/1/b.png"
+        }
+        _ = try open([disallowedFile, disallowedScript, allowedHttp, allowedUpperHttps])
+
+        func clickOpenInBrowser() throws {
+            let browser = try #require(try view().topBar.buttons.first { $0.label == "Open in Browser" })
+            browser.performClick(nil)
+        }
+
+        try clickOpenInBrowser()
+        try await eventually { self.account.linkLookups.withLock { $0 } == 1 }
+        try key(124, "\u{F703}")
+        try clickOpenInBrowser()
+        try await eventually { self.account.linkLookups.withLock { $0 } == 2 }
+        try key(124, "\u{F703}")
+        try clickOpenInBrowser()
+        try await eventually { self.opened.count == 1 }
+        try key(124, "\u{F703}")
+        try clickOpenInBrowser()
+        try await eventually { self.opened.count == 2 }
+        #expect(self.account.linkLookups.withLock { $0 } == 4)
+        #expect(
+            opened.map(\.absoluteString) == [
+                "http://example.com/a.png",
+                "HTTPS://cdn.discordapp.com/attachments/10/1/b.png",
+            ])
     }
 }
 

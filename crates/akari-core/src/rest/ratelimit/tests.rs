@@ -356,3 +356,35 @@ async fn a_reset_counts_from_the_headers_never_earlier() {
 
     assert_eq!(Instant::now(), headers_at + SECOND);
 }
+
+#[test]
+fn a_delay_of_any_length_counts() {
+    let parsed = ResponseLimits::from_response(
+        429,
+        &headers(&[("x-ratelimit-reset-after", "200000")]),
+        br#"{"retry_after": 200000, "global": false}"#,
+    );
+
+    assert_eq!(parsed.reset_after, Some(Duration::from_secs(200_000)));
+    assert_eq!(parsed.retry_after, Some(Duration::from_secs(200_000)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn overflowing_delays_in_finished_do_not_panic() {
+    let mut limits = Limits::default();
+    let now = Instant::now();
+    limits.finished(
+        &route(Method::Get, 1),
+        &ResponseLimits {
+            bucket: Some("b".to_owned()),
+            remaining: Some(0),
+            reset_after: Some(Duration::MAX),
+            ..ResponseLimits::default()
+        },
+        now,
+    );
+    limits.finished(&send(1), &limited(Duration::MAX, false), now);
+    limits.finished(&send(2), &limited(Duration::MAX, true), now);
+
+    assert!(limits.reserve(&send(1), now).is_none());
+}

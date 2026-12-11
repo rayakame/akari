@@ -592,7 +592,9 @@ async fn limits_are_clamped_to_1_to_100() {
     let mut fake = FakeGateway::start().await;
     let server = wiremock::MockServer::start().await;
     let account = start_with(&fake, &server);
+    let subscription = account.store().subscribe();
     let _connection = online(&mut fake, &account).await;
+    events_until(&subscription, "Online").await;
     mock_page(&server, ("limit", "1"), page(&[10])).await;
     mock_page(&server, ("limit", "100"), page(&[])).await;
 

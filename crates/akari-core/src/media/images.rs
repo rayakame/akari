@@ -735,6 +735,9 @@ impl Images {
                     .find(|attachment| attachment.id == *id)
                     .ok_or(ImageError::UnknownKey)?;
                 let link = Url::parse(&attachment.url).map_err(|_| ImageError::UnknownKey)?;
+                if !self.media.hosts().allows(&link) {
+                    return Err(ImageError::Unsupported);
+                }
                 self.renewed_link(link).await
             }
             ImageKey::EmbedMedia { embed, slot, .. } => {
@@ -761,7 +764,10 @@ impl Images {
                 }
                 .ok_or(ImageError::UnknownKey)?;
                 let link = Url::parse(link).map_err(|_| ImageError::UnknownKey)?;
-                if is_attachment_link(&link) {
+                if !matches!(link.scheme(), "http" | "https") {
+                    return Err(ImageError::Unsupported);
+                }
+                if self.media.hosts().allows(&link) && is_attachment_link(&link) {
                     self.renewed_link(link).await
                 } else {
                     Ok(link)

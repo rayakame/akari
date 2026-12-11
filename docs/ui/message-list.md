@@ -177,7 +177,8 @@ to, with a brief highlight, and "pinned messages" opens the channel's pins popou
 client, read 2026-10-20). A line that doesn't refer to its message has "a message" in plain
 gray text. *Akari: "a message" has the
 pointing hand and the underline and jumps as the unread bar does: it loads the messages around
-the pinned one unless they're loaded and nothing else is loading a place for the list, and the
+the pinned one unless they're loaded, not stale after a reconnect, and nothing else is loading a
+place for the list, and the
 message goes to the vertical middle of what the list shows, below a locked thread's banner and
 the unread bar (36 each) while either can show and above the strip and the jump bar at its
 bottom, as far as the list scrolls (the official client centers it, observed 2026-10-20); one

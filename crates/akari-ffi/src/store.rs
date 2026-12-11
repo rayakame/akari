@@ -438,7 +438,8 @@ impl Store {
     }
 
     /// Whether the channel has a pin newer than the one the user last acknowledged: the dot on
-    /// the header's pins button. Never for a muted channel, or a thread the user hasn't joined.
+    /// the header's pins button. Never for a muted channel, a message-request or spam DM, a
+    /// thread the user hasn't joined or that is archived, or a Server Guide resource channel.
     /// `PinsUnreadChanged` says to read it again; a mute or a join comes with
     /// `GuildSettingsChanged` or `ChannelUpdated`.
     pub fn pins_unread(&self, channel_id: ChannelId) -> bool {

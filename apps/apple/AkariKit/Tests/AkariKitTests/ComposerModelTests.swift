@@ -383,6 +383,38 @@ struct ComposerModelTests {
                 "You're sending messages too quickly. Try again in a moment."
             ),
             (
+                .failed(.RateLimited(retryAfter: 0)),
+                "You're sending messages too quickly. Try again in a moment."
+            ),
+            (
+                .failed(.RateLimited(retryAfter: -5)),
+                "You're sending messages too quickly. Try again in a moment."
+            ),
+            (
+                .failed(.RateLimited(retryAfter: 0.2)),
+                "You're sending messages too quickly. Try again in 1 second."
+            ),
+            (
+                .failed(.RateLimited(retryAfter: 59.5)),
+                "You're sending messages too quickly. Try again in 1 minute."
+            ),
+            (
+                .failed(.RateLimited(retryAfter: .nan)),
+                "You're sending messages too quickly. Try again in a moment."
+            ),
+            (
+                .failed(.RateLimited(retryAfter: .infinity)),
+                "You're sending messages too quickly. Try again in a moment."
+            ),
+            (
+                .failed(.RateLimited(retryAfter: -.infinity)),
+                "You're sending messages too quickly. Try again in a moment."
+            ),
+            (
+                .failed(.RateLimited(retryAfter: .greatestFiniteMagnitude)),
+                "You're sending messages too quickly. Try again in a moment."
+            ),
+            (
                 .failed(.Discord(status: 403, code: 50013, message: "Missing Permissions")),
                 "You don't have permission to send that here."
             ),
@@ -412,5 +444,32 @@ struct ComposerModelTests {
         for (problem, text) in cases {
             #expect(problem.text(locale: english) == text)
         }
+    }
+
+    @Test
+    func aThreadsParentChannelUpdateRefreshesCanSendAndSlowmode() {
+        store.update { state in
+            state.channels[id(20)] = thread(20, in: 10)
+            state.permissions[id(20)] = [.viewChannel, .sendMessages]
+            state.slowmodes[id(20)] = Slowmode(interval: 5, exempt: false, until: nil)
+        }
+        let composer = ComposerModel(
+            channelId: id(20), account: account, store: store, drafts: Drafts())
+        #expect(composer.canSend == true)
+        #expect(composer.slowmode?.exempt == false)
+
+        store.update { state in
+            state.permissions[id(20)] = [.viewChannel]
+            state.slowmodes[id(20)] = Slowmode(interval: 5, exempt: true, until: nil)
+        }
+        composer.apply(EventBatch([.channelUpdated(channelId: id(10), guildId: id(1))]))
+        #expect(composer.canSend == false)
+        #expect(composer.slowmode?.exempt == true)
+
+        store.update { state in
+            state.permissions[id(20)] = [.viewChannel, .sendMessages]
+        }
+        composer.apply(EventBatch([.channelUpdated(channelId: id(10), guildId: id(1))]))
+        #expect(composer.canSend == true)
     }
 }

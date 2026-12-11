@@ -15,7 +15,13 @@ impl PartFile {
     pub(crate) fn temporary() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        Self::new(std::env::temp_dir().join(format!("akari-{}-{number}.part", std::process::id())))
+        let mut random = [0_u8; 16];
+        let _ = aws_lc_rs::rand::fill(&mut random);
+        let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        Self::new(std::env::temp_dir().join(format!(
+            "akari-{}-{number}-{suffix}.part",
+            std::process::id()
+        )))
     }
 
     pub(crate) fn path(&self) -> &Path {

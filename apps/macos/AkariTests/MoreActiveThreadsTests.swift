@@ -235,6 +235,7 @@ struct MoreActiveThreadsPopoutTests {
 struct MoreActiveThreadsScreenTests {
     let store = FakeBrowserStore()
     let gate = ThreadsHoverTests.Gate()
+    let notifications = NotificationCenter()
 
     func settle(until done: () -> Bool) async {
         let deadline = ContinuousClock.now + .milliseconds(500)
@@ -244,8 +245,8 @@ struct MoreActiveThreadsScreenTests {
     }
 
     // #new's nine joined threads aren't listed; the popout shows beside #new's row.
-    func peeking(focus: WindowFocus = WindowFocus()) async -> (SessionModel, ThreadsHover, NSWindow)
-    {
+    func peeking(focus: WindowFocus? = nil) async -> (SessionModel, ThreadsHover, NSWindow) {
+        let focus = focus ?? WindowFocus(notifications: notifications)
         let session = store.session()
         session.open(channel: FakeBrowserStore.parent)
         let hover = ThreadsHover(wait: { [gate] in await gate.wait($0) })
@@ -278,7 +279,8 @@ struct MoreActiveThreadsScreenTests {
     @Test
     func itIsAPanelBesideTheRowThatNeverTakesTheKey() async throws {
         var keyed: [NSWindow] = []
-        let (session, _, window) = await peeking(focus: WindowFocus { keyed.append($0) })
+        let (session, _, window) = await peeking(
+            focus: WindowFocus(makeKey: { keyed.append($0) }, notifications: notifications))
         defer { closeAll(window) }
         await settle { panel(of: window)?.isVisible == true }
         let popout = try #require(panel(of: window))
@@ -294,17 +296,19 @@ struct MoreActiveThreadsScreenTests {
             popout.frame.height == MoreActiveThreadsPopout.height(threads: session.peekedThreads.count))
     }
 
+    // Only the pointer closes it: another app coming forward leaves it.
     @Test
-    func theAppGoingToTheBackgroundTakesThePopoutAlong() async throws {
+    func theAppGoingToTheBackgroundLeavesThePopout() async throws {
         let (_, hover, window) = await peeking()
         defer { closeAll(window) }
         await settle { panel(of: window)?.isVisible == true }
+        let popout = try #require(panel(of: window))
 
-        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
-        await settle { hover.channel == nil && (window.childWindows ?? []).isEmpty }
+        notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        await settle { hover.channel == nil }
 
-        #expect(hover.channel == nil)
-        #expect((window.childWindows ?? []).isEmpty)
+        #expect(hover.channel == FakeBrowserStore.parent)
+        #expect(panel(of: window) === popout && popout.isVisible)
     }
 
     @Test

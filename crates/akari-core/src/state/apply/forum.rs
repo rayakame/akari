@@ -27,25 +27,86 @@ const FIRST_POSTS: usize = 10;
 // client asks again on the card's next render).
 const RETRY_MILLIS: i64 = 30_000;
 
+#[derive(Debug, Clone)]
+#[cfg_attr(test, derive(PartialEq))]
+enum StoredPreview {
+    Loaded {
+        message: Arc<Message>,
+        // Copy from before this session: shown until post-data answers for it again.
+        stale: bool,
+    },
+    // Discord said the first message is gone.
+    Deleted,
+}
+
+impl StoredPreview {
+    fn message(&self) -> Option<&Arc<Message>> {
+        match self {
+            Self::Loaded { message, .. } => Some(message),
+            Self::Deleted => None,
+        }
+    }
+
+    fn is_stale(&self) -> bool {
+        matches!(self, Self::Loaded { stale: true, .. })
+    }
+}
+
+#[derive(Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
+struct InFlight {
+    // First message edited while being asked for, with the newest edit's time (`None`: an
+    // update that named none): an answer from before it is stale.
+    edited: Option<Option<i64>>,
+    // Reactions to the first message that came while it was asked for: the answer may or may
+    // not count them.
+    reacted: Vec<ReactionChange>,
+}
+
 /// Forum posts' first messages from post-data and searches, and what's asked.
 #[derive(Debug, Default)]
 #[cfg_attr(test, derive(PartialEq))]
 pub(super) struct Previews {
-    // `None`: Discord said the first message is gone.
-    messages: HashMap<ChannelId, Option<Arc<Message>>>,
-    // Copies from before this session: shown until post-data answers for them again.
-    stale: HashSet<ChannelId>,
+    messages: HashMap<ChannelId, StoredPreview>,
     queue: VecDeque<(ChannelId, ChannelId)>,
-    // Queued or being asked.
-    asked: HashSet<ChannelId>,
+    // Waiting in `queue` to be popped by `next_post_batch`.
+    queued: HashSet<ChannelId>,
+    // Popped by `next_post_batch` and still expected in `finish_post_batch`.
+    in_flight: HashMap<ChannelId, InFlight>,
     // When a post Discord didn't answer for may be asked again.
     retry: HashMap<ChannelId, i64>,
-    // First messages edited while being asked for, with the newest edit's time (`None`: an
-    // update that named none): an answer from before it is stale.
-    edited: HashMap<ChannelId, Option<i64>>,
-    // Reactions to first messages that came while they were asked for: the answer may or may
-    // not count them.
-    reacted: HashMap<ChannelId, Vec<ReactionChange>>,
+}
+
+impl Previews {
+    fn enqueue(&mut self, forum: ChannelId, post: ChannelId) -> bool {
+        if self.queued.insert(post) {
+            self.queue.push_back((forum, post));
+            true
+        } else {
+            false
+        }
+    }
+
+    fn forget(&mut self, post: ChannelId) {
+        self.messages.remove(&post);
+        self.retry.remove(&post);
+        if self.queued.remove(&post) {
+            self.queue.retain(|(_, queued)| *queued != post);
+        }
+        self.in_flight.remove(&post);
+    }
+
+    fn retain(&mut self, keep: impl Fn(&ChannelId) -> bool) {
+        self.messages.retain(|post, _| keep(post));
+        self.retry.retain(|post, _| keep(post));
+        self.queued.retain(&keep);
+        self.queue.retain(|(_, post)| keep(post));
+        self.in_flight.retain(|post, _| keep(post));
+    }
+
+    fn invalidate_in_flight(&mut self) {
+        self.in_flight.clear();
+    }
 }
 
 // The official client keeps the pages of at most this many filters.
@@ -166,9 +227,7 @@ impl State {
                 .get(post)
                 .is_some_and(|post| post.parent_id == Some(forum))
         };
-        self.previews.messages.retain(|post, _| of_forum(post));
-        self.previews.stale.retain(of_forum);
-        self.previews.retry.retain(|post, _| of_forum(post));
+        self.previews.retain(of_forum);
         self.list_forum(forum, events);
         self.begin_forum_visit(events);
         let view = self
@@ -573,11 +632,10 @@ impl State {
     /// window's; `None` until one of them has it.
     pub(crate) fn post_preview(&self, post: ChannelId) -> Option<PostPreview> {
         if let Some(known) = self.previews.messages.get(&post) {
-            return Some(
-                known
-                    .clone()
-                    .map_or(PostPreview::Deleted, PostPreview::Loaded),
-            );
+            return Some(match known {
+                StoredPreview::Loaded { message, .. } => PostPreview::Loaded(message.clone()),
+                StoredPreview::Deleted => PostPreview::Deleted,
+            });
         }
         self.windows
             .message(post, post.cast())
@@ -646,7 +704,8 @@ impl State {
         self.previews
             .messages
             .get(&post)?
-            .clone()
+            .message()
+            .cloned()
             .filter(|message| message.id == id)
     }
 
@@ -664,9 +723,9 @@ impl State {
             if !self.wants_post_preview(*post, now) {
                 continue;
             }
-            self.previews.asked.insert(*post);
-            self.previews.queue.push_back((forum, *post));
-            queued = true;
+            if self.previews.enqueue(forum, *post) {
+                queued = true;
+            }
         }
         queued
     }
@@ -677,8 +736,9 @@ impl State {
     }
 
     fn wants_post_preview(&self, post: ChannelId, now: i64) -> bool {
-        (self.post_preview(post).is_none() || self.previews.stale.contains(&post))
-            && !self.previews.asked.contains(&post)
+        !self.has_fresh_preview(post)
+            && !self.previews.queued.contains(&post)
+            && !self.previews.in_flight.contains_key(&post)
             && self
                 .previews
                 .retry
@@ -698,6 +758,10 @@ impl State {
                 true
             }
         });
+        for &post in &batch {
+            self.previews.queued.remove(&post);
+            self.previews.in_flight.insert(post, InFlight::default());
+        }
         Some((forum, batch))
     }
 
@@ -712,11 +776,11 @@ impl State {
         let mut threads = answer.map(|answer| answer.threads).unwrap_or_default();
         let retry = self.now_millis() + RETRY_MILLIS;
         for post in asked {
-            self.previews.asked.remove(post);
-            let edited = self.previews.edited.remove(post);
-            let reacted = self.previews.reacted.remove(post);
-            // What the gateway brought while the request was on its way is newer.
-            if self.previews.messages.contains_key(post) && !self.previews.stale.contains(post) {
+            let Some(flight) = self.previews.in_flight.remove(post) else {
+                continue;
+            };
+            // What the gateway or a fresh window brought while the request was on its way is newer.
+            if self.has_fresh_preview(*post) {
                 self.previews.retry.remove(post);
                 continue;
             }
@@ -728,27 +792,36 @@ impl State {
                 self.put_user(user, events);
             }
             // Edited meanwhile: only an answer that has the edit is shown, else asked again.
-            if let (Some(seen), Some(first)) = (edited, &entry.first_message) {
+            if let (Some(seen), Some(first)) = (flight.edited, &entry.first_message) {
                 let answered = first.edited_timestamp.map(|at| at.unix_millis());
                 if seen.is_none_or(|seen| answered.is_none_or(|answered| answered < seen)) {
-                    self.previews.asked.insert(*post);
-                    self.previews.queue.push_back((forum, *post));
+                    self.previews.enqueue(forum, *post);
                     continue;
                 }
             }
             let users = &self.entities.users;
-            let message = entry.first_message.map(|message| {
+            let mut message = entry.first_message.map(|message| {
                 Arc::new(Message::from_wire(message, &mut |user| {
                     known_user(user, users)
                 }))
             });
-            let mut message = message;
-            if let (Some(message), Some(changes)) = (&mut message, &reacted) {
-                reactions::react(message, changes);
+            if let Some(message) = &mut message
+                && !flight.reacted.is_empty()
+            {
+                reactions::react(message, &flight.reacted);
             }
-            self.previews.stale.remove(post);
+            let stored = match message {
+                Some(message) => StoredPreview::Loaded {
+                    message,
+                    stale: false,
+                },
+                None => StoredPreview::Deleted,
+            };
             self.previews.retry.remove(post);
-            if self.previews.messages.insert(*post, message.clone()) != Some(message) {
+            let previous = self.previews.messages.insert(*post, stored);
+            let same = previous.as_ref().map(StoredPreview::message)
+                == self.previews.messages.get(post).map(StoredPreview::message);
+            if !same {
                 events.push(StoreEvent::PostPreviewChanged { post_id: *post });
             }
         }
@@ -765,24 +838,23 @@ impl State {
                     .get(post)
                     .is_some_and(|post| post.parent_id == open)
         };
-        self.previews.messages.retain(|post, _| shown(post));
-        self.previews.retry.retain(|post, _| shown(post));
-        let mut known: Vec<ChannelId> = self
-            .previews
-            .messages
-            .iter()
-            .filter(|(_, message)| message.is_some())
-            .map(|(post, _)| *post)
-            .collect();
+        self.previews.retain(shown);
+        self.previews.invalidate_in_flight();
+        self.previews.queued.clear();
+        self.previews.queue.clear();
+        let mut known: Vec<ChannelId> = Vec::new();
+        for (post, preview) in &mut self.previews.messages {
+            if let StoredPreview::Loaded { stale, .. } = preview {
+                *stale = true;
+                known.push(*post);
+            }
+        }
         known.sort_unstable_by_key(|post| Reverse(*post));
-        self.previews.stale = known.iter().copied().collect();
         let Some(forum) = open else {
             return;
         };
         for post in known {
-            if self.previews.asked.insert(post) {
-                self.previews.queue.push_back((forum, post));
-            }
+            self.previews.enqueue(forum, post);
         }
     }
 
@@ -793,19 +865,34 @@ impl State {
             return;
         };
         let Some(known) = self.previews.messages.get_mut(&post) else {
+            if self.forum_of(post).is_some() {
+                events.push(StoreEvent::PostPreviewChanged { post_id: post });
+            }
             return;
         };
-        self.previews.stale.remove(&post);
-        if known.as_ref() != Some(&loaded) {
-            *known = Some(loaded);
+        let changed = known.message() != Some(&loaded);
+        *known = StoredPreview::Loaded {
+            message: loaded,
+            stale: false,
+        };
+        if changed {
             events.push(StoreEvent::PostPreviewChanged { post_id: post });
+        }
+    }
+
+    fn has_fresh_preview(&self, post: ChannelId) -> bool {
+        match self.previews.messages.get(&post) {
+            Some(known) => !known.is_stale(),
+            None => {
+                self.windows.is_checked(post, post.cast())
+                    && self.windows.message(post, post.cast()).is_some()
+            }
         }
     }
 
     // The answer on its way will be taken: what changes the first message now may not be in it.
     fn awaits_answer(&self, post: ChannelId) -> bool {
-        self.previews.asked.contains(&post)
-            && (!self.previews.messages.contains_key(&post) || self.previews.stale.contains(&post))
+        self.previews.in_flight.contains_key(&post) && !self.has_fresh_preview(post)
     }
 
     // A forum post's first message has the post's ID.
@@ -827,9 +914,7 @@ impl State {
     }
 
     pub(super) fn forget_first_message(&mut self, post: ChannelId) {
-        self.previews.messages.remove(&post);
-        self.previews.stale.remove(&post);
-        self.previews.retry.remove(&post);
+        self.previews.forget(post);
     }
 
     // `live`: the gateway's create, which carries no reactions and is followed by everyone
@@ -842,18 +927,48 @@ impl State {
     ) {
         if message.id.get() != message.channel_id.get()
             || !self.keeps_first_message(message.channel_id)
+            || matches!(
+                self.previews.messages.get(&message.channel_id),
+                Some(StoredPreview::Deleted)
+            )
         {
             return;
+        }
+        if !live {
+            if self.awaits_answer(message.channel_id) {
+                return;
+            }
+            let known = match self.previews.messages.get(&message.channel_id) {
+                Some(StoredPreview::Loaded {
+                    message: known,
+                    stale: false,
+                }) => Some(known.clone()),
+                Some(_) => None,
+                None => self
+                    .windows
+                    .is_checked(message.channel_id, message.channel_id.cast())
+                    .then(|| {
+                        self.windows
+                            .message(message.channel_id, message.channel_id.cast())
+                    })
+                    .flatten(),
+            };
+            if known.is_some_and(|known| known.edited_timestamp > message.edited_timestamp) {
+                return;
+            }
         }
         let users = &self.entities.users;
         let mut first = Message::from_wire(message.clone(), &mut |user| known_user(user, users));
         if live && let Some(PostPreview::Loaded(known)) = self.post_preview(message.channel_id) {
             first.reactions = known.own_reactions();
         }
-        self.previews
-            .messages
-            .insert(message.channel_id, Some(Arc::new(first)));
-        self.previews.stale.remove(&message.channel_id);
+        self.previews.messages.insert(
+            message.channel_id,
+            StoredPreview::Loaded {
+                message: Arc::new(first),
+                stale: false,
+            },
+        );
         self.previews.retry.remove(&message.channel_id);
         events.push(StoreEvent::PostPreviewChanged {
             post_id: message.channel_id,
@@ -863,28 +978,52 @@ impl State {
     pub(super) fn update_first_message(
         &mut self,
         update: &MessageUpdate,
+        row_changed: bool,
         events: &mut Vec<StoreEvent>,
     ) {
         if update.id.get() == update.channel_id.get() && self.awaits_answer(update.channel_id) {
             let at = update.edited_timestamp.flatten().map(|at| at.unix_millis());
-            self.previews
-                .edited
-                .entry(update.channel_id)
-                .and_modify(|seen| *seen = seen.zip(at).map(|(seen, at)| seen.max(at)))
-                .or_insert(at);
+            if let Some(flight) = self.previews.in_flight.get_mut(&update.channel_id) {
+                flight.edited = Some(match flight.edited {
+                    Some(seen) => seen.zip(at).map(|(seen, at)| seen.max(at)),
+                    None => at,
+                });
+            }
         }
-        let Some(Some(known)) = self.previews.messages.get(&update.channel_id) else {
+        let Some(known) = self.previews.messages.get(&update.channel_id) else {
+            if update.id.get() == update.channel_id.get()
+                && row_changed
+                && self.forum_of(update.channel_id).is_some()
+            {
+                events.push(StoreEvent::PostPreviewChanged {
+                    post_id: update.channel_id,
+                });
+            }
             return;
         };
-        if known.id != update.id {
+        let StoredPreview::Loaded {
+            message: known,
+            stale,
+        } = known
+        else {
+            return;
+        };
+        let stale = *stale;
+        if known.id != update.id
+            || crate::state::windows::edit_is_newer(known.edited_timestamp, update)
+        {
             return;
         }
         let users = &self.entities.users;
         let next = known.patch(update.clone(), &mut |user| known_user(user, users));
         if next != **known {
-            self.previews
-                .messages
-                .insert(update.channel_id, Some(Arc::new(next)));
+            self.previews.messages.insert(
+                update.channel_id,
+                StoredPreview::Loaded {
+                    message: Arc::new(next),
+                    stale,
+                },
+            );
             events.push(StoreEvent::PostPreviewChanged {
                 post_id: update.channel_id,
             });
@@ -903,16 +1042,16 @@ impl State {
         if id.get() != channel.get() {
             return;
         }
-        if self.awaits_answer(channel) {
-            self.previews
-                .reacted
-                .entry(channel)
-                .or_default()
-                .extend_from_slice(changes);
+        if self.awaits_answer(channel)
+            && let Some(flight) = self.previews.in_flight.get_mut(&channel)
+        {
+            flight.reacted.extend_from_slice(changes);
         }
         let changed = match self.previews.messages.get_mut(&channel) {
-            Some(Some(known)) => known.id == id && reactions::react(known, changes),
-            Some(None) => false,
+            Some(StoredPreview::Loaded { message: known, .. }) => {
+                known.id == id && reactions::react(known, changes)
+            }
+            Some(StoredPreview::Deleted) => false,
             None => row_changed && self.forum_of(channel).is_some(),
         };
         if changed {
@@ -929,8 +1068,9 @@ impl State {
         if message.get() != channel.get() || !self.keeps_first_message(channel) {
             return;
         }
-        self.previews.messages.insert(channel, None);
-        self.previews.stale.remove(&channel);
+        self.previews
+            .messages
+            .insert(channel, StoredPreview::Deleted);
         events.push(StoreEvent::PostPreviewChanged { post_id: channel });
     }
 
@@ -1192,20 +1332,6 @@ impl State {
         self.post_counts.counts.remove(&post);
         self.post_counts.asked.remove(&post);
         self.post_counts.given_up.remove(&post);
-    }
-
-    // After channels left the store other than one by one.
-    pub(super) fn prune_post_counts(&mut self) {
-        let channels = &self.entities.channels;
-        self.post_counts
-            .counts
-            .retain(|post, _| channels.contains_key(post));
-        self.post_counts
-            .asked
-            .retain(|post, _| channels.contains_key(post));
-        self.post_counts
-            .given_up
-            .retain(|post| channels.contains_key(post));
     }
 
     pub(super) fn forget_post_counts(&mut self) {

@@ -18,7 +18,8 @@ final class ExpressionTests {
         list.controller.actions = actions
         list.controller.hoverCard.delay = .milliseconds(20)
         // Other suites' windows can take the key while a screen test run keeps the app active.
-        list.controller.expressionPopout.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil })
+        list.controller.expressionPopout.windows.focus = WindowFocus(
+            makeKey: { _ in }, keyWindow: { nil }, notifications: NotificationCenter())
     }
 
     func show(_ content: String, stickers: [String] = []) {
@@ -317,27 +318,31 @@ final class ExpressionTests {
     }
 
     // The popout has the keyboard while it shows: another window of the app taking the key
-    // closes it, as the app going to the background does; the popout taking it back doesn't.
+    // closes it; the popout taking it back, or another app coming forward, doesn't.
     @Test
     func thePopoutClosesWhenAnotherWindowTakesTheKey() async throws {
         show("hi <:wave:5> there")
         let view = try text()
         let presenter = list.controller.expressionPopout
         var key: NSWindow?
-        presenter.windows.focus = WindowFocus(makeKey: { key = $0 }, keyWindow: { key })
+        let notifications = NotificationCenter()
+        presenter.windows.focus = WindowFocus(
+            makeKey: { key = $0 }, keyWindow: { key }, notifications: notifications)
         let take = { (window: NSWindow) in
             key = window
-            NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+            notifications.post(name: NSWindow.didBecomeKeyNotification, object: window)
         }
         try click(at: try point(at: 3, in: view), in: view)
         let panel = try #require(presenter.windows.panel)
         #expect(key === panel)
 
         take(panel)
+        notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }
         }
         #expect(presenter.windows.panel === panel && presenter.model != nil)
+        notifications.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
 
         take(list.window)
         try await eventually { presenter.windows.panel == nil }
@@ -358,7 +363,8 @@ final class ExpressionTests {
     func showMoreGrowsThePopoutAroundTheItem() async throws {
         let window = list.window
         let presenter = ExpressionPopoutPresenter()
-        presenter.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil })
+        presenter.windows.focus = WindowFocus(
+            makeKey: { _ in }, keyWindow: { nil }, notifications: NotificationCenter())
         final class Hub: ExpressionLookups {
             func emojiSource(emojiId: EmojiId) async throws -> EmojiSource {
                 .guild(guild: SourceGuild(

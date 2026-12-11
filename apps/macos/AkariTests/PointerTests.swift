@@ -359,6 +359,82 @@ struct CursorAreaTests {
 
         #expect(NSCursor.current == .iBeam)
     }
+
+    @Test
+    func changingTheCursorWhileHoveredUpdatesTheLiveCursor() throws {
+        let window = TestWindow.make(size: NSSize(width: 200, height: 100))
+        let content = try #require(window.contentView)
+        let hand = area(.pointingHand, at: NSRect(x: 20, y: 20, width: 60, height: 30), in: content)
+        let unhovered = area(.pointingHand, at: NSRect(x: 110, y: 20, width: 60, height: 30), in: content)
+
+        NSCursor.arrow.set()
+        hand.mouseEntered(with: try event(.mouseEntered, at: NSPoint(x: 40, y: 30), in: window))
+        #expect(NSCursor.current == .pointingHand)
+
+        hand.cursor = .arrow
+        #expect(NSCursor.current == .arrow)
+
+        unhovered.cursor = .iBeam
+        #expect(NSCursor.current == .arrow, "an unhovered area must not replace the live cursor")
+    }
+
+    @Test
+    func removingAHoveredAreaRefreshesTheCursorUnderneath() throws {
+        list.shown()
+        let short = try list.point(of: "short", in: 2)
+        let scroll = list.list.controller.scrollView
+        let over = scroll.convert(short, from: nil)
+        let bar = NSView(frame: NSRect(x: 0, y: over.y - 10, width: scroll.bounds.width, height: 24))
+        scroll.addSubview(bar)
+        let hand = area(.pointingHand, at: bar.bounds, in: bar)
+        let window = list.list.window
+
+        NSCursor.arrow.set()
+        hand.mouseEntered(with: try event(.mouseEntered, at: short, in: window))
+        #expect(NSCursor.current == .pointingHand)
+
+        bar.removeFromSuperview()
+        #expect(NSCursor.current == .iBeam)
+
+        let plainWindow = TestWindow.make(size: NSSize(width: 200, height: 100))
+        let content = try #require(plainWindow.contentView)
+        let lone = area(.pointingHand, at: NSRect(x: 20, y: 20, width: 60, height: 30), in: content)
+        lone.mouseEntered(with: try event(.mouseEntered, at: NSPoint(x: 40, y: 30), in: plainWindow))
+        #expect(NSCursor.current == .pointingHand)
+        lone.removeFromSuperview()
+        #expect(NSCursor.current == .arrow)
+    }
+
+    @Test
+    func clippedPartsOfAnAreaInsideAScrollViewDoNotClaimTheCursor() throws {
+        let window = TestWindow.make(size: NSSize(width: 200, height: 220))
+        let content = try #require(window.contentView)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        let document = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 300))
+        scroll.documentView = document
+        content.addSubview(scroll)
+
+        // Entirely scrolled out above the clip view (window y = 140..170).
+        let offscreen = area(
+            .pointingHand, at: NSRect(x: 20, y: 140, width: 60, height: 30), in: document)
+        // Partially clipped at the top edge of the clip view (visible y = 80..100, clipped y = 100..120).
+        let partial = area(
+            .pointingHand, at: NSRect(x: 110, y: 80, width: 60, height: 40), in: document)
+        window.layoutIfNeeded()
+
+        #expect(CursorArea.cursor(at: NSPoint(x: 40, y: 155), in: window) == .arrow)
+        #expect(CursorArea.cursor(at: NSPoint(x: 130, y: 90), in: window) == .pointingHand)
+        #expect(CursorArea.cursor(at: NSPoint(x: 130, y: 110), in: window) == .arrow)
+
+        // Mutating cursor on a scrolled-out area with stale hoveredAt must not change the live cursor.
+        NSCursor.arrow.set()
+        offscreen.mouseEntered(
+            with: try event(.mouseEntered, at: NSPoint(x: 40, y: 155), in: window))
+        NSCursor.arrow.set()
+        offscreen.cursor = .iBeam
+        #expect(NSCursor.current == .arrow)
+        _ = partial
+    }
 }
 
 // What clicks shows the pointing hand: More Active Threads' rows, the bars over the list.

@@ -20,11 +20,13 @@ extension NSWindow {
     }
 }
 
-/// How a window takes the key and which one has it; tests set both, since a test's app never
-/// becomes active.
+/// How a window takes the key, which one has it, how Akari comes forward and where window
+/// notifications come from; tests set them, since a test's app never becomes active.
 struct WindowFocus {
     var makeKey: @MainActor (NSWindow) -> Void = { $0.makeKey() }
     var keyWindow: @MainActor () -> NSWindow? = { NSApp.isActive ? NSApp.keyWindow : nil }
+    var activate: @MainActor () -> Void = { NSApp.activate() }
+    var notifications: NotificationCenter = .default
 }
 
 extension EnvironmentValues {
@@ -39,9 +41,11 @@ final class ContainerPanel: NSPanel {
     /// which a video's player would otherwise seek with).
     var onKey: (NSEvent) -> Bool = { _ in false }
     private let keyable: Bool
+    let isModal: Bool
 
-    init(keyable: Bool) {
+    init(keyable: Bool, modal: Bool = false) {
         self.keyable = keyable
+        self.isModal = modal
         super.init(
             contentRect: .zero,
             styleMask: keyable ? [.borderless] : [.borderless, .nonactivatingPanel],
@@ -191,16 +195,17 @@ final class PanelHostingView: NSHostingView<AnyView> {
 
 /// A panel, and for the browser the shield under it, attached to the session's window: they move
 /// with it, follow its size (each layout places them), and go when it closes, minimizes, enters
-/// or leaves full screen, or the app goes to the background. A key panel also goes when another
-/// window of the app takes the key: not one it raised (a child, a sheet), nor another key panel
-/// over the same window (a question asked over it).
+/// or leaves full screen. They stay while another app is active, and the press on the shield that
+/// brings Akari back does only that. A key panel also goes when another window of the app takes
+/// the key: not one it raised (a child, a sheet), nor a modal panel over the same window (a
+/// question asked over it).
 @MainActor
 final class ChildWindows {
     private(set) var panel: ContainerPanel?
     private(set) var shield: ShieldWindow?
     private weak var parent: NSWindow?
     private var host: PanelHostingView?
-    private var observers: [NSObjectProtocol] = []
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private let keyable: Bool
     /// VoiceOver's name for the panel, a dialog.
     var label: String?
@@ -214,6 +219,8 @@ final class ChildWindows {
     var focus = WindowFocus()
     // Another window took the key: the panel's closing leaves it there.
     private var keyLeft = false
+    // As far as the panel knows: it opens on the user's action.
+    private var appActive = true
 
     init(keyable: Bool) {
         self.keyable = keyable
@@ -229,8 +236,6 @@ final class ChildWindows {
         } else {
             open(content, in: parent, dimmed: dimmed)
         }
-        panel?.appearance = parent.effectiveAppearance
-        shield?.appearance = parent.effectiveAppearance
         var frame = frame
         if fitsWidth, let host {
             frame.size.width = host.fittingSize.width
@@ -246,7 +251,8 @@ final class ChildWindows {
 
     private func open(_ content: AnyView, in parent: NSWindow, dimmed: Bool) {
         self.parent = parent
-        let panel = ContainerPanel(keyable: keyable)
+        let panel = ContainerPanel(keyable: keyable, modal: dimmed)
+        panel.appearanceSource = parent
         let host = PanelHostingView(rootView: content)
         panel.contentView = host
         panel.onEscape = { [weak self] in self?.onClose() }
@@ -257,7 +263,8 @@ final class ChildWindows {
         var below: NSWindow = parent
         if keyable {
             let shield = ShieldWindow(dimmed: dimmed)
-            shield.onPress = { [weak self] in self?.onClose() }
+            shield.appearanceSource = parent
+            shield.onPress = { [weak self] in self?.pressed() }
             shield.setFrame(parent.frame, display: false)
             parent.addChildWindow(shield, ordered: .above)
             self.shield = shield
@@ -274,6 +281,7 @@ final class ChildWindows {
 
     private func watch(_ parent: NSWindow) {
         let center = NotificationCenter.default
+        let appNotifications = focus.notifications
         let closing = { [weak self] (_: Notification) in
             MainActor.assumeIsolated {
                 guard let self, self.panel != nil else {
@@ -288,19 +296,41 @@ final class ChildWindows {
             NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification,
         ] {
             observers.append(
-                center.addObserver(forName: name, object: parent, queue: nil, using: closing))
+                (center, center.addObserver(forName: name, object: parent, queue: nil, using: closing)))
         }
-        observers.append(
-            center.addObserver(
-                forName: NSApplication.didResignActiveNotification, object: nil, queue: nil,
-                using: closing))
+        appActive = true
+        for (name, active) in [
+            (NSApplication.didResignActiveNotification, false),
+            (NSApplication.didBecomeActiveNotification, true),
+        ] {
+            observers.append(
+                (
+                    appNotifications,
+                    appNotifications.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                        MainActor.assumeIsolated { self?.appActive = active }
+                    }
+                ))
+        }
         if keyable {
             observers.append(
-                center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: nil) {
-                    [weak self] _ in
-                    // Which window has the key is settled after the notification.
-                    DispatchQueue.main.async { [weak self] in self?.keyMoved() }
-                })
+                (
+                    appNotifications,
+                    appNotifications.addObserver(
+                        forName: NSWindow.didBecomeKeyNotification, object: nil, queue: nil
+                    ) { [weak self] _ in
+                        // Which window has the key is settled after the notification.
+                        DispatchQueue.main.async { [weak self] in self?.keyMoved() }
+                    }
+                ))
+        }
+    }
+
+    // The official window takes no first click: the press that brings Akari back does only that.
+    private func pressed() {
+        if appActive {
+            onClose()
+        } else {
+            focus.activate()
         }
     }
 
@@ -323,13 +353,14 @@ final class ChildWindows {
             }
             raised = window.parent ?? window.sheetParent
         }
-        return key is ContainerPanel && key.canBecomeKey && key.isFamily(of: parent)
+        return (key as? ContainerPanel)?.isModal == true && key.canBecomeKey
+            && key.isFamily(of: parent)
     }
 
     /// Takes the windows away; `refocus` gives the session's window the key back.
     func tearDown(refocus: Bool) {
-        for observer in observers {
-            NotificationCenter.default.removeObserver(observer)
+        for (center, observer) in observers {
+            center.removeObserver(observer)
         }
         observers = []
         if let panel {

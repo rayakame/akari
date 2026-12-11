@@ -5,7 +5,9 @@ use super::convert::Intern;
 use super::events::StoreEvent;
 use super::types::{Message, User};
 use crate::gateway::MessageUpdate;
-use crate::model::{self, ChannelId, MessageId, MessageReferenceType, MessageType, UserId};
+use crate::model::{
+    self, ChannelId, MessageId, MessageReferenceType, MessageType, Timestamp, UserId,
+};
 
 // The official client's ReferencedMessageStore keeps this many per channel.
 const LIMIT: usize = 100;
@@ -136,6 +138,7 @@ impl Message {
 #[cfg_attr(test, derive(PartialEq))]
 struct Slot {
     target: ReplyTarget,
+    edited_timestamp: Option<Timestamp>,
     // When a reply or the message itself last fed it; the oldest go first.
     fed: u64,
 }
@@ -175,6 +178,7 @@ impl ReplyTargets {
             .entry(id)
             .or_insert(Slot {
                 target: ReplyTarget::NotLoaded,
+                edited_timestamp: None,
                 fed: 0,
             })
             .fed = self.feeds;
@@ -185,8 +189,22 @@ impl ReplyTargets {
         channel: ChannelId,
         id: MessageId,
         target: ReplyTarget,
+        edited_timestamp: Option<Timestamp>,
         events: &mut Vec<StoreEvent>,
     ) {
+        if matches!(target, ReplyTarget::Loaded(_))
+            && let Some(existing) = self
+                .channels
+                .get_mut(&channel)
+                .and_then(|targets| targets.get_mut(&id))
+            && matches!(existing.target, ReplyTarget::Loaded(_))
+            && let Some(shown) = existing.edited_timestamp
+            && edited_timestamp.is_none_or(|edit| shown > edit)
+        {
+            self.feeds += 1;
+            existing.fed = self.feeds;
+            return;
+        }
         if self.get(channel, id) != target {
             events.push(StoreEvent::ReplyTargetChanged {
                 channel_id: channel,
@@ -198,6 +216,7 @@ impl ReplyTargets {
             id,
             Slot {
                 target,
+                edited_timestamp,
                 fed: self.feeds,
             },
         );
@@ -210,6 +229,7 @@ impl ReplyTargets {
                 message.channel_id,
                 message.id,
                 ReplyTarget::Loaded(preview),
+                message.edited_timestamp,
                 events,
             );
         }
@@ -221,23 +241,37 @@ impl ReplyTargets {
         intern: Intern<'_>,
         events: &mut Vec<StoreEvent>,
     ) {
-        let ReplyTarget::Loaded(known) = self.get(update.channel_id, update.id) else {
+        let Some(slot) = self
+            .channels
+            .get(&update.channel_id)
+            .and_then(|targets| targets.get(&update.id))
+        else {
             return;
         };
-        let next = known.patch(update, intern);
-        if next == *known {
+        let ReplyTarget::Loaded(known) = &slot.target else {
             return;
+        };
+        match (update.edited_timestamp, slot.edited_timestamp) {
+            (Some(Some(edit)), Some(shown)) if shown > edit => return,
+            (Some(None), Some(_)) => return,
+            _ => {}
         }
-        let slot = self
+        let next = known.patch(update, intern);
+        let next_edited = update.edited_timestamp.unwrap_or(slot.edited_timestamp);
+        let changed = next != **known;
+        if let Some(slot) = self
             .channels
             .get_mut(&update.channel_id)
-            .and_then(|targets| targets.get_mut(&update.id));
-        if let Some(slot) = slot {
-            slot.target = ReplyTarget::Loaded(Arc::new(next));
-            events.push(StoreEvent::ReplyTargetChanged {
-                channel_id: update.channel_id,
-                target_id: update.id,
-            });
+            .and_then(|targets| targets.get_mut(&update.id))
+        {
+            slot.edited_timestamp = next_edited;
+            if changed {
+                slot.target = ReplyTarget::Loaded(Arc::new(next));
+                events.push(StoreEvent::ReplyTargetChanged {
+                    channel_id: update.channel_id,
+                    target_id: update.id,
+                });
+            }
         }
     }
 
@@ -255,6 +289,7 @@ impl ReplyTargets {
             && slot.target != ReplyTarget::Deleted
         {
             slot.target = ReplyTarget::Deleted;
+            slot.edited_timestamp = None;
             events.push(StoreEvent::ReplyTargetChanged {
                 channel_id: channel,
                 target_id: id,
@@ -289,7 +324,9 @@ impl ReplyTargets {
                 .filter(|(id, _)| !named(**id))
                 .map(|(id, slot)| (slot.fed, *id))
                 .collect();
-            loose.sort_unstable();
+            if loose.len() > excess {
+                loose.sort_unstable();
+            }
             for (_, id) in loose.into_iter().take(excess) {
                 targets.remove(&id);
             }
@@ -301,5 +338,244 @@ impl ReplyTargets {
 
     pub(crate) fn drop_channel(&mut self, channel: ChannelId) {
         self.channels.remove(&channel);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    use super::*;
+    use crate::state::types::{Delivery, Discriminator};
+
+    const CHANNELS: [u64; 2] = [10, 20];
+    const IDS: [u64; 6] = [1, 2, 3, 4, 5, 6];
+
+    fn author() -> Arc<User> {
+        Arc::new(User {
+            id: UserId::new(1),
+            username: "ann".into(),
+            global_name: None,
+            discriminator: Discriminator::Migrated,
+            avatar: None,
+            bot: false,
+            system: false,
+            public_flags: 0,
+        })
+    }
+
+    fn ts(v: u8) -> Timestamp {
+        serde_json::from_value(json!(format!("2026-11-15T12:00:{v:02}+00:00")))
+            .expect("valid timestamp")
+    }
+
+    fn preview(text: u8, edited: bool) -> Arc<ReplyPreview> {
+        Arc::new(ReplyPreview {
+            kind: MessageType::Default,
+            author: author(),
+            webhook: false,
+            content: format!("m{text}").into(),
+            edited,
+            flags: 0,
+            has_attachments: false,
+            has_embeds: false,
+            has_sticker: false,
+            forwarded: false,
+        })
+    }
+
+    fn message(channel: ChannelId, id: MessageId, text: u8, edited: Option<Timestamp>) -> Message {
+        Message {
+            id,
+            channel_id: channel,
+            kind: MessageType::Default,
+            author: author(),
+            webhook_id: None,
+            content: format!("m{text}").into(),
+            timestamp: ts(0),
+            edited_timestamp: edited,
+            flags: 0,
+            pinned: false,
+            tts: false,
+            mention_everyone: false,
+            mentions: Box::default(),
+            mention_roles: Box::default(),
+            attachments: Box::default(),
+            embeds: Box::default(),
+            stickers: Box::default(),
+            reactions: None,
+            reference: None,
+            delivery: Delivery::Sent,
+            system: None,
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    enum SetKind {
+        Loaded(u8, Option<u8>),
+        Deleted,
+        NotLoaded,
+    }
+
+    #[derive(Debug, Clone)]
+    enum Op {
+        Name(u8, u8),
+        Set(u8, u8, SetKind),
+        Arrived(u8, u8, u8, Option<u8>),
+        Trim { ch: u8, limit: usize, pinned: u8 },
+        Prune { ch: u8, pinned: u8 },
+        DropChannel(u8),
+    }
+
+    fn op_strategy() -> impl Strategy<Value = Op> {
+        let ch = 0u8..2;
+        let id = 0u8..6;
+        let text = 0u8..5;
+        let opt_ts = prop::option::of(0u8..6);
+        let set_kind = prop_oneof![
+            (text.clone(), opt_ts.clone()).prop_map(|(t, e)| SetKind::Loaded(t, e)),
+            Just(SetKind::Deleted),
+            Just(SetKind::NotLoaded),
+        ];
+        prop_oneof![
+            (ch.clone(), id.clone()).prop_map(|(c, i)| Op::Name(c, i)),
+            (ch.clone(), id.clone(), set_kind).prop_map(|(c, i, k)| Op::Set(c, i, k)),
+            (ch.clone(), id, text, opt_ts).prop_map(|(c, i, t, e)| Op::Arrived(c, i, t, e)),
+            (ch.clone(), 0usize..5, any::<u8>()).prop_map(|(ch, limit, pinned)| Op::Trim {
+                ch,
+                limit,
+                pinned
+            }),
+            (ch.clone(), any::<u8>()).prop_map(|(ch, pinned)| Op::Prune { ch, pinned }),
+            ch.prop_map(Op::DropChannel),
+        ]
+    }
+
+    fn pinned_ids(pinned: u8) -> BTreeSet<MessageId> {
+        IDS.iter()
+            .enumerate()
+            .filter(|(idx, _)| (pinned & (1 << idx)) != 0)
+            .map(|(_, &raw)| MessageId::new(raw))
+            .collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 512,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn reply_targets_state_machine_invariants(ops in prop::collection::vec(op_strategy(), 1..80)) {
+            let mut targets = ReplyTargets::default();
+            // When a reply or the message itself last fed each target.
+            let mut model_fed: BTreeMap<(ChannelId, MessageId), u64> = BTreeMap::new();
+            let mut feed_clock = 0u64;
+
+            for op in ops {
+                let mut events = Vec::new();
+                match op {
+                    Op::Name(c, i) => {
+                        let ch = ChannelId::new(CHANNELS[usize::from(c)]);
+                        let mid = MessageId::new(IDS[usize::from(i)]);
+                        targets.name(ch, mid);
+                        feed_clock += 1;
+                        model_fed.insert((ch, mid), feed_clock);
+                    }
+                    Op::Set(c, i, kind) => {
+                        let ch = ChannelId::new(CHANNELS[usize::from(c)]);
+                        let mid = MessageId::new(IDS[usize::from(i)]);
+                        let (target, edited) = match kind {
+                            SetKind::Loaded(t, e) => {
+                                let edited = e.map(ts);
+                                (ReplyTarget::Loaded(preview(t, edited.is_some())), edited)
+                            }
+                            SetKind::Deleted => (ReplyTarget::Deleted, None),
+                            SetKind::NotLoaded => (ReplyTarget::NotLoaded, None),
+                        };
+                        targets.set(ch, mid, target, edited, &mut events);
+                        feed_clock += 1;
+                        model_fed.insert((ch, mid), feed_clock);
+                    }
+                    Op::Arrived(c, i, t, e) => {
+                        let ch = ChannelId::new(CHANNELS[usize::from(c)]);
+                        let mid = MessageId::new(IDS[usize::from(i)]);
+                        let had = targets.has(ch, mid);
+                        targets.arrived(&message(ch, mid, t, e.map(ts)), &mut events);
+                        prop_assert_eq!(targets.has(ch, mid), had);
+                        if had {
+                            feed_clock += 1;
+                            model_fed.insert((ch, mid), feed_clock);
+                        }
+                    }
+                    Op::Trim { ch: c, limit, pinned } => {
+                        let ch = ChannelId::new(CHANNELS[usize::from(c)]);
+                        let pinned_set = pinned_ids(pinned);
+                        let present_before: Vec<(u64, MessageId)> = IDS
+                            .iter()
+                            .map(|&raw| MessageId::new(raw))
+                            .filter(|mid| targets.has(ch, *mid))
+                            .map(|mid| (model_fed[&(ch, mid)], mid))
+                            .collect();
+                        let pinned_present = present_before
+                            .iter()
+                            .filter(|(_, mid)| pinned_set.contains(mid))
+                            .count();
+                        targets.keep(ch, limit, |mid| pinned_set.contains(&mid));
+                        for &(_, mid) in &present_before {
+                            if pinned_set.contains(&mid) {
+                                prop_assert!(targets.has(ch, mid));
+                            }
+                        }
+                        prop_assert!(targets.len(ch) <= limit.max(pinned_present));
+                        // The least recently fed loose targets go first.
+                        let mut max_evicted_fed = 0u64;
+                        let mut min_kept_loose_fed = u64::MAX;
+                        for &(fed, mid) in &present_before {
+                            if !pinned_set.contains(&mid) {
+                                if targets.has(ch, mid) {
+                                    min_kept_loose_fed = min_kept_loose_fed.min(fed);
+                                } else {
+                                    max_evicted_fed = max_evicted_fed.max(fed);
+                                    model_fed.remove(&(ch, mid));
+                                }
+                            }
+                        }
+                        prop_assert!(max_evicted_fed <= min_kept_loose_fed);
+                    }
+                    Op::Prune { ch: c, pinned } => {
+                        let ch = ChannelId::new(CHANNELS[usize::from(c)]);
+                        let pinned_set = pinned_ids(pinned);
+                        let present_before: Vec<MessageId> = IDS
+                            .iter()
+                            .map(|&raw| MessageId::new(raw))
+                            .filter(|mid| targets.has(ch, *mid))
+                            .collect();
+                        targets.prune(ch, |mid| pinned_set.contains(&mid));
+                        for mid in present_before {
+                            let expected = pinned_set.contains(&mid);
+                            prop_assert_eq!(targets.has(ch, mid), expected);
+                            if !expected {
+                                model_fed.remove(&(ch, mid));
+                            }
+                        }
+                        if targets.len(ch) == 0 {
+                            prop_assert!(!targets.channels.contains_key(&ch));
+                        }
+                    }
+                    Op::DropChannel(c) => {
+                        let ch = ChannelId::new(CHANNELS[usize::from(c)]);
+                        targets.drop_channel(ch);
+                        prop_assert_eq!(targets.len(ch), 0);
+                        prop_assert!(!targets.channels.contains_key(&ch));
+                        model_fed.retain(|(kch, _), _| *kch != ch);
+                    }
+                }
+            }
+        }
     }
 }

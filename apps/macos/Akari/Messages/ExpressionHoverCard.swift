@@ -92,7 +92,7 @@ final class ExpressionHoverCard {
                 .environment(\.windowFocused, focused))
         let panel = self.panel ?? Self.makePanel()
         panel.contentView = host
-        panel.appearance = window.effectiveAppearance
+        panel.appearanceSource = window
         let frame = place.frame
         panel.setFrame(
             NSRect(

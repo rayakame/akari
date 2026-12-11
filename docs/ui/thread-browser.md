@@ -36,10 +36,11 @@ shadow*). A click outside it, Escape,
   the modal. Every mouse event outside the browser goes to the shield, the window server sends
   nothing to the covered window, and a press on the shield closes the browser and goes no further,
   whichever button; the shield shows the arrow and swallows the wheel. Both follow the window's
-  size; entering or leaving full screen, minimizing or closing the window, the app going to the
-  background and another of the app's windows taking the key (the session's own after ⌘`, a
-  sheet on it, another window) close the browser, as do Escape, the X, a row, and another
-  channel or server.
+  size; entering or leaving full screen, minimizing or closing the window and another of the
+  app's windows taking the key (the session's own after ⌘`, a sheet on it, another window) close
+  the browser, as do Escape, the X, a row, and another channel or server. Another app coming
+  forward leaves it open, as Discord's, and the press on the shield that brings Akari back does
+  only that.
   This departs from Discord in two details (D126): both close on the press, any button (Discord's
   popout on the release, its modal on a left click), and the window's buttons and title bar are
   under the shield while either shows. A window the browser raised itself (a child, a sheet) or
@@ -184,5 +185,5 @@ group, not a dialog: no focus lock, nothing focused.
 a borderless panel of its own beside the row, attached to the session's window, without a shield
 and never key (the list keeps its hover and the composer its focus); it takes its first click,
 shows the pointing hand over its rows and "See All" (from its own tracking, as a window that's
-never key gets no cursor rects), and goes with the app going to the background or the window
-closing, too.*
+never key gets no cursor rects), and goes with the window closing, too; another app coming
+forward leaves it.*

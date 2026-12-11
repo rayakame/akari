@@ -1,5 +1,5 @@
 use super::types::{Channel, Guild, Member};
-use crate::model::{Permissions, UserId};
+use crate::model::{ChannelType, Permissions, UserId};
 
 #[cfg(test)]
 thread_local! {
@@ -51,9 +51,9 @@ fn timed_out(member: &Member, now_millis: i64) -> bool {
 
 // A timeout or AutoMod's quarantine, which the owner and administrators are exempt from.
 pub(crate) fn silenced(guild: &Guild, user: UserId, member: &Member, now_millis: i64) -> bool {
-    guild.owner_id != Some(user)
+    (member.flags & QUARANTINED != 0 || timed_out(member, now_millis))
+        && guild.owner_id != Some(user)
         && !granted(guild, member).contains(Permissions::ADMINISTRATOR)
-        && (member.flags & QUARANTINED != 0 || timed_out(member, now_millis))
 }
 
 // A thread passes its parent, whose overwrites it inherits. In a thread, SEND_MESSAGES
@@ -105,6 +105,12 @@ pub(crate) fn compute(
     }
 
     if channel.is_thread() {
+        if channel.kind == ChannelType::PrivateThread
+            && !channel.thread.as_deref().is_some_and(|info| info.joined())
+            && !permissions.contains(Permissions::MANAGE_THREADS)
+        {
+            return Permissions::NONE;
+        }
         permissions &= !Permissions::SEND_MESSAGES;
         let locked = channel.thread.as_deref().is_some_and(|info| info.locked)
             && !permissions.contains(Permissions::MANAGE_THREADS);
@@ -567,6 +573,70 @@ mod tests {
         assert_eq!(
             of(&guild, &member(&[ROLE_A]), &channel(Vec::new())),
             VIEW | SEND
+        );
+    }
+
+    #[test]
+    fn an_unjoined_private_thread_grants_no_permissions_without_manage_threads() {
+        let parent = channel(Vec::new());
+        let mut private = thread();
+        private.kind = ChannelType::PrivateThread;
+        private.thread.as_mut().unwrap().member = None;
+
+        let guild_plain = guild(
+            VIEW | HISTORY | Permissions::SEND_MESSAGES_IN_THREADS,
+            &[(ROLE_A, Permissions::MANAGE_THREADS)],
+        );
+        // Plain unjoined member: NONE.
+        assert_eq!(
+            compute(
+                &guild_plain,
+                Snowflake::new(USER),
+                &member(&[]),
+                &private,
+                Some(&parent),
+                0
+            ),
+            Permissions::NONE
+        );
+        // Unjoined moderator with MANAGE_THREADS: can view and send.
+        assert!(
+            compute(
+                &guild_plain,
+                Snowflake::new(USER),
+                &member(&[ROLE_A]),
+                &private,
+                Some(&parent),
+                0
+            )
+            .contains(VIEW | SEND)
+        );
+        // Timed-out moderator loses MANAGE_THREADS and therefore loses access to unjoined private thread.
+        let mut timed_out_mod = member(&[ROLE_A]);
+        timed_out_mod.communication_disabled_until = Some(noon());
+        assert_eq!(
+            compute(
+                &guild_plain,
+                Snowflake::new(USER),
+                &timed_out_mod,
+                &private,
+                Some(&parent),
+                noon().unix_millis() - HOUR
+            ),
+            Permissions::NONE
+        );
+        // Joined plain member keeps normal thread permissions.
+        private.thread.as_mut().unwrap().member = Some(ThreadMembership::default());
+        assert!(
+            compute(
+                &guild_plain,
+                Snowflake::new(USER),
+                &member(&[]),
+                &private,
+                Some(&parent),
+                0
+            )
+            .contains(VIEW | SEND)
         );
     }
 }

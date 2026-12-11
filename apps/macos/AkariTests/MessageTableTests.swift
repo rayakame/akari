@@ -57,6 +57,7 @@ struct MessageTableTests {
     let restingInset = ComposerStatus.height
     let table = CountingTableView()
     let pointer = Pointer()
+    let notifications: NotificationCenter
     let controller: MessageTableController
     let window: NSWindow
 
@@ -66,11 +67,14 @@ struct MessageTableTests {
 
     init(
         onScreen: @escaping @MainActor (NSWindow) -> Bool,
-        now: @escaping () -> Date = { berlinTime(2026, 10, 10, 15, 0) }
+        now: @escaping () -> Date = { berlinTime(2026, 10, 10, 15, 0) },
+        notifications: NotificationCenter = .default
     ) {
+        self.notifications = notifications
         controller = MessageTableController(
             tableView: table, calendar: { berlin }, now: now,
-            pointer: { [pointer] in pointer.location }, onScreen: onScreen)
+            pointer: { [pointer] in pointer.location }, notifications: notifications,
+            onScreen: onScreen)
         controller.liveScrollQuiet = Self.noQuietTime
         window = TestWindow.make(size: NSSize(width: 600, height: 400), style: [.titled, .resizable])
         window.contentView = controller.scrollView
@@ -531,6 +535,25 @@ struct MessageTableTests {
 
         pointer.location = at(table.bounds.maxX - 8, rect.minY + 30)
         controller.pointerMoved()
+        #expect(hoveredRows.isEmpty)
+    }
+
+    @Test
+    func aCoveredRowIsntHovered() throws {
+        show([row(1, at: noon), row(2, by: author(2), at: noon + 30)])
+        let targetRow = index(of: 2)
+        let targetCell = try #require(cell(at: targetRow) as? MessageCell)
+        let content = try #require(window.contentView)
+        let overlay = NSView(frame: targetCell.convert(targetCell.box, to: content))
+        content.addSubview(overlay)
+        defer { overlay.removeFromSuperview() }
+
+        let center = overlay.convert(
+            NSPoint(x: overlay.bounds.midX, y: overlay.bounds.midY), to: nil)
+        pointer.location = center
+        controller.pointerMoved()
+
+        #expect(!targetCell.isHovered)
         #expect(hoveredRows.isEmpty)
     }
 
@@ -2285,5 +2308,36 @@ struct MessageTableTests {
         try #require(buttons(in: placeholders).first { $0.title == "Try again" }).performClick(nil)
 
         #expect(actions.calls == ["latest"])
+    }
+
+    @Test
+    func scrollingAHoveredRowIntoPreparedOffscreenClearsItsHover() throws {
+        show(messages(60, longText: true))
+        let visible = table.rows(in: table.visibleRect)
+        let targetRow = visible.location
+        let cell = try #require(
+            table.view(atColumn: 0, row: targetRow, makeIfNecessary: false) as? MessageCell)
+
+        let boxInTable = cell.convert(cell.box, to: table)
+        pointer.location = table.convert(NSPoint(x: boxInTable.midX, y: boxInTable.midY), to: nil)
+        controller.pointerMoved()
+        #expect(cell.isHovered)
+
+        // Out of sight, but still one of the rows AppKit keeps prepared.
+        let rect = table.rect(ofRow: targetRow)
+        clip.scroll(to: NSPoint(x: 0, y: rect.maxY + 8))
+        controller.scrollView.reflectScrolledClipView(clip)
+        window.layoutIfNeeded()
+
+        #expect(!NSLocationInRange(targetRow, table.rows(in: table.visibleRect)))
+        var stillAvailable = false
+        table.enumerateAvailableRowViews { _, idx in
+            if idx == targetRow { stillAvailable = true }
+        }
+        #expect(stillAvailable, "row should stay in prepared offscreen rows")
+
+        pointer.location = nil
+        controller.pointerMoved()
+        #expect(!cell.isHovered)
     }
 }

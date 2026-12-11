@@ -513,6 +513,27 @@ final class PreviewLineTests {
         #expect(ForumCardMessage.fading(of: message("look <:pog:5>")).string == "look :pog:")
     }
 
+    // Clearing or replacing a hidden line drops its emoji layers at once so reused cells do not
+    // hold cached images or reload them when re-added to a window.
+    @Test
+    func clearingWhileHiddenDropsEmojiLayersWithoutLayout() async throws {
+        let source = try red()
+        let view = shown("<:pog:5>", source: source)
+        try await eventually {
+            view.layoutSubtreeIfNeeded()
+            return view.emojiViews.first?.hasImage == true
+        }
+        let asksBeforeClear = source.requests.withLock(\.count)
+
+        view.isHidden = true
+        view.text = NSAttributedString()
+        #expect(view.emojiViews.isEmpty)
+
+        view.removeFromSuperview()
+        window.contentView?.addSubview(view)
+        #expect(source.requests.withLock(\.count) == asksBeforeClear)
+    }
+
     static func find<View: NSView>(_ kind: View.Type, in view: NSView) -> View? {
         if let found = view as? View {
             return found

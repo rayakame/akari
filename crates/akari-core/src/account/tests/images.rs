@@ -296,25 +296,90 @@ async fn the_last_waiter_gone_cancels_the_download() {
     assert_eq!(requests.len(), 2, "a new download, not the cancelled one");
 }
 
-// Notes when each image request arrived.
-#[derive(Clone, Default)]
-struct Arrivals(Arc<Mutex<Vec<String>>>);
+// Holds each request until the test releases it, counting how many are held at once.
+struct ConcurrencyGate {
+    in_flight: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
+    arrived: std::sync::atomic::AtomicUsize,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Semaphore,
+}
 
-impl Respond for Arrivals {
-    fn respond(&self, request: &Request) -> ResponseTemplate {
-        self.0.lock().unwrap().push(request.url.path().to_owned());
-        webp(80).set_delay(Duration::from_secs(1))
+impl ConcurrencyGate {
+    fn new() -> Self {
+        Self {
+            in_flight: std::sync::atomic::AtomicUsize::new(0),
+            peak: std::sync::atomic::AtomicUsize::new(0),
+            arrived: std::sync::atomic::AtomicUsize::new(0),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Semaphore::new(0),
+        }
+    }
+
+    async fn wait_arrived(&self, target: usize) {
+        use std::sync::atomic::Ordering;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let notified = self.entered.notified();
+                if self.arrived.load(Ordering::SeqCst) >= target {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("expected {target} requests to arrive"));
     }
 }
 
 #[tokio::test]
 async fn at_most_eight_downloads_run_at_once() {
-    let online = connected().await;
-    let arrivals = Arrivals::default();
-    Mock::given(method("GET"))
-        .respond_with(arrivals.clone())
-        .mount(&online.server)
-        .await;
+    use std::sync::atomic::Ordering;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let gate = Arc::new(ConcurrencyGate::new());
+    let body = webp_bytes(80, 80, false);
+    let response = {
+        let mut raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        raw.extend_from_slice(&body);
+        Arc::new(raw)
+    };
+    let server = {
+        let gate = gate.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let gate = gate.clone();
+                let response = response.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0_u8; 512];
+                    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let now = gate.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    gate.peak.fetch_max(now, Ordering::SeqCst);
+                    gate.arrived.fetch_add(1, Ordering::SeqCst);
+                    gate.entered.notify_waiters();
+
+                    let _permit = gate.release.acquire().await.unwrap();
+                    gate.in_flight.fetch_sub(1, Ordering::SeqCst);
+                    let _ = stream.write_all(&response).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        })
+    };
+
+    let online = connected_with(Some(format!("http://{addr}")), TempDir::new()).await;
     let account = Arc::new(online.account);
     let keys: Vec<ImageKey> = (0..20)
         .map(|n| ImageKey::Avatar {
@@ -332,20 +397,32 @@ async fn at_most_eight_downloads_run_at_once() {
         })
     };
 
-    // Counted as soon as the first arrives, a second before any answer lets a ninth start.
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while arrivals.0.lock().unwrap().is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("no download started");
-    let early = arrivals.0.lock().unwrap().len();
-    let answers = all.await.unwrap();
+    gate.wait_arrived(8).await;
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(gate.arrived.load(Ordering::SeqCst), 8);
+    assert_eq!(gate.in_flight.load(Ordering::SeqCst), 8);
+    assert_eq!(gate.peak.load(Ordering::SeqCst), 8);
 
-    assert!((1..=8).contains(&early), "{early} before any answered");
+    // Release one slot at a time so each completion hands off to exactly one queued download.
+    for expected in 9..=20 {
+        gate.release.add_permits(1);
+        gate.wait_arrived(expected).await;
+        assert_eq!(
+            gate.peak.load(Ordering::SeqCst),
+            8,
+            "concurrency exceeded 8 at arrival {expected}"
+        );
+    }
+
+    gate.release.add_permits(8);
+    let answers = all.await.unwrap();
+    server.abort();
+
     assert!(answers.iter().all(Result::is_ok));
-    assert_eq!(arrivals.0.lock().unwrap().len(), 20);
+    assert_eq!(gate.arrived.load(Ordering::SeqCst), 20);
+    assert_eq!(gate.peak.load(Ordering::SeqCst), 8);
 }
 
 #[tokio::test]
@@ -948,6 +1025,64 @@ async fn an_embeds_video_gives_its_still_and_its_copy() {
         asked[0].url
     );
     assert_eq!(online.account.original_url(&key).await.unwrap(), video);
+}
+
+#[tokio::test]
+async fn original_url_rejects_non_http_schemes_for_embeds_and_attachments() {
+    let online = connected().await;
+    let proxy = format!("{}/external/sig/https/example.com/card.png", online.uri());
+    load_message(&online, |message| {
+        message["attachments"] = json!([
+            {
+                "id": ATTACHMENT.to_string(),
+                "filename": "report.pdf",
+                "size": 128,
+                "url": "file:///etc/passwd",
+                "proxy_url": "file:///etc/passwd",
+            },
+            {
+                "id": (ATTACHMENT + 1).to_string(),
+                "filename": "other.pdf",
+                "size": 128,
+                "url": "https://evil.example/attachments/1/2/other.pdf",
+                "proxy_url": "https://evil.example/attachments/1/2/other.pdf",
+            },
+        ]);
+        message["embeds"] = json!([{
+            "type": "image",
+            "image": {
+                "url": "file:///etc/passwd",
+                "proxy_url": proxy,
+                "width": 640,
+                "height": 360,
+            },
+        }]);
+    })
+    .await;
+
+    let embed_key = ImageKey::EmbedMedia {
+        channel: general(),
+        message: Snowflake::new(MESSAGE),
+        embed: 0,
+        slot: EmbedSlot::Image,
+    };
+    let untrusted_attachment = ImageKey::Attachment {
+        channel: general(),
+        message: Snowflake::new(MESSAGE),
+        id: Snowflake::new(ATTACHMENT + 1),
+    };
+    assert_eq!(
+        online.account.original_url(&embed_key).await,
+        Err(ImageError::Unsupported)
+    );
+    assert_eq!(
+        online.account.original_url(&attachment_key()).await,
+        Err(ImageError::Unsupported)
+    );
+    assert_eq!(
+        online.account.original_url(&untrusted_attachment).await,
+        Err(ImageError::Unsupported)
+    );
 }
 
 #[tokio::test]

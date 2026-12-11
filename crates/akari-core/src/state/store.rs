@@ -1436,10 +1436,10 @@ impl Store {
     }
 
     /// Whether the channel has a pin newer than the one the user last acknowledged: the dot
-    /// on the header's pins button. Never for a muted channel, a thread the user hasn't
-    /// joined or that is archived, or a Server Guide resource channel. `PinsUnreadChanged`
-    /// says when a pin, an acknowledgement, an archive or the channel's flags changed it; a
-    /// mute or a join comes with `GuildSettingsChanged` or `ChannelUpdated`.
+    /// on the header's pins button. Never for a muted channel, a message-request or spam DM, a
+    /// thread the user hasn't joined or that is archived, or a Server Guide resource channel.
+    /// `PinsUnreadChanged` says when a pin, an acknowledgement, an archive or the channel's flags
+    /// changed it; a mute or a join comes with `GuildSettingsChanged` or `ChannelUpdated`.
     pub fn pins_unread(&self, channel: ChannelId) -> bool {
         let now = Timestamp::from_unix_millis(self.now_millis());
         self.read(|inner| inner.state.pins_unread(channel, now))

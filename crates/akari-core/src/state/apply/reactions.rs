@@ -12,7 +12,7 @@ impl State {
     pub(crate) fn reactions(&self, channel: ChannelId, id: MessageId) -> Arc<[Reaction]> {
         self.windows
             .message(channel, id)
-            .or_else(|| self.windows.shown(channel, id))
+            .or_else(|| self.windows.starter_of(channel, id))
             .or_else(|| self.preview_message(channel, id))
             .or_else(|| {
                 self.latest
