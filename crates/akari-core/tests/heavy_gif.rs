@@ -186,6 +186,7 @@ async fn a_gif_the_proxy_makes_too_heavy_plays() {
             .await;
     }
     let directory = std::env::temp_dir().join(format!("akari-heavy-gif-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
     let endpoints = Endpoints {
         gateway: "ws://127.0.0.1:9/".to_owned(),
         api: format!("{}/api/v9/", cdn.uri()),

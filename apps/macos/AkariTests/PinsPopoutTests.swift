@@ -231,17 +231,19 @@ final class PinsPopoutTests {
     func click(_ rect: NSRect, in view: ShownView) async throws {
         try settleEvents(in: view.window)
         let location = view.host.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            view.window.sendEvent(
-                try #require(
-                    NSEvent.mouseEvent(
-                        with: type, location: location, modifierFlags: [],
-                        timestamp: ProcessInfo.processInfo.systemUptime,
-                        windowNumber: view.window.windowNumber, context: nil, eventNumber: 0,
-                        clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)))
-            for _ in 0..<3 {
-                pumpRunLoop()
-                await Task.yield()
+        try await Presses.one {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                view.window.sendEvent(
+                    try #require(
+                        NSEvent.mouseEvent(
+                            with: type, location: location, modifierFlags: [],
+                            timestamp: ProcessInfo.processInfo.systemUptime,
+                            windowNumber: view.window.windowNumber, context: nil, eventNumber: 0,
+                            clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)))
+                for _ in 0..<3 {
+                    pumpRunLoop()
+                    await Task.yield()
+                }
             }
         }
     }

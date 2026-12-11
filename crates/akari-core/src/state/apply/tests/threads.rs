@@ -437,8 +437,9 @@ fn a_mentioned_thread_stays_listed_past_its_window() {
 
 #[test]
 fn reading_a_thread_past_its_window_unlists_it() {
-    let last = snowflake_at(wall_millis() - 120 * MINUTE);
+    let mut last = Value::Null;
     let mut state = ready_thread(120, |ready| {
+        last = ready["guilds"][0]["threads"][0]["last_message_id"].clone();
         let older = snowflake_at(wall_millis() - 130 * MINUTE);
         ready["read_state"]["entries"][1]["last_message_id"] = older.to_string().into();
     });
@@ -446,7 +447,7 @@ fn reading_a_thread_past_its_window_unlists_it() {
     let events = apply(
         &mut state,
         "MESSAGE_ACK",
-        json!({"channel_id": THREAD.to_string(), "message_id": last.to_string(), "version": 2}),
+        json!({"channel_id": THREAD.to_string(), "message_id": last, "version": 2}),
     );
 
     assert!(!listed(&state, THREAD));

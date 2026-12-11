@@ -883,7 +883,10 @@ async fn messages_created_during_a_catch_up_are_kept() {
     let mut fake = FakeGateway::start().await;
     let server = wiremock::MockServer::start().await;
     let account = start_with(&fake, &server);
+    let subscription = account.store().subscribe();
     let mut connection = online(&mut fake, &account).await;
+    // READY marks windows loaded before it stale, which would drop the catch-up's page.
+    events_until(&subscription, "Online").await;
     mock_page(&server, ("around", "20"), page(&[19, 20, 21])).await;
     account
         .load_messages(
@@ -895,15 +898,17 @@ async fn messages_created_during_a_catch_up_are_kept() {
         )
         .await
         .unwrap();
+    let (arrived, on_arrival) = std::sync::mpsc::channel();
+    let (release, on_release) = std::sync::mpsc::channel();
     {
         use wiremock::matchers::{path, query_param};
         wiremock::Mock::given(path(MESSAGES))
             .and(query_param("after", "21"))
-            .respond_with(
-                wiremock::ResponseTemplate::new(200)
-                    .set_body_json(page(&[22]))
-                    .set_delay(Duration::from_millis(300)),
-            )
+            .respond_with(HeldPage {
+                arrived,
+                release: std::sync::Mutex::new(on_release),
+                body: page(&[22]),
+            })
             .mount(&server)
             .await;
     }
@@ -911,14 +916,41 @@ async fn messages_created_during_a_catch_up_are_kept() {
     let (loaded, ()) = tokio::join!(
         account.load_messages(general(), MessageLoad::Newer { limit: 50 }),
         async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            arrival(on_arrival).await;
             connection.send(message(2, 30)).await;
+            connection
+                .send(rename(3, "dispatches before this one are applied"))
+                .await;
+            events_until(&subscription, &format!("ChannelUpdated({GENERAL})")).await;
+            release.send(()).unwrap();
         }
     );
 
     loaded.unwrap();
     assert_eq!(ids(&account), [19, 20, 21, 22, 30]);
     assert!(account.store().messages(general()).unwrap().latest);
+}
+
+// Answers once the test lets it; blocks wiremock's server thread, which only this request needs.
+struct HeldPage {
+    arrived: std::sync::mpsc::Sender<()>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    body: Value,
+}
+
+impl wiremock::Respond for HeldPage {
+    fn respond(&self, _: &wiremock::Request) -> wiremock::ResponseTemplate {
+        let _ = self.arrived.send(());
+        let _ = self.release.lock().unwrap().recv_timeout(WAIT);
+        wiremock::ResponseTemplate::new(200).set_body_json(&self.body)
+    }
+}
+
+async fn arrival(signal: std::sync::mpsc::Receiver<()>) {
+    tokio::task::spawn_blocking(move || signal.recv_timeout(WAIT))
+        .await
+        .unwrap()
+        .expect("the request never arrived");
 }
 
 #[tokio::test]

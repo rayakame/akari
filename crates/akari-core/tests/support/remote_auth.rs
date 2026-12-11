@@ -16,7 +16,8 @@ use tokio_tungstenite::tungstenite::http::HeaderMap;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
-const WAIT: Duration = Duration::from_secs(5);
+// Only a guard against a hang: a debug build makes each session's key, and restarts back off.
+const WAIT: Duration = Duration::from_secs(30);
 
 pub struct RemoteAuthServer {
     url: String,
@@ -67,6 +68,12 @@ impl RemoteAuthServer {
     }
 }
 
+enum Incoming {
+    Heartbeat,
+    Packet(Value),
+    Closed,
+}
+
 pub struct Session {
     ws: WebSocketStream<TcpStream>,
     pub headers: HeaderMap,
@@ -99,6 +106,31 @@ impl Session {
 
     pub async fn recv(&mut self) -> Option<Value> {
         loop {
+            match self.incoming().await {
+                Incoming::Heartbeat => {}
+                Incoming::Packet(packet) => return Some(packet),
+                Incoming::Closed => return None,
+            }
+        }
+    }
+
+    /// Acks heartbeats until `count` more have come; false if the client closed first.
+    pub async fn heartbeats_after(&mut self, count: usize) -> bool {
+        let until = self.heartbeats + count;
+        while self.heartbeats < until {
+            match self.incoming().await {
+                Incoming::Heartbeat => {}
+                Incoming::Packet(packet) => {
+                    panic!("unexpected packet between heartbeats: {packet}")
+                }
+                Incoming::Closed => return false,
+            }
+        }
+        true
+    }
+
+    async fn incoming(&mut self) -> Incoming {
+        loop {
             let message = timeout(WAIT, self.ws.next())
                 .await
                 .unwrap_or_else(|_| panic!("the client went quiet"));
@@ -106,26 +138,18 @@ impl Session {
                 Some(Ok(Message::Text(text))) => {
                     let packet: Value = serde_json::from_str(&text)
                         .unwrap_or_else(|err| panic!("client sent bad JSON: {err}"));
-                    if packet["op"] == "heartbeat" {
-                        self.heartbeats += 1;
-                        if self.ack {
-                            self.send(json!({"op": "heartbeat_ack"})).await;
-                        }
-                        continue;
+                    if packet["op"] != "heartbeat" {
+                        return Incoming::Packet(packet);
                     }
-                    return Some(packet);
+                    self.heartbeats += 1;
+                    if self.ack {
+                        self.send(json!({"op": "heartbeat_ack"})).await;
+                    }
+                    return Incoming::Heartbeat;
                 }
-                Some(Ok(Message::Close(_)) | Err(_)) | None => return None,
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return Incoming::Closed,
                 Some(Ok(_)) => {}
             }
-        }
-    }
-
-    pub async fn pump(&mut self, duration: Duration) -> bool {
-        match timeout(duration, self.recv()).await {
-            Err(_) => true,
-            Ok(None) => false,
-            Ok(Some(packet)) => panic!("unexpected packet while pumping: {packet}"),
         }
     }
 
