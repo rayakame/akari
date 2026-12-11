@@ -68,7 +68,11 @@ impl Respond for Held {
     fn respond(&self, _: &Received) -> ResponseTemplate {
         let _ = self.arrived.send(());
         let _ = self.release.lock().unwrap().recv_timeout(WAIT);
-        ResponseTemplate::new(self.status).set_body_json(json!({"token": null}))
+        if self.status == 204 {
+            ResponseTemplate::new(204)
+        } else {
+            ResponseTemplate::new(self.status).set_body_json(json!({"token": null}))
+        }
     }
 }
 
@@ -911,6 +915,14 @@ async fn a_late_echo_of_the_mark_leaves_a_later_mark_read() {
 
 // The mark's echo went to a session that ended. Read here since, then marked unread from the
 // same message on another device.
+async fn wait_drained(account: &Account) {
+    let deadline = std::time::Instant::now() + WAIT;
+    while pending(account) > 0 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(pending(account), 0);
+}
+
 #[tokio::test]
 async fn a_mark_elsewhere_isnt_the_echo_a_new_session_lost() {
     let mut online = read_general().await;
@@ -929,10 +941,7 @@ async fn a_mark_elsewhere_isnt_the_echo_a_new_session_lost() {
         sent(&online.server, 2).await,
         [Sent::Ack(GENERAL, NEWEST - 1), Sent::Ack(GENERAL, NEWEST)]
     );
-    let deadline = std::time::Instant::now() + WAIT;
-    while pending(&online.account) > 0 && std::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_drained(&online.account).await;
     assert_eq!(read_state(&online.account, GENERAL), Some((NEWEST, 0)));
 
     fresh.send(manual_ack(2, GENERAL, NEWEST - 1, 1)).await;
@@ -962,10 +971,7 @@ async fn a_mark_elsewhere_isnt_the_echo_a_new_session_lost_after_a_read_elsewher
             Sent::Ack(GENERAL, NEWEST + 1)
         ]
     );
-    let deadline = std::time::Instant::now() + WAIT;
-    while pending(&online.account) > 0 && std::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_drained(&online.account).await;
     assert_eq!(read_state(&online.account, GENERAL), Some((NEWEST + 1, 0)));
 
     fresh.send(manual_ack(4, GENERAL, NEWEST - 1, 1)).await;
@@ -1138,17 +1144,20 @@ async fn a_second_mark_replaces_the_first() {
     wait_for(on_arrival, "the ack never arrived").await;
     let account = &online.account;
 
-    let (first, second, ()) = tokio::join!(
-        account.mark_unread(general(), msg(NEWEST)),
-        account.mark_unread(general(), msg(FIRST + 1)),
-        async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            release.send(()).unwrap();
-        }
-    );
+    let first = account.mark_unread(general(), msg(NEWEST));
+    let second = account.mark_unread(general(), msg(FIRST + 1));
+    tokio::pin!(first, second);
+    let first = tokio::select! {
+        biased;
+        outcome = &mut first => outcome,
+        outcome = &mut second => panic!("second answered before release: {outcome:?}"),
+    };
+    release.send(()).unwrap();
+    let second = second.await;
 
     assert_eq!(first.ok(), Some(MarkOutcome::Replaced));
     assert_eq!(second.ok(), Some(MarkOutcome::Marked));
+    assert_eq!(sent(&online.server, 2).await.len(), 2);
     assert_eq!(read_state(account, GENERAL), Some((FIRST, 2)));
 }
 
@@ -1167,14 +1176,16 @@ async fn a_refused_second_mark_goes_back_to_before_an_unsent_first() {
     wait_for(on_arrival, "the ack never arrived").await;
     let account = &online.account;
 
-    let (first, second, ()) = tokio::join!(
-        account.mark_unread(general(), msg(NEWEST)),
-        account.mark_unread(general(), msg(FIRST + 1)),
-        async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            release.send(()).unwrap();
-        }
-    );
+    let first = account.mark_unread(general(), msg(NEWEST));
+    let second = account.mark_unread(general(), msg(FIRST + 1));
+    tokio::pin!(first, second);
+    let first = tokio::select! {
+        biased;
+        outcome = &mut first => outcome,
+        outcome = &mut second => panic!("second answered before release: {outcome:?}"),
+    };
+    release.send(()).unwrap();
+    let second = second.await;
 
     assert_eq!(first.ok(), Some(MarkOutcome::Replaced));
     assert!(
@@ -1321,7 +1332,7 @@ async fn showing_an_unjoined_thread(status: u16) -> Online {
     online
 }
 
-async fn answer_the_join(online: &Online, answer: ResponseTemplate) {
+async fn answer_the_join(online: &Online, answer: impl Respond + 'static) {
     Mock::given(method("POST"))
         .and(path(format!(
             "/api/v9/channels/{UNJOINED}/thread-members/@me"
@@ -1330,6 +1341,29 @@ async fn answer_the_join(online: &Online, answer: ResponseTemplate) {
         .respond_with(answer)
         .mount(&online.server)
         .await;
+}
+
+async fn hold_the_join(
+    online: &Online,
+    status: u16,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (arrived, on_arrival) = std::sync::mpsc::channel();
+    let (release, on_release) = std::sync::mpsc::channel();
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/api/v9/channels/{UNJOINED}/thread-members/@me"
+        )))
+        .and(query_param("location", "Mark Unread"))
+        .respond_with(Held {
+            arrived,
+            release: std::sync::Mutex::new(on_release),
+            status,
+        })
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&online.server)
+        .await;
+    (on_arrival, release)
 }
 
 fn the_join() -> String {
@@ -1901,4 +1935,564 @@ async fn a_mark_doesnt_count_an_ignored_authors_mention() {
 
     assert_eq!(bodies(&online).await[0]["mention_count"], 0);
     assert_eq!(read_state(&online.account, GENERAL), Some((NEWEST - 1, 0)));
+}
+
+#[tokio::test]
+async fn a_ready_keeps_the_reading_hold_for_a_pending_mark() {
+    let Online {
+        account,
+        subscription,
+        mut connection,
+        server,
+        mut fake,
+    } = acking(|ready| {
+        general_read(ready);
+        thread_unread(ready);
+    })
+    .await;
+    Mock::given(method("GET"))
+        .and(path(MESSAGES))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(&[FIRST, FIRST + 1, NEWEST])))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    account
+        .load_messages(general(), MessageLoad::Latest { limit: 50 })
+        .await
+        .unwrap();
+    account.set_open_channels(&[general()]);
+
+    let (on_arrival, release) = hold_next_ack(&server, 200).await;
+    account.mark_read(id(THREAD));
+    wait_for(on_arrival, "the ack never arrived").await;
+
+    let marking = account.mark_unread(general(), msg(NEWEST));
+    tokio::pin!(marking);
+    tokio::select! {
+        biased;
+        result = &mut marking => panic!("answered before READY: {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    assert!(badge(&account, GENERAL).unread);
+
+    connection.send(json!({"op": 9, "d": false})).await;
+    let mut fresh = fake.accept().await;
+    assert_eq!(fresh.handshake(60_000).await["op"], 2);
+    fresh
+        .send(ready_payload(1, &fake, |ready| {
+            general_read(ready);
+            thread_unread(ready);
+        }))
+        .await;
+    events_until(&subscription, "Online").await;
+
+    account.set_reading(&[general()]);
+    fresh.send(message(2, NEWEST + 1)).await;
+    sync(&mut fresh, &subscription, 3).await;
+
+    release.send(()).unwrap();
+    let outcome = marking.await;
+
+    assert_eq!(outcome.ok(), Some(MarkOutcome::Marked));
+    assert!(badge(&account, GENERAL).unread);
+}
+
+#[tokio::test]
+async fn a_ready_that_has_a_pending_mark_answers_it_taken() {
+    let Online {
+        account,
+        subscription,
+        mut connection,
+        server,
+        mut fake,
+    } = acking(|ready| {
+        general_read(ready);
+        thread_unread(ready);
+    })
+    .await;
+    Mock::given(method("GET"))
+        .and(path(MESSAGES))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(&[FIRST, FIRST + 1, NEWEST])))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    account
+        .load_messages(general(), MessageLoad::Latest { limit: 50 })
+        .await
+        .unwrap();
+    account.set_open_channels(&[general()]);
+
+    let (on_arrival, release) = hold_next_ack(&server, 200).await;
+    account.mark_read(id(THREAD));
+    wait_for(on_arrival, "the ack never arrived").await;
+
+    let marking = account.mark_unread(general(), msg(NEWEST));
+    tokio::pin!(marking);
+    tokio::select! {
+        biased;
+        result = &mut marking => panic!("answered before READY: {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+
+    connection.send(json!({"op": 9, "d": false})).await;
+    let mut fresh = fake.accept().await;
+    assert_eq!(fresh.handshake(60_000).await["op"], 2);
+    fresh
+        .send(ready_payload(1, &fake, |ready| {
+            ready["read_state"]["entries"][0]["last_message_id"] = (FIRST + 1).to_string().into();
+            thread_unread(ready);
+        }))
+        .await;
+    events_until(&subscription, "Online").await;
+
+    assert_eq!(marking.await.ok(), Some(MarkOutcome::Marked));
+
+    account.set_reading(&[general()]);
+    fresh.send(message(2, NEWEST + 1)).await;
+    sync(&mut fresh, &subscription, 3).await;
+    release.send(()).unwrap();
+    wait_drained(&account).await;
+
+    assert!(badge(&account, GENERAL).unread);
+    assert_eq!(
+        read_state(&account, GENERAL).map(|(acked, _)| acked),
+        Some(FIRST + 1)
+    );
+}
+
+#[tokio::test]
+async fn a_refused_second_mark_keeps_the_first_marks_reading_hold() {
+    let mut online = read_general().await;
+    open_and_read(&online);
+
+    assert_eq!(
+        online
+            .account
+            .mark_unread(general(), msg(FIRST + 1))
+            .await
+            .unwrap(),
+        MarkOutcome::Marked
+    );
+    assert!(badge(&online.account, GENERAL).unread);
+
+    answer_acks_once(&online.server, missing_access()).await;
+    assert!(
+        online
+            .account
+            .mark_unread(general(), msg(NEWEST))
+            .await
+            .is_err()
+    );
+    assert_eq!(read_state(&online.account, GENERAL), Some((FIRST, 2)));
+
+    online.connection.send(message(2, NEWEST + 1)).await;
+    sync(&mut online.connection, &online.subscription, 3).await;
+
+    assert_eq!(handed(&online.account), [], "no ack for reading");
+    assert!(badge(&online.account, GENERAL).unread);
+}
+
+#[tokio::test]
+async fn a_refused_mark_after_ready_releases_the_reading_hold() {
+    let Online {
+        account,
+        subscription,
+        mut connection,
+        server,
+        mut fake,
+    } = acking(|ready| {
+        general_read(ready);
+        thread_unread(ready);
+    })
+    .await;
+    Mock::given(method("GET"))
+        .and(path(MESSAGES))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(&[FIRST, FIRST + 1, NEWEST])))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    account
+        .load_messages(general(), MessageLoad::Latest { limit: 50 })
+        .await
+        .unwrap();
+    account.set_open_channels(&[general()]);
+
+    let (on_arrival, release) = hold_next_ack(&server, 200).await;
+    answer_acks_once(&server, missing_access()).await;
+    account.mark_read(id(THREAD));
+    wait_for(on_arrival, "the ack never arrived").await;
+
+    let marking = account.mark_unread(general(), msg(NEWEST));
+    tokio::pin!(marking);
+    tokio::select! {
+        biased;
+        result = &mut marking => panic!("answered before READY: {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+
+    connection.send(json!({"op": 9, "d": false})).await;
+    let mut fresh = fake.accept().await;
+    assert_eq!(fresh.handshake(60_000).await["op"], 2);
+    fresh
+        .send(ready_payload(1, &fake, |ready| {
+            general_read(ready);
+            thread_unread(ready);
+        }))
+        .await;
+    events_until(&subscription, "Online").await;
+
+    release.send(()).unwrap();
+    assert!(marking.await.is_err());
+
+    account.set_reading(&[general()]);
+    fresh.send(message(2, NEWEST + 1)).await;
+    sync(&mut fresh, &subscription, 3).await;
+
+    assert!(!badge(&account, GENERAL).unread);
+}
+
+#[tokio::test]
+async fn a_live_message_while_joining_an_unjoined_thread_keeps_the_mark() {
+    let mut online = showing_an_unjoined_thread(200).await;
+    let (on_arrival, release) = hold_the_join(&online, 204).await;
+
+    online.account.set_open_channels(&[id(UNJOINED)]);
+    online.account.set_reading(&[id(UNJOINED)]);
+
+    let marking = online.account.mark_unread(id(UNJOINED), msg(NEWEST + 6));
+    tokio::pin!(marking);
+    tokio::select! {
+        biased;
+        result = &mut marking => panic!("answered before join finished: {result:?}"),
+        () = wait_for(on_arrival, "the join never arrived") => {}
+    }
+
+    let live_id = MessageId::from_unix_millis(1_791_460_801_000, 0).get();
+    let mut incoming = message(4, live_id);
+    incoming["d"]["channel_id"] = UNJOINED.to_string().into();
+    online.connection.send(incoming).await;
+    sync(&mut online.connection, &online.subscription, 5).await;
+
+    release.send(()).unwrap();
+    let outcome = marking.await;
+
+    assert_eq!(outcome.ok(), Some(MarkOutcome::Marked));
+    assert!(badge(&online.account, UNJOINED).unread);
+}
+
+#[tokio::test]
+async fn a_message_deleted_during_thread_join_refuses_the_mark() {
+    let mut online = showing_an_unjoined_thread(200).await;
+    online.account.set_open_channels(&[id(UNJOINED)]);
+    let (arrived, release) = hold_the_join(&online, 204).await;
+
+    let marking = online.account.mark_unread(id(UNJOINED), msg(NEWEST + 6));
+    tokio::pin!(marking);
+    tokio::select! {
+        biased;
+        result = &mut marking => panic!("mark answered before join finished: {result:?}"),
+        () = wait_for(arrived, "join never arrived") => {}
+    }
+
+    let deleted = dispatch(
+        4,
+        "MESSAGE_DELETE",
+        json!({"id": (NEWEST + 6).to_string(), "channel_id": UNJOINED.to_string()}),
+    );
+    online.connection.send(deleted).await;
+    sync(&mut online.connection, &online.subscription, 5).await;
+
+    release.send(()).unwrap();
+    let outcome = marking.await;
+
+    assert!(
+        matches!(outcome, Err(RequestError::InvalidRequest)),
+        "{outcome:?}"
+    );
+    assert!(!online.account.store().holds(id(UNJOINED)));
+}
+
+#[tokio::test]
+async fn a_ready_during_thread_join_that_changes_nothing_keeps_the_mark() {
+    let online = showing_an_unjoined_thread(200).await;
+    online.account.set_open_channels(&[id(UNJOINED)]);
+    let (arrived, release) = hold_the_join(&online, 204).await;
+    let Online {
+        account,
+        subscription,
+        mut connection,
+        server: _server,
+        mut fake,
+    } = online;
+
+    let marking = account.mark_unread(id(UNJOINED), msg(NEWEST + 6));
+    tokio::pin!(marking);
+    tokio::select! {
+        biased;
+        result = &mut marking => panic!("mark answered before join finished: {result:?}"),
+        () = wait_for(arrived, "join never arrived") => {}
+    }
+
+    connection.send(json!({"op": 9, "d": false})).await;
+    let mut fresh = fake.accept().await;
+    assert_eq!(fresh.handshake(60_000).await["op"], 2);
+    fresh
+        .send(ready_payload(1, &fake, |ready| {
+            let mut thread: Value = serde_json::from_str(include_str!(
+                "../../../../tests/fixtures/thread_create.json"
+            ))
+            .unwrap();
+            thread.as_object_mut().unwrap().remove("member");
+            thread["last_message_id"] = (NEWEST + 6).to_string().into();
+            ready["guilds"][0]["threads"]
+                .as_array_mut()
+                .unwrap()
+                .push(thread);
+        }))
+        .await;
+    events_until(&subscription, "Online").await;
+
+    release.send(()).unwrap();
+
+    assert_eq!(marking.await.ok(), Some(MarkOutcome::Marked));
+    assert!(badge(&account, UNJOINED).unread);
+    assert!(account.store().holds(id(UNJOINED)));
+}
+
+#[tokio::test]
+async fn a_refused_mark_taken_while_ready_marks_the_channel_read_releases_the_hold() {
+    let mut online = read_general().await;
+    online.account.set_open_channels(&[general()]);
+    online
+        .account
+        .mark_unread(general(), msg(NEWEST))
+        .await
+        .unwrap();
+    assert!(online.account.store().holds(general()));
+
+    let (on_arrival, release_refusal) = hold_next_ack(&online.server, 403).await;
+    let (_fresh, release_ready) = parked_session(&mut online, general_read).await;
+
+    let marking = online.account.mark_unread(general(), msg(NEWEST));
+    tokio::pin!(marking);
+    assert!(
+        timeout(Duration::from_millis(50), &mut marking)
+            .await
+            .is_err(),
+        "sent before READY finished"
+    );
+
+    release_ready.send(()).unwrap();
+    events_until(&online.subscription, "Online").await;
+    tokio::select! {
+        biased;
+        result = &mut marking => panic!("answered before refusal release: {result:?}"),
+        () = wait_for(on_arrival, "refused mark never arrived") => {}
+    }
+    release_refusal.send(()).unwrap();
+
+    assert!(marking.await.is_err());
+    assert!(!online.account.store().holds(general()));
+}
+
+#[tokio::test]
+async fn a_late_mark_echo_after_the_users_own_message_does_not_roll_back_read_state() {
+    let mut online = read_general().await;
+    online.account.set_open_channels(&[general()]);
+    online
+        .account
+        .mark_unread(general(), msg(NEWEST))
+        .await
+        .unwrap();
+
+    let mut own = message(2, NEWEST + 1);
+    own["d"]["author"]["id"] = ME.into();
+    online.connection.send(own).await;
+    sync(&mut online.connection, &online.subscription, 3).await;
+    assert_eq!(read_state(&online.account, GENERAL), Some((NEWEST + 1, 0)));
+
+    online
+        .connection
+        .send(manual_ack(4, GENERAL, NEWEST - 1, 1))
+        .await;
+    sync(&mut online.connection, &online.subscription, 5).await;
+
+    assert_eq!(read_state(&online.account, GENERAL), Some((NEWEST + 1, 0)));
+    assert!(!badge(&online.account, GENERAL).unread);
+    assert!(!online.account.store().holds(general()));
+}
+
+#[tokio::test]
+async fn an_own_message_supersedes_an_in_flight_mark_and_ignores_its_late_echo() {
+    let mut online = read_general().await;
+    online.account.set_open_channels(&[general()]);
+    let (on_arrival, release) = hold_next_ack(&online.server, 200).await;
+
+    let marking = online.account.mark_unread(general(), msg(NEWEST));
+    tokio::pin!(marking);
+    tokio::select! {
+        biased;
+        result = &mut marking => panic!("answered before release: {result:?}"),
+        () = wait_for(on_arrival, "mark never arrived") => {}
+    }
+
+    let mut own = message(2, NEWEST + 1);
+    own["d"]["author"]["id"] = ME.into();
+    online.connection.send(own).await;
+    sync(&mut online.connection, &online.subscription, 3).await;
+
+    assert_eq!(marking.await.ok(), Some(MarkOutcome::Replaced));
+    release.send(()).unwrap();
+    // Wait for AckSender to finish confirming the superseded in-flight request.
+    wait_drained(&online.account).await;
+
+    online
+        .connection
+        .send(manual_ack(4, GENERAL, NEWEST - 1, 1))
+        .await;
+    sync(&mut online.connection, &online.subscription, 5).await;
+
+    assert_eq!(read_state(&online.account, GENERAL), Some((NEWEST + 1, 0)));
+    assert!(!badge(&online.account, GENERAL).unread);
+    assert!(!online.account.store().holds(general()));
+}
+
+#[tokio::test]
+async fn closing_or_401_during_thread_join_stops_mark_unread_after_preflight() {
+    // 1. Account closed while the join preflight is in flight.
+    let online = showing_an_unjoined_thread(200).await;
+    let before = read_state(&online.account, UNJOINED);
+    let (arrived, release) = hold_the_join(&online, 204).await;
+
+    let marking = online.account.mark_unread(id(UNJOINED), msg(NEWEST + 6));
+    tokio::pin!(marking);
+    tokio::select! {
+        biased;
+        result = &mut marking => panic!("mark answered before join finished: {result:?}"),
+        () = wait_for(arrived, "join never arrived") => {}
+    }
+
+    online.account.close();
+    events_until(&online.subscription, "Closed").await;
+    release.send(()).unwrap();
+
+    assert!(matches!(marking.await, Err(RequestError::Closed)));
+    assert_eq!(read_state(&online.account, UNJOINED), before);
+    assert!(!online.account.store().holds(id(UNJOINED)));
+    assert_eq!(other_requests(&online.server).await, [the_join()]);
+
+    // 2. Concurrent 401 on another request while the join preflight is in flight.
+    let online = showing_an_unjoined_thread(200).await;
+    online.account.set_open_channels(&[id(UNJOINED)]);
+    let before = read_state(&online.account, UNJOINED);
+    let (arrived, release) = hold_the_join(&online, 204).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v9/channels/{GENERAL}/messages")))
+        .respond_with(ResponseTemplate::new(401))
+        .with_priority(1)
+        .mount(&online.server)
+        .await;
+
+    let marking = online.account.mark_unread(id(UNJOINED), msg(NEWEST + 6));
+    tokio::pin!(marking);
+    tokio::select! {
+        biased;
+        result = &mut marking => panic!("mark answered before join finished: {result:?}"),
+        () = wait_for(arrived, "join never arrived") => {}
+    }
+
+    online.account.view_channel(general());
+    let other = online
+        .account
+        .load_messages(general(), MessageLoad::Latest { limit: 1 })
+        .await;
+    assert!(
+        matches!(other, Err(RequestError::Unauthorized)),
+        "{other:?}"
+    );
+    release.send(()).unwrap();
+
+    assert!(matches!(marking.await, Err(RequestError::Unauthorized)));
+    assert_eq!(read_state(&online.account, UNJOINED), before);
+    assert!(!online.account.store().holds(id(UNJOINED)));
+    assert_eq!(other_requests(&online.server).await, [the_join()]);
+}
+
+#[tokio::test]
+async fn mark_read_supersedes_pre_ready_manual_mark_kept_across_ready() {
+    let Online {
+        account,
+        subscription,
+        mut connection,
+        server,
+        mut fake,
+    } = read_general().await;
+    let (on_arrival, release) = hold_next_ack(&server, 200).await;
+    let marking = account.mark_unread(general(), msg(NEWEST));
+    tokio::pin!(marking);
+    tokio::select! {
+        biased;
+        result = &mut marking => panic!("answered before the release: {result:?}"),
+        () = wait_for(on_arrival, "the mark never arrived") => {}
+    }
+
+    // Reconnect with READY still showing GENERAL read at NEWEST: AckSender keeps the in-flight mark,
+    // while Store swaps back to READY's read state.
+    connection.send(json!({"op": 9, "d": false})).await;
+    let mut fresh = fake.accept().await;
+    assert_eq!(fresh.handshake(60_000).await["op"], 2);
+    fresh.send(ready_payload(1, &fake, general_read)).await;
+    events_until(&subscription, "Online").await;
+    assert!(!badge(&account, GENERAL).unread);
+
+    account.mark_read(general());
+    release.send(()).unwrap();
+    let outcome = marking.await;
+
+    assert_eq!(outcome.ok(), Some(MarkOutcome::Replaced));
+    assert_eq!(
+        sent(&server, 2).await,
+        [Sent::Ack(GENERAL, NEWEST - 1), Sent::Ack(GENERAL, NEWEST)]
+    );
+    fresh.send(manual_ack(2, GENERAL, NEWEST - 1, 1)).await;
+    sync(&mut fresh, &subscription, 3).await;
+    assert_eq!(read_state(&account, GENERAL), Some((NEWEST, 0)));
+    assert!(!badge(&account, GENERAL).unread);
+}
+
+#[tokio::test]
+async fn mark_guilds_read_supersedes_pre_ready_manual_mark_kept_across_ready() {
+    let Online {
+        account,
+        subscription,
+        mut connection,
+        server,
+        mut fake,
+    } = read_general().await;
+    let (on_arrival, release) = hold_next_ack(&server, 200).await;
+    let marking = account.mark_unread(general(), msg(NEWEST));
+    tokio::pin!(marking);
+    tokio::select! {
+        biased;
+        result = &mut marking => panic!("answered before the release: {result:?}"),
+        () = wait_for(on_arrival, "the mark never arrived") => {}
+    }
+
+    connection.send(json!({"op": 9, "d": false})).await;
+    let mut fresh = fake.accept().await;
+    assert_eq!(fresh.handshake(60_000).await["op"], 2);
+    fresh.send(ready_payload(1, &fake, general_read)).await;
+    events_until(&subscription, "Online").await;
+    assert!(!badge(&account, GENERAL).unread);
+
+    account.mark_guilds_read(&[Snowflake::new(G1.parse().unwrap())]);
+    release.send(()).unwrap();
+    let outcome = marking.await;
+
+    assert_eq!(outcome.ok(), Some(MarkOutcome::Replaced));
+    assert_eq!(sent(&server, 2).await.len(), 2);
+    fresh.send(manual_ack(2, GENERAL, NEWEST - 1, 1)).await;
+    sync(&mut fresh, &subscription, 3).await;
+    assert_eq!(read_state(&account, GENERAL), Some((NEWEST, 0)));
+    assert!(!badge(&account, GENERAL).unread);
 }

@@ -6,8 +6,8 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Mutex, Notify, mpsc};
 
 use super::apply::{
-    Derived, Entities, ForumUnreadsAsk, Learned, OlderPage, PageKey, ReadyDiff, State, Unread,
-    UnreadNeeds,
+    Applied, Derived, Entities, ForumUnreadsAsk, Learned, OlderPage, PageKey, ReadyDiff, State,
+    Unread, UnreadNeeds,
 };
 use super::badges::{Badge, Badges};
 use super::clock::Clock;
@@ -66,6 +66,8 @@ pub(crate) struct PreparedReady {
 // on top, and the state it replaced, for the caller to drop outside its locks.
 pub(crate) struct Replaced {
     pub(crate) read_states: HashMap<ChannelId, ReadState>,
+    // The channels the swap left held.
+    pub(crate) held: Vec<ChannelId>,
     _old: (Entities, Derived),
 }
 
@@ -308,13 +310,12 @@ impl Store {
         value
     }
 
-    // Returns the acks of the channels being read that the event left unread.
-    pub(crate) fn apply(&self, event: DispatchEvent) -> Vec<Ack> {
+    pub(crate) fn apply(&self, event: DispatchEvent) -> Applied {
         match event {
             DispatchEvent::Ready(ready) => {
                 let next = self.prepare_ready(*ready);
                 self.replace(next);
-                Vec::new()
+                Applied::default()
             }
             DispatchEvent::GuildCreate(guild) => match *guild {
                 GatewayGuild::Available(guild) => {
@@ -323,28 +324,34 @@ impl Store {
                     let next = Entities::from_guild(*guild, me);
                     #[cfg(test)]
                     self.park();
-                    self.write("GUILD_CREATE", |inner, events| {
+                    let acks = self.write("GUILD_CREATE", |inner, events| {
                         inner.state.add_guild(next, events);
                         inner.state.take_reading_acks()
-                    })
+                    });
+                    Applied {
+                        acks,
+                        ..Applied::default()
+                    }
                 }
                 unavailable => {
                     let event = DispatchEvent::GuildCreate(Box::new(unavailable));
                     self.write("GUILD_CREATE", |inner, events| {
-                        inner.state.apply(event, events);
-                        inner.state.take_reading_acks()
+                        let mut applied = inner.state.apply(event, events);
+                        applied.acks = inner.state.take_reading_acks();
+                        applied
                     })
                 }
             },
             DispatchEvent::NotificationSettingsUpdate(settings) => {
                 self.set_notification_flags(settings.flags);
-                Vec::new()
+                Applied::default()
             }
             event => {
                 let name = event.name();
                 self.write(name, |inner, events| {
-                    inner.state.apply(event, events);
-                    inner.state.take_reading_acks()
+                    let mut applied = inner.state.apply(event, events);
+                    applied.acks = inner.state.take_reading_acks();
+                    applied
                 })
             }
         }
@@ -424,14 +431,22 @@ impl Store {
             read_states,
             mut preparing,
         } = next;
-        let old = self.write("READY", |inner, events| {
-            inner.state.swap(entities, derived, diff, events)
+        let (old, held) = self.write("READY", |inner, events| {
+            let old = inner.state.swap(entities, derived, diff, events);
+            (old, inner.state.held_channels())
         });
         preparing.swapped = true;
         Replaced {
             read_states,
+            held,
             _old: old,
         }
+    }
+
+    pub(crate) fn hold_marked(&self, marking: impl Fn(ChannelId) -> bool) {
+        self.write("hold marked", |inner, _| {
+            inner.state.hold_marked(marking);
+        });
     }
 
     pub(crate) fn set_connection(&self, connection: ConnectionState) {
@@ -729,9 +744,10 @@ impl Store {
         channel: ChannelId,
         undo: Option<ReadState>,
         after: Option<ReadState>,
+        was_held: bool,
     ) -> bool {
         self.write("undo", |inner, events| {
-            inner.state.undo_ack(channel, undo, after, events)
+            inner.state.undo_ack(channel, undo, after, was_held, events)
         })
     }
 
@@ -759,11 +775,25 @@ impl Store {
         })
     }
 
+    pub(crate) fn ack_for_read(&self, channel: ChannelId) -> Option<Ack> {
+        self.write("mark read", |inner, events| {
+            inner.state.ack_for_read(channel, events)
+        })
+    }
+
+    pub(crate) fn channels_in_guilds(
+        &self,
+        guilds: &[GuildId],
+        candidates: &[ChannelId],
+    ) -> Vec<ChannelId> {
+        self.read(|inner| inner.state.channels_in_guilds(guilds, candidates))
+    }
+
     // Empty when nothing but forums would be acked.
-    pub(crate) fn mark_guilds_read(&self, guilds: &[GuildId]) -> Vec<Ack> {
+    pub(crate) fn mark_guilds_read(&self, guilds: &[GuildId], forced: &[ChannelId]) -> Vec<Ack> {
         let now = self.now_millis();
         self.write("mark read", |inner, events| {
-            inner.state.mark_guilds_read(guilds, now, events)
+            inner.state.mark_guilds_read(guilds, forced, now, events)
         })
     }
 

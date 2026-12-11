@@ -270,6 +270,37 @@ final class TimeRefreshTests {
         #expect(clip.bounds.origin == bottom)
     }
 
+    @Test
+    func refreshTimesDuringABouncePastTheBottomMovesNothing() throws {
+        let due = seconds(clock.now) + 61
+        var rows = (1...60).map { raw in
+            row(UInt64(raw), by: author(UInt64(raw % 2 + 1)), at: clock.now + Double(raw) * 30)
+        }
+        rows[57] = row(58, by: author(2), at: clock.now + 1740, content: "soon <t:\(due):R>")
+        show(rows)
+        let clip = controller.scrollView.contentView
+        let bottom = clip.bounds.origin
+        let live = { (name: Notification.Name) in
+            NotificationCenter.default.post(name: name, object: self.controller.scrollView)
+        }
+
+        live(NSScrollView.willStartLiveScrollNotification)
+        clip.scroll(to: NSPoint(x: bottom.x, y: bottom.y + 40))
+        live(NSScrollView.didLiveScrollNotification)
+        let bounced = clip.bounds.origin
+        #expect(bounced.y == bottom.y + 40)
+        clock.now += 2
+        controller.refreshTimes()
+
+        #expect(clip.bounds.origin == bounced)
+
+        clip.scroll(to: bottom)
+        live(NSScrollView.didEndLiveScrollNotification)
+        window.layoutIfNeeded()
+        #expect(controller.isPinnedToBottom)
+        #expect(clip.bounds.origin == bottom)
+    }
+
     func plainRows(_ count: Int) -> [MessageListModel.Row] {
         (1...count).map { raw in
             row(UInt64(raw), by: author(UInt64(raw % 2 + 1)), at: clock.now + Double(raw) * 30)

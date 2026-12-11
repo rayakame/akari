@@ -581,11 +581,6 @@ public final class SessionModel {
         store.threadCreation(parentId: channel)
     }
 
-    /// Whether a message's menu offers "Create Thread".
-    public func canStartThread(from message: MessageId, in channel: ChannelId) -> Bool {
-        store.canStartThread(channelId: channel, messageId: message)
-    }
-
     /// Opens the "New Thread" form of `parent`, going there first, in place of its split: from
     /// `message` when given. The channel composer's text moves into an empty form's message, and
     /// an open Threads browser closes. Nothing opens where the user may create no thread. The
@@ -1626,7 +1621,7 @@ public final class SessionModel {
                 && store.ageGate(channelId: list.channelId) == .open
         }
         for list in lists {
-            list.readHere = true
+            list.noteReading()
         }
         // The forum's page is read like a channel: the core acks it at "now".
         let forums = [forum?.forumId].compactMap { $0 }.filter {

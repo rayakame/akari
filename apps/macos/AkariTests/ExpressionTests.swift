@@ -8,7 +8,8 @@ import Testing
 // (the list's one cursor authority) and, after 300 ms, a hover card; a click opens its popout.
 @MainActor @Suite(.serialized, .timeLimit(.minutes(1)))
 final class ExpressionTests {
-    let list = MessageTableTests()
+    let list = MessageTableTests(
+        onScreen: MessageTableController.isOnScreen, notifications: NotificationCenter())
     let actions = MessageTableTests.RecordingActions()
     let times = TimestampText(
         locale: Locale(identifier: "en_US"), timeZone: TimeZone(identifier: "Europe/Berlin")!,
@@ -290,11 +291,11 @@ final class ExpressionTests {
         try await eventually { self.list.controller.hoverCard.shown != nil }
         let menu = try #require(try list.cell(of: 1).menu(for: try list.rightClick(on: 1)))
 
-        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+        list.notifications.post(name: NSMenu.didBeginTrackingNotification, object: menu)
 
         #expect(list.controller.hoverCard.shown == nil)
         #expect(list.controller.hoverCard.panel?.isVisible != true)
-        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
+        list.notifications.post(name: NSMenu.didEndTrackingNotification, object: menu)
     }
 
     // A click opens the popout beside the item and hides the card; the server row of a server

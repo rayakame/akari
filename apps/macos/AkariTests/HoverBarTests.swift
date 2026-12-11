@@ -10,6 +10,7 @@ import os
 final class BarList {
     let pointer = MessageTableTests.Pointer()
     let actions = MessageTableTests.RecordingActions()
+    let notifications: NotificationCenter
     let controller: MessageTableController
     let window: NSWindow
     let noon = berlinTime(2026, 10, 10, 12, 0)
@@ -23,12 +24,15 @@ final class BarList {
     /// With `timers`, relative times change when the test fires them, at the clock's time.
     init(
         scale: CGFloat? = nil, height: CGFloat = 400, table: MessageTableView = MessageTableView(),
-        clock: TimeRefreshTests.Clock? = nil, timers: TimeRefreshTests.Timers? = nil
+        clock: TimeRefreshTests.Clock? = nil, timers: TimeRefreshTests.Timers? = nil,
+        notifications: NotificationCenter = NotificationCenter()
     ) {
+        self.notifications = notifications
         controller = MessageTableController(
             tableView: table, calendar: { berlin },
             now: { clock?.now ?? berlinTime(2026, 10, 10, 15, 0) },
             pointer: { [pointer] in pointer.location },
+            notifications: notifications,
             schedule: { date, fire in
                 timers?.schedule(date, fire) ?? MessageTableController.timer(date, fire)
             },
@@ -41,10 +45,10 @@ final class BarList {
         controller.actions = actions
         controller.modifiers = { [unowned self] in shift ? .shift : [] }
         controller.popUp = { [unowned self] menu, point, view in
-            NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+            notifications.post(name: NSMenu.didBeginTrackingNotification, object: menu)
             popped.append(
                 (menu.items.map(\.title), view, point, controller.hoverBar.button(.more)?.isSelected == true))
-            NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
+            notifications.post(name: NSMenu.didEndTrackingNotification, object: menu)
         }
         window.layoutIfNeeded()
     }
@@ -646,7 +650,6 @@ struct HoverBarTests {
         for _ in 1...12 {
             list.clip.scroll(to: NSPoint(x: 0, y: list.clip.bounds.minY - 17))
             list.controller.scrollView.reflectScrolledClipView(list.clip)
-            list.controller.pointerMoved()
 
             let point = list.table.convert(try #require(list.pointer.location), from: nil)
             let under = list.bar.buttons.filter { list.table.convert($0.bounds, from: $0).contains(point) }
@@ -1040,7 +1043,7 @@ struct HoverBarTests {
         let frame = list.bar.frame
         let menu = try #require(try list.cell(of: 2).menu(for: try list.menuEvent(on: 2)))
 
-        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+        list.notifications.post(name: NSMenu.didBeginTrackingNotification, object: menu)
         try list.hover(4)
         list.shift = true
         list.controller.pointerMoved()
@@ -1052,7 +1055,7 @@ struct HoverBarTests {
         #expect(try list.barOwner() == 2)
 
         list.shift = false
-        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
+        list.notifications.post(name: NSMenu.didEndTrackingNotification, object: menu)
 
         #expect(list.hovered == [4])
         #expect(try list.barOwner() == 4)
@@ -1064,31 +1067,32 @@ struct HoverBarTests {
         list.showGroups()
         let menu = try #require(try list.cell(of: 2).menu(for: try list.menuEvent(on: 2)))
 
-        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+        list.notifications.post(name: NSMenu.didBeginTrackingNotification, object: menu)
         #expect(list.hovered == [2])
         #expect(!list.bar.isHidden)
 
-        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
+        list.notifications.post(name: NSMenu.didEndTrackingNotification, object: menu)
         #expect(list.hovered.isEmpty)
         #expect(list.bar.isHidden)
     }
 
     @Test
     func anotherListsMenuOrAnyOtherMenuLocksNothing() throws {
-        let list = BarList()
-        let other = BarList()
+        let notifications = NotificationCenter()
+        let list = BarList(notifications: notifications)
+        let other = BarList(notifications: notifications)
         list.showGroups()
         other.showGroups()
         try list.hover(2)
         let menu = try #require(try other.cell(of: 3).menu(for: try other.menuEvent(on: 3)))
 
-        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
-        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: NSMenu())
+        notifications.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+        notifications.post(name: NSMenu.didBeginTrackingNotification, object: NSMenu())
         try list.hover(4)
 
         #expect(list.hovered == [4])
         #expect(other.hovered == [3])
-        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
+        notifications.post(name: NSMenu.didEndTrackingNotification, object: menu)
         #expect(other.hovered.isEmpty)
     }
 
@@ -1099,7 +1103,7 @@ struct HoverBarTests {
         list.showGroups()
         try list.hover(3)
         let menu = try #require(try list.cell(of: 3).menu(for: try list.menuEvent(on: 3)))
-        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+        list.notifications.post(name: NSMenu.didBeginTrackingNotification, object: menu)
         var rows = list.rows
 
         rows.remove(at: 2)
@@ -1112,7 +1116,7 @@ struct HoverBarTests {
         list.actions.calls = []
         menu.performActionForItem(at: 0)
         #expect(list.actions.calls == ["create thread from 3"], "the item still names its message")
-        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
+        list.notifications.post(name: NSMenu.didEndTrackingNotification, object: menu)
     }
 
     // More's menu is open when its row goes: the button of the next bar isn't the one that opened it.
@@ -1122,7 +1126,7 @@ struct HoverBarTests {
         list.showGroups()
         var open: NSMenu?
         list.controller.popUp = { menu, _, _ in
-            NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+            list.notifications.post(name: NSMenu.didBeginTrackingNotification, object: menu)
             open = menu
         }
         try list.hover(2)
@@ -1132,7 +1136,7 @@ struct HoverBarTests {
 
         rows.remove(at: 1)
         list.show(rows)
-        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: try #require(open))
+        list.notifications.post(name: NSMenu.didEndTrackingNotification, object: try #require(open))
         try list.hover(3)
 
         #expect(try list.barOwner() == 3)
@@ -1146,7 +1150,7 @@ struct HoverBarTests {
         list.showGroups()
         var open: NSMenu?
         list.controller.popUp = { menu, _, _ in
-            NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+            list.notifications.post(name: NSMenu.didBeginTrackingNotification, object: menu)
             open = menu
         }
         try list.hover(2)
@@ -1161,8 +1165,30 @@ struct HoverBarTests {
         let rebuilt = try #require(list.bar.button(.more))
         #expect(rebuilt !== more)
         #expect(rebuilt.isSelected)
-        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: try #require(open))
+        list.notifications.post(name: NSMenu.didEndTrackingNotification, object: try #require(open))
         #expect(!rebuilt.isSelected)
+    }
+
+    @Test
+    func clickingMoreWhileShiftIsHeldCollapsesTheBarWhileTheMenuTracks() throws {
+        let list = BarList()
+        list.showGroups()
+        list.shift = true
+        try list.hover(2)
+        #expect(list.bar.items.map(\.action) == BarList.shifted)
+
+        var itemsWhileOpen: [MessageAction] = []
+        list.controller.popUp = { menu, _, _ in
+            list.notifications.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+            itemsWhileOpen = list.bar.items.map(\.action)
+            list.notifications.post(name: NSMenu.didEndTrackingNotification, object: menu)
+        }
+        let more = try #require(list.bar.button(.more))
+        list.bar.onPress(true)
+        more.performClick(nil)
+        list.bar.onPress(false)
+
+        #expect(itemsWhileOpen == BarList.plain)
     }
 
     // The item was made for the row as it was when the menu opened; the message was edited since.
@@ -1195,6 +1221,26 @@ struct HoverBarTests {
                 rows: list.rows, reachedOldest: true,
                 revealedSpoilers: [SpoilerKey(messageId: MessageId(rawValue: 2), index: 0)]))
 
+        #expect(list.bar.items.map(\.action) == [.viewThread, .more])
+        #expect(list.hovered == [2])
+        #expect(try list.barOwner() == 2)
+    }
+
+    // A permission or channel update bumps actionsVersion without changing rows: the hovered bar
+    // re-reads its allowed actions at once.
+    @Test
+    func anActionsVersionChangeReadsTheHoveredRowsBarAgainWithoutRowChanges() throws {
+        let list = BarList()
+        list.showGroups()
+        try list.hover(2)
+        #expect(list.bar.items.map(\.action) == BarList.plain)
+
+        list.actions.calls = []
+        list.actions.bars[2] = ([.viewThread, .more], BarList.shifted)
+        list.controller.show(
+            MessageTableState(rows: list.rows, reachedOldest: true, actionsVersion: 1))
+
+        #expect(list.actions.calls.contains("bar of 2"))
         #expect(list.bar.items.map(\.action) == [.viewThread, .more])
         #expect(list.hovered == [2])
         #expect(try list.barOwner() == 2)
@@ -1461,13 +1507,189 @@ struct HoverBarTests {
             #expect(abs(middle.0 - 14) <= 1.5 && abs(middle.1 - 14) <= 2, "\(symbol): centred at \(middle)")
         }
     }
+
+    @Test
+    func releasingShiftOverTheShiftedBarsOverhangMovesHoverToTheRowUnderThePointer() throws {
+        let list = BarList()
+        list.show([
+            row(1, by: author(2, "Ray"), at: list.noon, content: "first"),
+            row(2, by: author(2, "Ray"), at: list.noon + 10, content: "second"),
+        ])
+        try list.hover(2)
+        list.shift = true
+        list.controller.pointerMoved()
+        let copyLink = try #require(list.bar.button(.copyLink))
+        let overCopyLink = list.table.convert(
+            NSPoint(x: copyLink.bounds.midX, y: copyLink.bounds.midY), from: copyLink)
+        list.move(to: overCopyLink)
+        #expect(list.bar.isPointerInside)
+        #expect(list.hovered == [2])
+
+        list.shift = false
+        list.controller.pointerMoved()
+
+        #expect(!list.bar.isPointerInside)
+        #expect(list.hovered == [1])
+    }
+
+    @Test
+    func shiftRebuildAndDirectEntryLightTheButtonUnderThePointerInOnePass() throws {
+        // 1. Pressing Shift while resting on `more` keeps the newly built `more` button lit in one pass.
+        let list = BarList()
+        list.showGroups()
+        try list.hover(2)
+        let more = try #require(list.bar.button(.more))
+        let overMore = list.table.convert(
+            NSPoint(x: more.bounds.midX, y: more.bounds.midY), from: more)
+        list.move(to: overMore)
+        #expect(more.isHovered)
+
+        list.shift = true
+        let flags = try #require(
+            NSEvent.keyEvent(
+                with: .flagsChanged, location: .zero, modifierFlags: .shift, timestamp: 0,
+                windowNumber: list.window.windowNumber, context: nil, characters: "",
+                charactersIgnoringModifiers: "", isARepeat: false, keyCode: 56))
+        _ = list.controller.monitored(flags)
+        let rebuiltMore = try #require(list.bar.button(.more))
+        #expect(rebuiltMore !== more)
+        #expect(rebuiltMore.isHovered)
+
+        // 2. Moving straight from outside onto the part of row 2's `more` that lies inside row 2's box
+        // lights it in one pass.
+        let list2 = BarList()
+        list2.showGroups()
+        try list2.hover(2)
+        let targetMore = try #require(list2.bar.button(.more))
+        let targetSpot = list2.table.convert(
+            NSPoint(x: targetMore.bounds.midX, y: targetMore.bounds.maxY - 2), from: targetMore)
+        #expect(try list2.box(of: 2).contains(targetSpot))
+        list2.pointer.location = nil
+        list2.controller.pointerMoved()
+        #expect(list2.bar.isHidden)
+
+        list2.move(to: targetSpot)
+        #expect(!list2.bar.isHidden)
+        #expect(try list2.barOwner() == 2)
+        #expect(list2.bar.button(.more)?.isHovered == true)
+    }
+
+    @Test
+    func emptyingARowsActionsUnderItsBarsOverhangMovesHoverToTheRowBelow() throws {
+        let list = BarList()
+        let rows = [
+            row(1, by: author(2, "Ray"), at: list.noon, content: "first"),
+            row(2, by: author(2, "Ray"), at: list.noon + 10, content: "second"),
+        ]
+        list.show(rows)
+        try list.hover(2)
+        let row1Box = try list.box(of: 1)
+        let overhang = NSPoint(x: list.bar.frame.midX, y: list.bar.frame.minY + 2)
+        #expect(row1Box.contains(overhang))
+        list.move(to: overhang)
+        #expect(list.hovered == [2])
+
+        list.actions.bars[2] = ([], [])
+        list.show(
+            [
+                rows[0],
+                row(2, by: author(2, "Ray"), at: list.noon + 10, content: "second updated"),
+            ],
+            bars: false)
+
+        #expect(list.hovered == [1])
+        #expect(!list.bar.isHidden)
+        #expect(try list.barOwner() == 1)
+    }
+
+    @Test
+    func shiftWhilePressingAButtonDoesNotRebuildTheBar() throws {
+        let list = BarList()
+        list.showGroups()
+        try list.hover(2)
+        let pressed = list.bar.buttons
+        #expect(pressed.map(\.toolTip) == ["createThread", "more"])
+
+        list.bar.onPress(true)
+        list.shift = true
+        let flags = try #require(
+            NSEvent.keyEvent(
+                with: .flagsChanged, location: .zero, modifierFlags: .shift, timestamp: 0,
+                windowNumber: list.window.windowNumber, context: nil, characters: "",
+                charactersIgnoringModifiers: "", isARepeat: false, keyCode: 56))
+        #expect(!list.controller.monitored(flags))
+        let sameButtons = list.bar.buttons.elementsEqual(pressed) { $0 === $1 }
+        #expect(sameButtons)
+
+        list.bar.onPress(false)
+        #expect(list.bar.buttons.map(\.toolTip) == ["copyLink", "markUnread", "createThread", "more"])
+    }
+
+    @Test
+    func theBarHidesWhenItsRowScrollsOutOfVisibleRect() throws {
+        let list = BarList()
+        let rows = (1...25).map { i in
+            row(UInt64(i), by: author(2, "Ray"), at: list.noon + TimeInterval(i * 10), content: "row \(i)")
+        }
+        list.show(rows)
+        let scroll = list.controller.scrollView
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        list.window.layoutIfNeeded()
+
+        try list.hover(1)
+        #expect(!list.bar.isHidden)
+        list.bar.onPress(true)
+        defer { list.bar.onPress(false) }
+
+        let index = try #require(list.table.row(for: try list.cell(of: 1)) >= 0 ? list.table.row(for: try list.cell(of: 1)) : nil)
+        let rowRect = list.table.rect(ofRow: index)
+        // Scroll just past row 1 so AppKit's prepared overdraw still keeps its cell view alive.
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: rowRect.maxY + 12))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        list.window.layoutIfNeeded()
+        list.controller.pointerMoved()
+
+        #expect(!rowRect.intersects(list.table.visibleRect))
+        #expect(list.bar.isHidden)
+    }
+
+    @Test
+    func theBarClearsStartRoomAndRepositionsWhenStartRoomChangesWithoutBeginningRow() throws {
+        let list = BarList()
+        let rows = list.many(25)
+        for row in rows {
+            list.actions.bars[row.id.rawValue] = (BarList.plain, BarList.shifted)
+        }
+        list.controller.show(MessageTableState(rows: rows, reachedOldest: false, startRoom: 0))
+        list.window.layoutIfNeeded()
+        let scroll = list.controller.scrollView
+        // Scroll so row 1 is flush with the top of the visible rect.
+        let topY = list.table.rect(ofRow: list.index(of: 1)).minY
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: topY))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        list.window.layoutIfNeeded()
+
+        try list.hover(1)
+        #expect(!list.bar.isHidden)
+        let beforeY = list.bar.frame.minY
+        #expect(beforeY <= list.table.visibleRect.minY + 10)
+
+        // Adding startRoom (e.g. a top banner) with no `.edge(.beginning)` row must still
+        // reposition the hover bar below the banner.
+        list.controller.show(MessageTableState(rows: rows, reachedOldest: false, startRoom: 44))
+        list.window.layoutIfNeeded()
+
+        #expect(!list.bar.isHidden)
+        #expect(list.bar.frame.minY >= list.table.visibleRect.minY + 44 + 4 - 1)
+    }
 }
 
 // AppKit's own menus, popped onto a screen and cancelled from inside their tracking loop: its
 // tracking notifications are what lights the row and lets it go.
-@MainActor
+@MainActor @Suite(.serialized)
 struct RealMenuTests {
-    let list = BarList()
+    let list = BarList(notifications: .default)
 
     init() {
         list.actions.startsThreads = [1, 2]

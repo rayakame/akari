@@ -22,6 +22,7 @@ struct MessageTableState: Equatable {
     var newMessages: MessageId?
     var unreadJumps = 0
     var messageJump: MessageListModel.MessageJump?
+    var actionsVersion = 0
     // Kept clear above the start's icon for what covers the list's top.
     var startRoom: CGFloat = 0
     /// Where the rows' images come from; `nil` shows placeholders only.
@@ -295,6 +296,12 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             noteApply(started, inserting: changes.inserted, of: next, held: held)
         }
         reload(revealedNow)
+        if state.actionsVersion != previous.actionsVersion {
+            barStale = true
+            if changes.isEmpty {
+                updatePointer()
+            }
+        }
         // A new table for a model that jumped before doesn't jump again.
         if wasFilled, state.unreadJumps != previous.unreadJumps {
             scroll(toRow: lineRow, below: state.startRoom)
@@ -437,6 +444,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
     }
 
     deinit {
+        notifications.removeObserver(self)
         for observer in timeObservers {
             notifications.removeObserver(observer)
         }
@@ -455,34 +463,25 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         texts.removeAll()
         embedTexts.removeAll()
         boxContents.removeAll()
-        let place = pinsToBottom ? nil : visibleAnchor(skipping: [])
-        if let place {
-            anchor = place
-        }
         rowHeights.removeAll()
         let next = timeline(of: state)
         let changes = TimelineChanges(from: timeline.items, to: next.items)
         if !changes.isEmpty {
             apply(next, changes)
         }
-        ownChanges += 1
-        defer { ownChanges -= 1 }
-        // Not only the visible rows: AppKit prepares row views beyond them, and a slight scroll
-        // shows those as they are.
-        var held = IndexSet()
-        tableView.enumerateAvailableRowViews { _, row in
-            if row >= 0 {
-                held.insert(row)
+        keepingPlace {
+            // Not only the visible rows: AppKit prepares row views beyond them, and a slight scroll
+            // shows those as they are.
+            var held = IndexSet()
+            tableView.enumerateAvailableRowViews { _, row in
+                if row >= 0 {
+                    held.insert(row)
+                }
             }
-        }
-        if !held.isEmpty {
-            tableView.reloadData(forRowIndexes: held, columnIndexes: [0])
-        }
-        noteHeights(of: IndexSet(integersIn: 0..<tableView.numberOfRows))
-        if pinsToBottom {
-            scrollToBottom()
-        } else {
-            restoreAnchor()
+            if !held.isEmpty {
+                tableView.reloadData(forRowIndexes: held, columnIndexes: [0])
+            }
+            noteHeights(of: IndexSet(integersIn: 0..<tableView.numberOfRows))
         }
         updateRelativeTimer()
         updatePointer()
@@ -937,6 +936,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
                 if case .edge(.beginning) = $0 { true } else { false }
             })
         else {
+            updatePointer()
             return
         }
         keepingPlace {
@@ -1392,6 +1392,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         guard let menu = MessageMenu.menu(menuItems(for: row)) else {
             return
         }
+        barPressed = false
         moreMenu = menu
         popUp(menu, NSPoint(x: 0, y: button.bounds.maxY + 4), button)
         moreMenu = nil
@@ -1647,10 +1648,10 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
             center.addObserver(self, selector: #selector(keyChanged), name: name, object: nil)
         }
-        center.addObserver(
+        notifications.addObserver(
             self, selector: #selector(menuOpened), name: NSMenu.didBeginTrackingNotification,
             object: nil)
-        center.addObserver(
+        notifications.addObserver(
             self, selector: #selector(menuClosed), name: NSMenu.didEndTrackingNotification,
             object: nil)
         center.addObserver(
@@ -1854,8 +1855,14 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
     // pointer, and the cursor, from what's there now. Nothing in the rows tracks the pointer.
     private func updatePointer() {
         let location = pointer()
-        let hit = hitView(at: location)
+        var hit = hitView(at: location)
+        let barBefore = (hoverBar.isHidden, hoverBar.frame, barShown?.row, barShown?.shift)
         updateHover(at: location, hit: hit)
+        if hoverBar.isHidden != barBefore.0 || hoverBar.frame != barBefore.1
+            || barShown?.row != barBefore.2 || barShown?.shift != barBefore.3
+        {
+            hit = hitView(at: location)
+        }
         let target = location.flatMap { self.target(at: $0, hit: hit) }
         let text = target?.view as? MessageTextView
         if underlinedText !== text {
@@ -1994,9 +2001,23 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         return (nil, .arrow)
     }
 
+    private func rowAt(_ point: NSPoint) -> Int {
+        let row = tableView.row(at: point)
+        // The space before a group and the scrollbar's gutter belong to no message.
+        if row >= 0,
+            let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false)
+                as? MessageMenuRow,
+            !cell.box.contains(cell.convert(point, from: tableView))
+        {
+            return -1
+        }
+        return row
+    }
+
     private func updateHover(at location: NSPoint?, hit: NSView?) {
         var row = -1
         var overBar = false
+        var pointer: NSPoint?
         if let selected {
             row = timeline.items.firstIndex { $0.id == selected } ?? -1
             if row < 0 {
@@ -2009,11 +2030,14 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             // Rows can move under a press: its click is the pressed message's, never another's.
             row = barShown.flatMap { timelineIndex(of: $0.row) } ?? -1
             if row >= 0, let location {
-                overBar = hoverBar.frame.contains(tableView.convert(location, from: nil))
+                let point = tableView.convert(location, from: nil)
+                pointer = point
+                overBar = hoverBar.frame.contains(point)
             }
         } else if selected == nil, let location {
             let point = tableView.convert(location, from: nil)
             if tableView.visibleRect.contains(point), hit?.isDescendant(of: tableView) == true {
+                pointer = point
                 // The bar belongs to its row, also where it lies over the row above.
                 if !hoverBar.isHidden, hoverBar.frame.contains(point), let shown = barShown?.row,
                     let index = timelineIndex(of: shown)
@@ -2021,22 +2045,24 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
                     row = index
                     overBar = true
                 } else {
-                    row = tableView.row(at: point)
+                    row = rowAt(point)
                 }
-            }
-            // The space before a group and the scrollbar's gutter belong to no message.
-            if row >= 0, !overBar,
-                let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false)
-                    as? MessageMenuRow,
-                !cell.box.contains(cell.convert(point, from: tableView))
-            {
-                row = -1
             }
         }
         hovered = timeline.items.indices.contains(row) ? timeline.items[row].id : nil
         hoveredIndex = row
-        hoverBar.isPointerInside = overBar
         updateBar()
+        // Shifting the bar narrower can leave a pointer that was over its overhang on another row.
+        if selected == nil, !barPressed, overBar, let pointer,
+            hoverBar.isHidden || !hoverBar.frame.contains(pointer)
+        {
+            row = rowAt(pointer)
+            hovered = timeline.items.indices.contains(row) ? timeline.items[row].id : nil
+            hoveredIndex = row
+            updateBar()
+        }
+        hoverBar.isPointerInside =
+            !hoverBar.isHidden && pointer.map { hoverBar.frame.contains($0) } == true
         tableView.enumerateAvailableRowViews { rowView, index in
             (rowView.view(atColumn: 0) as? MessageCell)?.isHovered = index == row
         }
@@ -2051,9 +2077,12 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         updateMediaAnimation()
     }
 
-    // The hovered row's bar, read when the row, Shift or the row's content changes: nothing
-    // announces what a message allows.
+    // The hovered row's bar, read when the row, Shift, the row's content, or channel actions change.
     private func updateBar() {
+        if barPressed {
+            placeBar()
+            return
+        }
         let shift = selected == nil && modifiers().contains(.shift)
         guard let hovered, let actions, let index = timelineIndex(of: hovered),
             case .message(let row, _) = timeline.items[index]
@@ -2085,6 +2114,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         guard let shown = barShown, !hoverBar.items.isEmpty,
             let index = timelineIndex(of: shown.row),
             index < tableView.numberOfRows,
+            tableView.rect(ofRow: index).intersects(tableView.visibleRect),
             case .message(let row, let startsGroup) = timeline.items[index],
             let cell = tableView.view(atColumn: 0, row: index, makeIfNecessary: false)
                 as? MessageMenuRow
@@ -2100,7 +2130,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         let width = MessageHoverBar.width(buttons: hoverBar.items.count)
         let frame = NSRect(
             x: rect.minX + box.maxX - MessageHoverBar.trailing - width,
-            y: max(top - overhang, tableView.visibleRect.minY + 4), width: width,
+            y: max(top - overhang, tableView.visibleRect.minY + state.startRoom + 4), width: width,
             height: MessageHoverBar.height)
         hoverBar.frame = tableView.backingAlignedRect(frame, options: .alignAllEdgesNearest)
         hoverBar.isHidden = false

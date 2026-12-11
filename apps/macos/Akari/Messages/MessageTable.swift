@@ -163,6 +163,7 @@ struct MessageArea: View {
             hiddenDownloads: messages.channelsHidingDownloads,
             newMessages: messages.newMessagesLine,
             unreadJumps: messages.unreadJumps, messageJump: messages.messageJump,
+            actionsVersion: messages.actionsVersion,
             startRoom: messages.composer.locked ? LockedBanner.room : 0,
             images: ImageCacheRef(images, placeholders: placeholders), motion: motion,
             focused: focused)

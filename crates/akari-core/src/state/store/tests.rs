@@ -1770,7 +1770,7 @@ fn marking_a_guild_read_is_one_change_batch() {
     let subscription = store.subscribe();
     store.record_holds();
 
-    let acks = store.mark_guilds_read(&[guild]);
+    let acks = store.mark_guilds_read(&[guild], &[]);
 
     assert_eq!(acks.len(), unread.len());
     assert_eq!(store.guild_badge(guild), Badge::default());
@@ -1947,6 +1947,63 @@ fn a_mark_read_behind_ready_changes_nothing() {
 }
 
 #[test]
+fn mark_unread_during_ready_preparation_drops_earlier_mark_read() {
+    let store = ready_store();
+    store.view_channel(general());
+    let ticket = store.begin_load(general(), LoadKind::Latest, None).unwrap();
+    let message: model::Message =
+        serde_json::from_str(include_str!("../../../tests/fixtures/message_create.json")).unwrap();
+    let id = message.id;
+    store.finish_load(ticket, vec![message], true);
+
+    let prepared = store.prepare_ready(ready_where(|_| {}));
+    store.mark_read(general());
+    assert!(store.mark_unread(general(), id).is_some());
+
+    store.replace(prepared);
+
+    assert!(store.channel_badge(general()).unread);
+    assert_eq!(
+        store.read_state(general()).and_then(|read| read.acked),
+        Some(Snowflake::new(400_000_000_000_000_002))
+    );
+}
+
+#[tokio::test]
+async fn mark_unread_during_ready_preparation_emits_badge_change_on_swap() {
+    let store = ready_store();
+    store.view_channel(general());
+    let ticket = store.begin_load(general(), LoadKind::Latest, None).unwrap();
+    let message: model::Message =
+        serde_json::from_str(include_str!("../../../tests/fixtures/message_create.json")).unwrap();
+    let id = message.id;
+    store.finish_load(ticket, vec![message], true);
+    store.mark_read(general());
+    assert!(!store.channel_badge(general()).unread);
+
+    let prepared = store.prepare_ready(ready_where(|ready| {
+        ready["guilds"][0]["channels"][0]["last_message_id"] = id.get().to_string().into();
+        ready["read_state"]["entries"][0]["last_message_id"] = id.get().to_string().into();
+        ready["read_state"]["entries"][0]["mention_count"] = 0.into();
+    }));
+    assert!(store.mark_unread(general(), id).is_some());
+    assert!(store.channel_badge(general()).unread);
+
+    let subscription = store.subscribe();
+    store.replace(prepared);
+
+    assert!(!store.channel_badge(general()).unread);
+    let events = subscription.next_batch(1000).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            StoreEvent::BadgeChanged { channel_id, .. } if *channel_id == general()
+        )),
+        "expected BadgeChanged on swap after mark_unread during READY preparation: {events:?}"
+    );
+}
+
+#[test]
 fn an_abandoned_preparation_drops_its_journal() {
     let store = ready_store();
     let prepared = store.prepare_ready(ready_where(|_| {}));
@@ -1978,7 +2035,11 @@ fn reading_and_marking_guilds_read_during_ready_preparation_survive_the_swap() {
     let prepared = store.prepare_ready(ready_where(thread_unread));
 
     assert!(!store.set_reading(&[general()]).is_empty());
-    assert!(!store.mark_guilds_read(&[Snowflake::new(G1)]).is_empty());
+    assert!(
+        !store
+            .mark_guilds_read(&[Snowflake::new(G1)], &[])
+            .is_empty()
+    );
     store.replace(prepared);
 
     let read = store.read_state(general()).unwrap();
@@ -1993,7 +2054,7 @@ fn a_refused_ack_during_ready_preparation_isnt_replayed() {
     let prepared = store.prepare_ready(ready_where(|_| {}));
     let ack = store.mark_read(general()).unwrap();
 
-    assert!(store.undo_ack(ack.channel, ack.before, ack.after));
+    assert!(store.undo_ack(ack.channel, ack.before, ack.after, false));
     store.replace(prepared);
 
     assert!(store.channel_badge(general()).unread);
@@ -2043,7 +2104,7 @@ fn an_ack_undone_while_ready_is_prepared_still_gets_its_badge_event() {
         ready["read_state"]["entries"][0]["last_message_id"] = "400000000000000003".into();
         ready["read_state"]["entries"][0]["mention_count"] = 0.into();
     }));
-    assert!(store.undo_ack(ack.channel, ack.before, ack.after));
+    assert!(store.undo_ack(ack.channel, ack.before, ack.after, false));
     assert!(store.channel_badge(general()).unread);
     let subscription = store.subscribe();
 

@@ -167,7 +167,8 @@ A row of small buttons over the hovered message's top right corner. From the cod
 *Akari: one bar for the whole list, a view of the list's controller laid over the rows; the
 controller's pointer authority lights its buttons, and the rows track nothing
 ([message-list.md](message-list.md#selecting-text)). What the bar lists is read from the core when
-the hovered row or Shift changes and when the row's content changes, not on every move.*
+the hovered row or Shift changes, when the row's content changes, or when guild, member, role, or
+channel updates can change what a message allows, not on every move.*
 
 *Akari: the bar exists only over a hovered row, so VoiceOver's navigation doesn't reach it; the
 row's menu has the same actions.*
@@ -268,12 +269,12 @@ keeps the channel unread while it stays open are in
   closed), marking it read (Escape) or writing there ends that. Scrolling, another window, the
   Mac asleep or a lost connection don't: the channel is still open. Coming back to a channel
   that was left reads it as always.
-- *Akari: the badge and the new messages line change at the click; the official client waits
-  for Discord's answer. If Discord refuses, they go back and one alert says so ("Couldn't Mark as
-  Unread"). A mark that something later replaced before it counted (Escape right after, the
-  channel read or marked on another device, a new session with another position) takes its line
-  back without an alert: nothing failed. Back is where Discord has the line: after two marks in
-  a row, at the first one's message only if Discord took that mark, else where the line was
-  before both.*
+- *Akari: the badge and the new messages line change at the click; the official client waits for
+  Discord's answer. If Discord refuses, they go back and one alert says so ("Couldn't Mark as
+  Unread"). A mark that something later replaced before it counted (Escape right after, a
+  message the user wrote there, the channel marked on another device, a new session with another
+  position) takes its line back without an alert: nothing failed. Back is where Discord has the
+  line: after two marks in a row, at the first one's message only if Discord took that mark,
+  else where the line was before both.*
 - *Akari: the official client's Alt+Enter on a message with keyboard focus is left out with
   the other keys of a focused message.*

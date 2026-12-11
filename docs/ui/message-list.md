@@ -513,7 +513,10 @@ Akari's line (acks: [read-states.md](../protocol/read-states.md#acks-in-the-offi
   Discord's, never back. That covers a list opened from the disk cache at launch after the user
   read on another device while Akari was closed. Akari sets no channel as being read until the
   session is online, so READY's positions aren't Akari's own acks; once Akari has read the
-  channel, a later READY moves nothing.
+  channel, a later READY moves nothing. A Mark Unread Discord took ends that: the channel isn't
+  read while the mark stands, so a later READY moves the line forward again, as the official
+  client rebuilds its line on READY. A READY while a mark waits for Discord's answer moves only
+  where the line goes back to if the mark doesn't count; the answer decides what shows.
 - While there is no line, the next message from someone else gets one, also while the user
   reads at the bottom; later messages go below it. Acks, scrolling and reconnects keep it.
   Sending a message, Escape, and "Mark As Read" of the channel or its server remove it, and
@@ -535,7 +538,9 @@ Akari's bar:
   stays gone for that line; a line for a later read position can bring it back. No line, no
   bar. A line on screen when the channel opens never brings it.
 - "{n} new messages since {time}", "1 new message since {time}" for one. n counts the loaded
-  messages from others from the line on. It reads "{n}+ new messages" when the read position is
+  messages from others from the line on, and the message Mark Unread named when it is the user's
+  own, so a line over it never says 0 (the official client counts every loaded message after the
+  read position, whoever wrote it). It reads "{n}+ new messages" when the read position is
   older than every loaded message and the channel's first message isn't loaded, or when the
   list doesn't reach the present. The time is the first unread message's, as message times are
   shown, or the read position's when that message isn't loaded (a channel never read has none,

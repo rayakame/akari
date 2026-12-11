@@ -225,7 +225,7 @@ struct NewMessagesLineTests {
         store.update { [me] in $0.show(message(3, by: me)) }
         shown([1, 2, 3, 4], readUpTo: 4)
         let model = makeModel()
-        _ = model.markUnread(from: id(2))
+        model.markUnread(from: id(2))(true)
 
         store.update { [here] in $0.readStates[here] = readState(2) }
         model.newSession()
@@ -506,5 +506,140 @@ struct NewMessagesLineTests {
 
         #expect(list.newMessagesLine == id(3))
         session.close()
+    }
+
+    @Test
+    func aReplacedMarkAfterReadyDoesNotUndoReadysNewerPosition() {
+        shown([1, 2, 3, 4], readUpTo: 2)
+        let model = makeModel()
+        let answer = model.markUnread(from: id(1))
+        #expect(model.newMessagesLine == id(1))
+
+        store.update { [here] in $0.readStates[here] = readState(4) }
+        model.newSession()
+        #expect(model.newMessagesLine == id(1), "the answer settles it")
+
+        answer(false)
+        #expect(model.newMessagesLine == nil)
+    }
+
+    @Test
+    func aReadyAfterConfirmedMarkUnreadMovesTheLineEvenAfterReadingHere() throws {
+        shown([1, 2, 3, 4, 5, 6], readUpTo: 2)
+        account.readStateAfterReading.withLock { $0 = readState(6) }
+        let (session, list) = try connectingSession()
+        session.apply(EventBatch([.ready, .connection(state: .online)]))
+        #expect(account.readingCalls.current == [[here]])
+
+        list.markUnread(from: id(2))(true)
+        #expect(list.newMessagesLine == id(2))
+        // Online events while the mark stands (like the mark's own badge change) don't re-arm readHere.
+        session.apply(EventBatch([.badgeChanged(channelId: here, guildId: id(1))]))
+
+        store.update { [here] in $0.readStates[here] = readState(6) }
+        session.apply(EventBatch([.connection(state: .connecting)]))
+        session.apply(EventBatch([.ready]))
+
+        #expect(list.newMessagesLine == nil)
+        session.close()
+    }
+
+    @Test
+    func aReadyWithNewerPositionSupersedesAPendingMarkAfterReadingHere() throws {
+        shown([1, 2, 3, 4, 5, 6], readUpTo: 2)
+        account.readStateAfterReading.withLock { $0 = readState(6) }
+        let (session, list) = try connectingSession()
+        session.apply(EventBatch([.ready, .connection(state: .online)]))
+        #expect(account.readingCalls.current == [[here]])
+
+        let answer = list.markUnread(from: id(2))
+        #expect(list.newMessagesLine == id(2))
+
+        // A READY still carrying our pre-mark auto-ack keeps the pending mark.
+        session.apply(EventBatch([.connection(state: .connecting)]))
+        session.apply(EventBatch([.ready]))
+        #expect(list.newMessagesLine == id(2))
+
+        // A READY carrying a newer read position from another device: the core replaces the mark.
+        store.update { [here] in $0.readStates[here] = readState(7) }
+        session.apply(EventBatch([.ready]))
+        #expect(list.newMessagesLine == id(2))
+
+        answer(false)
+        #expect(list.newMessagesLine == nil)
+        session.close()
+    }
+
+    @Test
+    func aReadyCarryingConfirmedFirstMarkAckKeepsPendingSecondMarkWithRealSnowflakes() {
+        store.update { [mira] state in
+            for raw in [UInt64(10), 20, 30] {
+                state.show(message(raw, by: mira))
+            }
+        }
+        shown([10, 20, 30], readUpTo: 30)
+        let model = makeModel()
+
+        let first = model.markUnread(from: id(30))
+        let second = model.markUnread(from: id(10))
+        first(true)
+
+        // READY carries Discord's actual acked position for Mark #1 (the previous loaded message, 20).
+        store.update { [here] in $0.readStates[here] = readState(20) }
+        model.newSession()
+
+        #expect(model.newMessagesLine == id(10))
+        second(true)
+        #expect(model.newMessagesLine == id(10))
+    }
+
+    @Test
+    func aReadyThatHasAPendingMarkKeepsItsLineOverTheUsersOwnMessage() {
+        store.update { [me, mira] state in
+            state.show(message(10, by: mira))
+            state.show(message(20, by: mira))
+            state.show(message(30, by: me))
+        }
+        shown([10, 20, 30], readUpTo: 30)
+        let model = makeModel()
+        model.noteReading()
+
+        let answer = model.markUnread(from: id(30))
+        #expect(model.newMessagesLine == id(30))
+
+        // Discord took the mark before READY was made: the core answers that it took it.
+        store.update { [here] in $0.readStates[here] = readState(20) }
+        model.newSession()
+        #expect(model.newMessagesLine == id(30))
+
+        answer(true)
+        #expect(model.newMessagesLine == id(30))
+
+        // A taken mark ends reading here: a later READY moves the line, as Discord's client does.
+        store.update { [here] in $0.readStates[here] = readState(30) }
+        model.newSession()
+        #expect(model.newMessagesLine == nil)
+    }
+
+    @Test
+    func aReadyBehindAPendingMarkMovesNothing() {
+        store.update { [mira] state in
+            for raw in [UInt64(10), 20, 30] {
+                state.show(message(raw, by: mira))
+            }
+        }
+        shown([10, 20, 30], readUpTo: 30)
+        let model = makeModel()
+
+        let answer = model.markUnread(from: id(30))
+        #expect(model.newMessagesLine == id(30))
+
+        // Another device marked unread at 20 (acked=10) before reconnect: the core replaces the mark.
+        store.update { [here] in $0.readStates[here] = readState(10) }
+        model.newSession()
+        #expect(model.newMessagesLine == id(30))
+
+        answer(false)
+        #expect(model.newMessagesLine == nil, "never back")
     }
 }

@@ -20,8 +20,8 @@ use crate::rest::{
     RequestError, uri_component,
 };
 use crate::state::{
-    Ack, ConnectionState, Cursor, ForumView, Learned, LoadKind, LoadTicket, Message, OLDER_PAGE,
-    PageKey, StarterFetch, Store, WindowLimits, message_length,
+    Ack, Applied, ConnectionState, Cursor, ForumView, Learned, LoadKind, LoadTicket, Message,
+    OLDER_PAGE, PageKey, StarterFetch, Store, WindowLimits, message_length,
 };
 use crate::{DiscordClient, LoadReport, MessagePreparer, Token, ms};
 pub use acks::MarkOutcome;
@@ -619,10 +619,12 @@ impl Shared {
     fn ack_refused(&self, refusal: Refusal) {
         let channel_id = refusal.channel.get();
         let message_id = refusal.sent.get();
-        if self
-            .store
-            .undo_ack(refusal.channel, refusal.undo, refusal.after)
-        {
+        if self.store.undo_ack(
+            refusal.channel,
+            refusal.undo,
+            refusal.after,
+            refusal.was_held,
+        ) {
             tracing::warn!(
                 target: "akari_core::acks",
                 channel_id,
@@ -651,8 +653,8 @@ impl Shared {
         stored.and_then(|state| state.acked) == Some(ack.message_id.cast())
     }
 
-    // Without the gate but for an ack: the pump forgets and swaps itself, so its own acks
-    // can't come between.
+    // Without the gate but for an ack or a message: the pump forgets and swaps itself, so its own
+    // acks can't come between.
     fn dispatched(self: &Arc<Self>, event: ConnectionEvent, connecting: &dyn Fn() -> bool) {
         let ack = match &event {
             ConnectionEvent::Dispatch(DispatchEvent::MessageAck(ack)) if ack.ack_type == 0 => {
@@ -660,8 +662,13 @@ impl Shared {
             }
             _ => None,
         };
+        let gated = ack.is_some()
+            || matches!(
+                &event,
+                ConnectionEvent::Dispatch(DispatchEvent::MessageCreate(_))
+            );
         // So a local ack or a Mark Unread can't come between the check and the write.
-        let _gate = ack.map(|_| self.acks.gate());
+        let _gate = gated.then(|| self.acks.gate());
         if let Some(ack) = ack {
             if ack.manual {
                 let echo = self.acks.echo(ack.channel_id, ack.message_id.cast());
@@ -701,8 +708,11 @@ impl Shared {
             event,
             ConnectionEvent::Dispatch(DispatchEvent::ThreadListSync(_))
         );
-        let acks = on_event(&self.store, event, connecting);
-        self.ack_reading(acks);
+        let applied = on_event(&self.store, event, connecting);
+        if let Some((channel, id)) = applied.read_by_message {
+            self.acks.read_by_message(channel, id);
+        }
+        self.ack_reading(applied.acks);
         if synced {
             self.ask_forum_unreads();
         }
@@ -1009,6 +1019,7 @@ impl Shared {
         }
         let marked = {
             let _gate = self.acks.gate();
+            self.rest.usable()?;
             let unread = self
                 .store
                 .mark_unread(channel, message)
@@ -1552,7 +1563,13 @@ impl Account {
     /// Marks the channel read now (Escape, the context menu).
     pub fn mark_read(&self, channel: ChannelId) {
         let _gate = self.shared.acks.gate();
-        if let Some(ack) = self.shared.store.mark_read(channel) {
+        self.shared.acks.cancel_queued_mark(channel);
+        let ack = if self.shared.acks.needs_read_ack(channel) {
+            self.shared.store.ack_for_read(channel)
+        } else {
+            self.shared.store.mark_read(channel)
+        };
+        if let Some(ack) = ack {
             self.shared.acks.want(ack, Pace::Explicit);
         }
     }
@@ -1561,7 +1578,7 @@ impl Account {
     /// store has it at once. An open channel ([`Account::set_open_channels`]) isn't read again
     /// until the user leaves it, marks it read or sends a message there. An archived
     /// thread is opened and an unjoined one joined first. Resolves when Discord took the mark,
-    /// retried like every ack, or when something later replaced it
+    /// retried like every ack, or a READY has it, or when something later replaced it
     /// ([`MarkOutcome::Replaced`]: the store no longer shows the mark, and nothing failed); a
     /// refusal puts the read state back and is the error. `InvalidRequest`, without a request,
     /// where [`MessageActions::mark_unread`](crate::state::MessageActions) is false.
@@ -1577,7 +1594,16 @@ impl Account {
     /// context menu).
     pub fn mark_guilds_read(&self, guilds: &[GuildId]) {
         let _gate = self.shared.acks.gate();
-        let acks = self.shared.store.mark_guilds_read(guilds);
+        let marking = self.shared.acks.marking_channels();
+        let marking_in_guilds = self.shared.store.channels_in_guilds(guilds, &marking);
+        let mut forced = Vec::new();
+        for channel in marking_in_guilds {
+            self.shared.acks.cancel_queued_mark(channel);
+            if self.shared.acks.needs_read_ack(channel) {
+                forced.push(channel);
+            }
+        }
+        let acks = self.shared.store.mark_guilds_read(guilds, &forced);
         if !acks.is_empty() {
             self.shared.acks.want_bulk(acks);
         }
@@ -2181,9 +2207,13 @@ async fn pump(mut finish: Finish) {
                         let replaced = {
                             let _gate = shared.acks.gate();
                             let replaced = shared.store.replace(next);
+                            shared.acks.reconcile(
+                                |channel| replaced.read_states.get(&channel).copied(),
+                                |channel| replaced.held.contains(&channel),
+                            );
                             shared
-                                .acks
-                                .reconcile(|channel| replaced.read_states.get(&channel).copied());
+                                .store
+                                .hold_marked(|channel| shared.acks.marking(channel));
                             replaced
                         };
                         drop(replaced);
@@ -2228,23 +2258,23 @@ async fn pump(mut finish: Finish) {
 
 // Queued events mustn't make a disconnected account look connected. disconnect() idles the
 // gateway before it takes the store's lock, so `connecting` checked under that lock sees it.
-fn on_event(store: &Store, event: ConnectionEvent, connecting: &dyn Fn() -> bool) -> Vec<Ack> {
+fn on_event(store: &Store, event: ConnectionEvent, connecting: &dyn Fn() -> bool) -> Applied {
     match event {
         ConnectionEvent::Dispatch(event) => {
             let ready = matches!(event, DispatchEvent::Ready(_) | DispatchEvent::Resumed);
-            let ack = store.apply(event);
+            let applied = store.apply(event);
             if ready {
                 store.set_connection_if(ConnectionState::Online, connecting);
             }
-            ack
+            applied
         }
         ConnectionEvent::Reconnecting { .. } => {
             store.stop_reading();
             store.set_connection_if(ConnectionState::Connecting, connecting);
-            Vec::new()
+            Applied::default()
         }
         #[cfg(feature = "capture")]
-        ConnectionEvent::CapturedReady(_) => Vec::new(),
+        ConnectionEvent::CapturedReady(_) => Applied::default(),
     }
 }
 

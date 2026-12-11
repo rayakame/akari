@@ -296,48 +296,60 @@ Shift-held hover bar and an Option-click ([message-actions.md](../ui/message-act
 - **Threads.** An archived thread is opened first with `PATCH /channels/{id}` and
   `{"archived":false}` (the documented Modify Channel; the client's own body wasn't read, not
   observed), an unjoined one joined with `location=Mark%20Unread`. If either fails, nothing is
-  marked.
-- **The store** takes the mark at once, unlike the official client, which waits for the
-  gateway: the read state goes to the request's message ID and count, with `BadgeChanged` and
-  the guild's badge. The mark's echo is the manual MESSAGE_ACK at its position that comes while
-  the mark is on its way or after Discord took it, once per mark. It is left out while the
-  store still has the mark's position, so a mention counted since stays, and when a later ack
-  or mark of Akari's for the channel is pending, on its way or went out; otherwise (a READY
-  replaced the store meanwhile) it is written. It drops nothing from the queue. A new session
-  ends the wait, since it gets none of the old one's dispatches: a mark Discord took before
-  READY came, or while READY was converted if READY already has it, waits for no echo, and a
-  manual MESSAGE_ACK at its position after that was made elsewhere.
+  marked. The mark is taken once both are done, so what reads the channel while they are on
+  their way (Escape, the user's own message, a read on another device) is overtaken by it: a
+  known limit.
+- **The store** takes the mark at once, unlike the official client, which waits for the gateway:
+  the read state goes to the request's message ID and count, with `BadgeChanged` and the guild's
+  badge. The mark's echo is the manual MESSAGE_ACK at its position that comes while the mark is
+  on its way or after Discord took it, once per mark. It is left out while the store still has
+  the mark's position, so a mention counted since stays, and when a later ack or mark of Akari's
+  for the channel is pending, on its way or went out, or the user wrote there since; otherwise
+  (a READY replaced the store meanwhile) it is written. It drops nothing from the queue. A new
+  session ends the wait, since it gets none of the old one's dispatches: a mark Discord took
+  before READY came, or while READY was converted if READY already has it, waits for no echo,
+  and a manual MESSAGE_ACK at its position after that was made elsewhere.
 - **The request** goes through the ack queue: alone, at once, after the request on its way, so
   Discord gets an ack sent just before and the mark in that order. A pending ack for the channel
   that hasn't gone out is dropped for it, and an ack made after an unsent mark takes the mark's
-  place: the later one wins. A 429 or a transient error retries it like any ack; the call
-  resolves when Discord took it.
+  place: the later one wins. Escape and the bulk drop an unsent mark for their channels; while
+  one is on its way or waits for its echo, they ack the channel even where the store already
+  shows it read (a READY replaced the store), so the ack follows the mark. The user's own
+  message in the channel drops an unsent mark and supersedes one on its way. A 429 or a
+  transient error retries it like any ack; the call resolves when Discord took it.
 - **An ack's echo** (a plain MESSAGE_ACK) for the channel is left out while its mark is pending
   or on its way: it would show the channel read until the mark's own echo.
 - **Refused** (any other error), the read state goes back to what it was before the mark, or
-  before the unsent ack the mark replaced, while the store still holds what the mark left, and
-  the call returns Discord's error. With a later ack for the channel pending (the user marked
-  it read meanwhile) that ack goes out, carries the undo, and the call returns no error.
+  before the unsent ack the mark replaced, while the store still holds what the mark left (with
+  mentions counted since, which stay), and the call returns Discord's error. With a later ack
+  for the channel pending (the user marked it read meanwhile) that ack goes out, carries the
+  undo, and the call returns no error.
 - **A READY** before the mark went out keeps it only if Discord's position is still the one the
-  channel had before the mark; the store shows READY's state until the mark's echo.
-- **The call's answer** is `Marked` once Discord took the mark, Discord's error when it was
-  refused, and `Replaced` when the mark stopped counting before that and nothing failed: an ack
-  or a second mark took its place unsent, the channel was marked on another device, a READY
-  dropped it for Discord's position, or it was refused with a later ack pending. The store
-  then shows what replaced it, and a host takes back what it showed for the mark (the macOS
-  app its new messages line) without telling the user.
+  channel had before the mark, or, for a mark queued behind one on its way that READY keeps,
+  that one's. The store shows READY's state until the mark's echo, and an open channel stays held
+  while the mark is pending. A READY that already has the mark's position took it: the call
+  answers `Marked` and nothing more is sent.
+- **The call's answer** is `Marked` once Discord took the mark or a READY has it, Discord's
+  error when it was refused, and `Replaced` when the mark stopped counting before that and
+  nothing failed: a later ack or mark of Akari's for the channel came before Discord's answer
+  (in its place while it was unsent, after it while it was on its way), the user wrote in the
+  channel, the channel was marked on another device, a READY dropped it for Discord's position,
+  or it was refused with a later ack pending. The store then shows what replaced it, and a host
+  takes back what it showed for the mark (the macOS app its new messages line) without telling
+  the user.
 - **Reading.** The host says which channels' lists it shows (`Account::set_open_channels`: the
   open channel and the thread beside it, whether the user reads them or not). A channel marked
   unread while it is open (here, read or scrolled up, or by a manual MESSAGE_ACK from another
   device) is held: neither naming it in `set_reading` nor its list growing reads it. The hold
   ends when the channel leaves the open ones (another channel opened, the split closed, the
   session ended), when the user marks it read (the bulk too) or sends a message there, when it
-  is read on another device (a plain MESSAGE_ACK, or a READY that has it read), when the mark is
-  refused, and when the channel or its server goes. Scrolling, the window losing key, a
-  connection drop, a new session and `set_reading` without the channel don't end it. A channel
-  that leaves the open ones also stops being read, and coming back to it reads it as any channel
-  opened. A manual MESSAGE_ACK for a channel that isn't open holds nothing. Akari's rule: what
-  the official client does here wasn't read.
+  is read on another device (a plain MESSAGE_ACK, or a READY that has it read while no mark for
+  it is pending), when the mark is refused and no earlier mark held the channel, and when the
+  channel or its server goes. Scrolling, the window losing key, a connection drop, a new session
+  and `set_reading` without the channel don't end it. A channel that leaves the open ones also
+  stops being read, and coming back to it reads it as any channel opened. A manual MESSAGE_ACK
+  for a channel that isn't open holds nothing. Akari's rule: what the official client does here
+  wasn't read.
 
 ### Acks from elsewhere and READY
 

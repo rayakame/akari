@@ -34,6 +34,7 @@ pub(crate) struct Unread {
     pub(crate) mentions: u32,
     pub(crate) before: Option<ReadState>,
     pub(crate) after: Option<ReadState>,
+    pub(crate) was_held: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,10 +120,13 @@ impl State {
     }
 
     // Runs before the message raises the channel's newest message, which a DM's start needs.
-    pub(super) fn read_message(&mut self, message: &model::Message) {
+    pub(super) fn read_message(
+        &mut self,
+        message: &model::Message,
+    ) -> Option<(ChannelId, MessageId)> {
         let Some(channel) = self.entities.channels.get(&message.channel_id).cloned() else {
             self.note_unknown_mention(message);
-            return;
+            return None;
         };
         let joined = self.entities.start_position(&channel);
         let mut position = self.entities.read_position(&channel);
@@ -137,7 +141,7 @@ impl State {
                 .read_states
                 .first_sight(channel.id, message.id)
         {
-            return;
+            return None;
         }
         if Some(message.author.id) == self.entities.me() {
             if message.kind != MessageType::PollResult
@@ -145,8 +149,9 @@ impl State {
             {
                 self.post_ack_moved(channel.id);
                 self.release(channel.id);
+                return Some((channel.id, message.id));
             }
-            return;
+            return None;
         }
         let start = match joined {
             Some(joined) => Some(Snowflake::new(joined)),
@@ -159,6 +164,7 @@ impl State {
         if self.counts_as_mention(&channel, message, self.now_millis()) {
             self.entities.read_states.mention(channel.id, start);
         }
+        None
     }
 
     // A mention that adds the user to a thread the store doesn't have yet: its THREAD_CREATE
@@ -337,6 +343,7 @@ impl State {
             })
             .count();
         let mentions = u32::try_from(mentions).unwrap_or(u32::MAX);
+        let was_held = self.held.contains(&channel);
         let before = self.entities.read_states.get(channel);
         self.apply_ack(&MessageAck {
             ack_type: 0,
@@ -346,12 +353,17 @@ impl State {
             mention_count: Some(mentions),
             version: 0,
         });
+        if let Some(journal) = &mut self.journal {
+            journal.acks.retain(|(journaled, _)| *journaled != channel);
+            journal.undone.insert(channel);
+        }
         self.refresh_badges(now_millis, events);
         Some(Unread {
             position,
             mentions,
             before,
             after: self.entities.read_states.get(channel),
+            was_held,
         })
     }
 
@@ -405,9 +417,22 @@ impl State {
         self.reading.retain(|reading| !left(&reading.channel));
     }
 
+    pub(crate) fn hold_marked(&mut self, marking: impl Fn(ChannelId) -> bool) {
+        for index in 0..self.open.len() {
+            let channel = self.open[index];
+            if marking(channel) {
+                self.hold(channel);
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn holds(&self, channel: ChannelId) -> bool {
         self.held.contains(&channel)
+    }
+
+    pub(crate) fn held_channels(&self) -> Vec<ChannelId> {
+        self.held.clone()
     }
 
     // The connection dropped: nothing is read until the host says so again.
@@ -664,20 +689,52 @@ impl State {
         })
     }
 
-    // Only while the store holds what the refused ack left: an ack from elsewhere, another local
-    // ack or a READY since is newer. A READY being prepared mustn't replay it.
+    // Only over what the refused ack left, give or take mentions since: anything else (an ack
+    // from elsewhere, another local ack, a READY) is newer. A preparing READY mustn't replay it.
     pub(crate) fn undo_ack(
         &mut self,
         channel: ChannelId,
         undo: Option<ReadState>,
         after: Option<ReadState>,
+        was_held: bool,
         events: &mut Vec<StoreEvent>,
     ) -> bool {
-        if self.entities.read_states.get(channel) != after {
-            return false;
+        if !was_held {
+            self.release(channel);
         }
-        self.entities.read_states.restore(channel, undo);
-        self.release(channel);
+        let current = self.entities.read_states.get(channel);
+        let restored = if current == after {
+            undo
+        } else if let (Some(current), Some(after)) = (current, after)
+            && current.acked == after.acked
+            && current.estimated == after.estimated
+            && current.mentions > after.mentions
+        {
+            let delta = current.mentions - after.mentions;
+            match undo {
+                Some(mut state) => {
+                    state.mentions = state.mentions.saturating_add(delta);
+                    Some(state)
+                }
+                None => {
+                    let acked = self
+                        .entities
+                        .channels
+                        .get(&channel)
+                        .and_then(|stored| self.entities.start_position(stored))
+                        .map(Snowflake::new)
+                        .or(after.acked);
+                    Some(ReadState {
+                        acked,
+                        mentions: delta,
+                        estimated: true,
+                    })
+                }
+            }
+        } else {
+            return false;
+        };
+        self.entities.read_states.restore(channel, restored);
         self.post_ack_moved(channel);
         if let Some(journal) = &mut self.journal {
             journal.acks.retain(|(journaled, _)| *journaled != channel);
@@ -825,19 +882,60 @@ impl State {
         channel: ChannelId,
         events: &mut Vec<StoreEvent>,
     ) -> Option<Ack> {
+        self.release(channel);
         let ack = self.ack_locally(channel);
         self.refresh_badges(self.now_millis(), events);
         ack
     }
 
+    // Builds an explicit read ack even when the store already considers the channel read, so
+    // `mark_read` can supersede a pre-READY manual mark kept across a READY swap.
+    pub(crate) fn ack_for_read(
+        &mut self,
+        channel: ChannelId,
+        events: &mut Vec<StoreEvent>,
+    ) -> Option<Ack> {
+        self.release(channel);
+        let ack = self.read_locally(channel);
+        self.refresh_badges(self.now_millis(), events);
+        ack
+    }
+
+    pub(crate) fn channels_in_guilds(
+        &self,
+        guilds: &[GuildId],
+        candidates: &[ChannelId],
+    ) -> Vec<ChannelId> {
+        candidates
+            .iter()
+            .copied()
+            .filter(|channel| {
+                self.entities
+                    .channels
+                    .get(channel)
+                    .and_then(|stored| stored.guild_id)
+                    .is_some_and(|guild| guilds.contains(&guild))
+            })
+            .collect()
+    }
+
     // As the official client's bulk: what the badges show, listed threads only (never unjoined
-    // ones), and every forum the user can view, read or not.
+    // ones), every forum the user can view, read or not, and `forced` whatever their badges say.
     pub(crate) fn mark_guilds_read(
         &mut self,
         guilds: &[GuildId],
+        forced: &[ChannelId],
         now_millis: i64,
         events: &mut Vec<StoreEvent>,
     ) -> Vec<Ack> {
+        let in_guilds = |channel: &ChannelId| {
+            self.entities
+                .channels
+                .get(channel)
+                .and_then(|stored| stored.guild_id)
+                .is_some_and(|guild| guilds.contains(&guild))
+        };
+        self.held.retain(|channel| !in_guilds(channel));
         let mut shown = Vec::new();
         let mut forums = Vec::new();
         for channel in self.entities.channels.values() {
@@ -859,7 +957,7 @@ impl State {
             }
             let listed = !channel.is_thread() || self.badges.listed(channel.id);
             let badge = self.badges.channel(channel.id);
-            if listed && (badge.unread || badge.mentions > 0) {
+            if (listed && (badge.unread || badge.mentions > 0)) || forced.contains(&channel.id) {
                 shown.push(channel.id);
             }
         }

@@ -442,6 +442,15 @@ pub(crate) struct State {
     clock: Arc<Clock>,
 }
 
+// What applying a dispatch produced for the account's ack queue.
+#[derive(Default)]
+pub(crate) struct Applied {
+    // The acks of the channels being read that the event left unread.
+    pub(crate) acks: Vec<Ack>,
+    // The user's own message moved the channel's read state to it.
+    pub(crate) read_by_message: Option<(ChannelId, MessageId)>,
+}
+
 impl State {
     #[cfg(test)]
     pub(crate) fn new() -> Self {
@@ -775,9 +784,11 @@ impl State {
         }
     }
 
-    pub(crate) fn apply(&mut self, event: DispatchEvent, events: &mut Vec<StoreEvent>) {
-        self.apply_event(event, events);
+    pub(crate) fn apply(&mut self, event: DispatchEvent, events: &mut Vec<StoreEvent>) -> Applied {
+        let mut applied = Applied::default();
+        self.apply_event(event, events, &mut applied);
         self.settle(self.now_millis(), events);
+        applied
     }
 
     // The end of a write that can move a cursor: the channel being read stays read.
@@ -804,7 +815,12 @@ impl State {
         }
     }
 
-    fn apply_event(&mut self, event: DispatchEvent, events: &mut Vec<StoreEvent>) {
+    fn apply_event(
+        &mut self,
+        event: DispatchEvent,
+        events: &mut Vec<StoreEvent>,
+        applied: &mut Applied,
+    ) {
         use DispatchEvent as E;
 
         match event {
@@ -866,7 +882,7 @@ impl State {
                 }
                 self.note_first_message(&message, true, events);
                 self.count_post_message(&message);
-                self.read_message(&message);
+                applied.read_by_message = self.read_message(&message);
                 self.dirty.channel(channel);
                 let forced = self.forced_through(&message);
                 self.windows.live(*message, &self.entities.users, events);
@@ -1341,6 +1357,11 @@ impl State {
         self.forget_post_count(channel);
     }
 
+    fn forget_gone_channel(&mut self, channel: ChannelId) {
+        self.entities.read_states.forget(channel);
+        self.release(channel);
+    }
+
     fn channel_delete(&mut self, delete: ChannelDelete, events: &mut Vec<StoreEvent>) {
         let Some(removed) = self.entities.channels.remove(&delete.id) else {
             tracing::debug!(
@@ -1350,8 +1371,7 @@ impl State {
             return;
         };
         self.forget_channel_state(removed.id);
-        self.entities.read_states.forget(removed.id);
-        self.release(removed.id);
+        self.forget_gone_channel(removed.id);
         self.dirty.channel(removed.id);
         // Gone from the store, a post no longer leads the badges to its forum.
         if let Some(parent) = removed.parent_id {
@@ -1369,8 +1389,7 @@ impl State {
                 self.threads.remove(&gone);
             }
             self.forget_channel_state(thread);
-            self.entities.read_states.forget(thread);
-            self.release(thread);
+            self.forget_gone_channel(thread);
             self.dirty.channel(thread);
             events.push(StoreEvent::ChannelRemoved {
                 channel_id: thread,
@@ -1397,7 +1416,7 @@ impl State {
             return;
         };
         self.outage_members.retain(|_, (guild, _)| *guild != id);
-        self.outage_channels.remove(&id);
+        let down = self.outage_channels.remove(&id).unwrap_or_default();
         for channel in next.channels.keys() {
             self.pending_joins.remove(channel);
         }
@@ -1414,6 +1433,11 @@ impl State {
         self.dirty.guild(Some(id));
         let after = after.clone();
         self.follow_guild_threads(id, &mut next, events);
+        for channel in down {
+            if !next.channels.contains_key(&channel) {
+                self.forget_gone_channel(channel);
+            }
+        }
         // A pin time alone is no `ChannelUpdated`: the dots of the channels that stay say so.
         let now = Timestamp::from_unix_millis(self.now_millis());
         let mut dots: Vec<(ChannelId, bool)> = next
@@ -1438,8 +1462,7 @@ impl State {
                 for (id, channel) in old.iter().filter(|(id, _)| !next.channels.contains_key(id)) {
                     self.entities.channels.remove(id);
                     self.threads.remove(channel);
-                    self.entities.read_states.forget(*id);
-                    self.held.retain(|held| held != id);
+                    self.forget_gone_channel(*id);
                     self.forget_channel_state(*id);
                 }
             }
@@ -1496,8 +1519,7 @@ impl State {
                 .chain(down)
                 .collect();
             for channel in channels {
-                self.entities.read_states.forget(channel);
-                self.release(channel);
+                self.forget_gone_channel(channel);
             }
             self.outage_members
                 .retain(|_, (guild, _)| *guild != delete.id);

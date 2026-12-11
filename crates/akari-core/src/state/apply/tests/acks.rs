@@ -255,7 +255,7 @@ fn an_ack_carries_the_read_state_from_before_it() {
         .into_iter()
         .map(|channel| (id(channel), state.read_state(id(channel))))
         .collect();
-    let acks = state.mark_guilds_read(&[Snowflake::new(G1)], wall_millis(), &mut Vec::new());
+    let acks = state.mark_guilds_read(&[Snowflake::new(G1)], &[], wall_millis(), &mut Vec::new());
     let carried: Vec<_> = acks.iter().map(|ack| (ack.channel, ack.before)).collect();
     assert_eq!(carried, befores);
     for ack in acks {
@@ -843,7 +843,7 @@ fn thread_unread(ready: &mut Value) {
 fn mark_guilds_read(state: &mut State, guilds: &[u64]) -> (Vec<Ack>, Vec<String>) {
     let mut events = Vec::new();
     let guilds: Vec<GuildId> = guilds.iter().map(|guild| Snowflake::new(*guild)).collect();
-    let acks = state.mark_guilds_read(&guilds, wall_millis(), &mut events);
+    let acks = state.mark_guilds_read(&guilds, &[], wall_millis(), &mut events);
     (
         acks.into_iter().map(target).collect(),
         events.iter().map(describe).collect(),
@@ -959,7 +959,7 @@ fn marking_guilds_read_leaves_other_guilds_and_dms_alone() {
 
 fn undo(state: &mut State, ack: Ack) -> Vec<String> {
     let mut events = Vec::new();
-    state.undo_ack(ack.channel, ack.before, ack.after, &mut events);
+    state.undo_ack(ack.channel, ack.before, ack.after, false, &mut events);
     events.iter().map(describe).collect()
 }
 
@@ -1117,4 +1117,222 @@ fn outdated_page_load_does_not_clear_stale_cursor_or_advance_last_message() {
         ack.now,
         "outdated load must not clear stale cursor: {ack:?}"
     );
+}
+
+#[test]
+fn a_refused_ack_restores_the_channel_and_keeps_an_in_flight_mention() {
+    let mut state = ready_state();
+    let before = state.read_state(id(GENERAL)).unwrap();
+    let ack = state.mark_read(id(GENERAL), &mut Vec::new()).unwrap();
+    apply(&mut state, "MESSAGE_CREATE", message(NEWEST + 1, GENERAL));
+    assert_eq!(read_state(&state, GENERAL), Some((Some(NEWEST), 1)));
+
+    let events = undo(&mut state, ack);
+
+    assert_eq!(
+        state.read_state(id(GENERAL)),
+        Some(ReadState {
+            acked: before.acked,
+            mentions: before.mentions + 1,
+            estimated: before.estimated,
+        })
+    );
+    assert_eq!(
+        badge(&state, GENERAL),
+        Badge {
+            unread: true,
+            mentions: before.mentions + 1,
+            posts: PostCount::None,
+        }
+    );
+    assert!(
+        events.contains(&format!("BadgeChanged({GENERAL})"))
+            && events.contains(&format!("GuildBadgeChanged({G1})")),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_refused_ack_without_prior_read_state_keeps_an_in_flight_mention() {
+    let mut state = ready_where(|ready| {
+        ready["read_state"]["entries"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+        ready["guilds"][0]["channels"][1]["last_message_id"] = AFTER_JOIN.to_string().into();
+    });
+    let ack = state.mark_read(id(GENERAL), &mut Vec::new()).unwrap();
+    assert_eq!(ack.before, None);
+    apply(
+        &mut state,
+        "MESSAGE_CREATE",
+        message(AFTER_JOIN + 1, GENERAL),
+    );
+    assert_eq!(read_state(&state, GENERAL), Some((Some(AFTER_JOIN), 1)));
+
+    let events = undo(&mut state, ack);
+
+    let restored = state.read_state(id(GENERAL)).unwrap();
+    assert!(restored.estimated);
+    assert_eq!(restored.mentions, 1);
+    assert!(restored.acked.is_some_and(|acked| acked.get() < AFTER_JOIN));
+    assert_eq!(
+        badge(&state, GENERAL),
+        Badge {
+            unread: true,
+            mentions: 1,
+            posts: PostCount::None,
+        }
+    );
+    assert!(events.contains(&format!("BadgeChanged({GENERAL})")));
+}
+
+#[test]
+fn a_refused_mark_unread_restores_the_channel_and_keeps_an_in_flight_mention() {
+    let mut state = general_read();
+    showing(&mut state, GENERAL, &[NEWEST - 1, NEWEST]);
+    let now = state.now_millis();
+    let unread = state
+        .mark_unread(id(GENERAL), Snowflake::new(NEWEST), now, &mut Vec::new())
+        .unwrap();
+    apply(&mut state, "MESSAGE_CREATE", message(NEWEST + 1, GENERAL));
+    assert_eq!(
+        read_state(&state, GENERAL),
+        Some((Some(NEWEST - 1), unread.mentions + 1))
+    );
+
+    let mut events = Vec::new();
+    assert!(state.undo_ack(
+        id(GENERAL),
+        unread.before,
+        unread.after,
+        unread.was_held,
+        &mut events,
+    ));
+
+    assert_eq!(read_state(&state, GENERAL), Some((Some(NEWEST), 1)));
+    assert_eq!(
+        badge(&state, GENERAL),
+        Badge {
+            unread: true,
+            mentions: 1,
+            posts: PostCount::None,
+        }
+    );
+}
+
+#[test]
+fn guild_recovery_after_outage_clears_read_states_and_holds_for_omitted_channels() {
+    let mut state = general_read();
+    showing(&mut state, GENERAL, &[NEWEST - 1, NEWEST]);
+    state.set_open(&[id(GENERAL)]);
+    reading(&mut state, Some(GENERAL));
+    let now = state.now_millis();
+    assert!(
+        state
+            .mark_unread(id(GENERAL), Snowflake::new(NEWEST), now, &mut Vec::new())
+            .is_some()
+    );
+    assert!(state.held.contains(&id(GENERAL)));
+    assert!(state.read_state(id(GENERAL)).is_some());
+
+    apply(
+        &mut state,
+        "GUILD_DELETE",
+        json!({"id": G1.to_string(), "unavailable": true}),
+    );
+
+    let mut recovered = ready_value()["guilds"][0].clone();
+    recovered["channels"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|channel| channel["id"].as_str() != Some(&GENERAL.to_string()));
+    apply(&mut state, "GUILD_CREATE", recovered);
+
+    assert_eq!(state.read_state(id(GENERAL)), None);
+    assert!(!state.held.contains(&id(GENERAL)));
+}
+
+#[test]
+fn undo_ack_in_flight_mention_delta_fallback_and_mismatch_guards() {
+    use crate::state::ReadState;
+
+    let mut state = ready_state();
+    // 1. DM channel has no guild join start_position, so undo == None falls back to `after.acked`
+    //    and preserves only `current.mentions - after.mentions` (delta, not total).
+    let dm = id(DM);
+    let after_dm = Some(ReadState {
+        acked: Some(Snowflake::new(NEWEST)),
+        mentions: 2,
+        estimated: false,
+    });
+    state.entities.read_states.restore(
+        dm,
+        Some(ReadState {
+            acked: Some(Snowflake::new(NEWEST)),
+            mentions: 5,
+            estimated: false,
+        }),
+    );
+    assert!(state.undo_ack(dm, None, after_dm, false, &mut Vec::new()));
+    assert_eq!(
+        state.read_state(dm),
+        Some(ReadState {
+            acked: Some(Snowflake::new(NEWEST)),
+            mentions: 3,
+            estimated: true,
+        })
+    );
+
+    // 2. With undo == Some and after.mentions > 0, only the delta (5 - 2 = 3) is added to undo.
+    let undo_prev = Some(ReadState {
+        acked: Some(Snowflake::new(NEWEST - 5)),
+        mentions: 4,
+        estimated: false,
+    });
+    let after_gen = Some(ReadState {
+        acked: Some(Snowflake::new(NEWEST)),
+        mentions: 2,
+        estimated: false,
+    });
+    state.entities.read_states.restore(
+        id(GENERAL),
+        Some(ReadState {
+            acked: Some(Snowflake::new(NEWEST)),
+            mentions: 5,
+            estimated: false,
+        }),
+    );
+    assert!(state.undo_ack(id(GENERAL), undo_prev, after_gen, false, &mut Vec::new()));
+    assert_eq!(
+        state.read_state(id(GENERAL)),
+        Some(ReadState {
+            acked: Some(Snowflake::new(NEWEST - 5)),
+            mentions: 7,
+            estimated: false,
+        })
+    );
+
+    // 3. Mismatched `estimated` flag refuses to undo even when `current.mentions > after.mentions`.
+    let current_est = Some(ReadState {
+        acked: Some(Snowflake::new(NEWEST)),
+        mentions: 5,
+        estimated: true,
+    });
+    state.entities.read_states.restore(id(GENERAL), current_est);
+    assert!(!state.undo_ack(id(GENERAL), undo_prev, after_gen, false, &mut Vec::new()));
+    assert_eq!(state.read_state(id(GENERAL)), current_est);
+
+    // 4. Lower `current.mentions` than `after.mentions` refuses to undo.
+    let current_fewer = Some(ReadState {
+        acked: Some(Snowflake::new(NEWEST)),
+        mentions: 1,
+        estimated: false,
+    });
+    state
+        .entities
+        .read_states
+        .restore(id(GENERAL), current_fewer);
+    assert!(!state.undo_ack(id(GENERAL), undo_prev, after_gen, false, &mut Vec::new()));
+    assert_eq!(state.read_state(id(GENERAL)), current_fewer);
 }
