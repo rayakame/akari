@@ -50,6 +50,25 @@ struct EditedMessageTests {
         #expect(try mark(in: text).attributes[.toolTip] as? String == editTip)
     }
 
+    @Test(arguments: [
+        ("> quoted", "quoted\n(edited)"),
+        ("# heading", "heading\n(edited)"),
+        ("- item", "\t•\titem\n(edited)"),
+        ("-# small note", "small note\n(edited)"),
+    ])
+    func afterBlockMarkdownItTakesABodyLineOfItsOwn(_ content: String, _ expected: String) throws {
+        let text = built(content)
+        let (range, attributes) = try mark(in: text)
+
+        #expect(text.string == expected)
+        #expect(attributes[.akariBlock] == nil, "no quote or code block chrome on (edited)")
+        #expect(attributes[.akariQuoteBar] == nil)
+        #expect((attributes[.font] as? NSFont)?.pointSize == 10)
+        #expect(attributes[.toolTip] as? String == editTip)
+        #expect(MessageText.plain(text, NSRange(location: 0, length: text.length)) == expected.replacingOccurrences(of: "\n(edited)", with: ""))
+        #expect(range.length == "(edited)".count)
+    }
+
     // On the same baseline as the text beside it, as the official tag inside the text's line.
     @Test
     func itSitsOnTheTextsBaseline() throws {
@@ -110,7 +129,7 @@ struct EditedMessageTests {
     func changed(_ row: MessageListModel.Row, _ change: (inout Message) -> Void) -> MessageListModel.Row {
         var message = row.message
         change(&message)
-        return MessageListModel.Row(id: row.id, message: message)
+        return MessageListModel.Row(id: row.id, message: message, reply: row.reply)
     }
 
     @Test
@@ -159,6 +178,38 @@ struct EditedMessageTests {
         #expect(try cell(1).subviews.allSatisfy { $0.alphaValue == 1 })
     }
 
+    @Test
+    func aDeletingReplyAndContinuationDimTheirSpineAndHoverTime() throws {
+        let list = MessageListFixture()
+        let first = row(1, at: list.noon, content: "first")
+        let reply = changed(
+            row(
+                2, at: list.noon + 10, kind: .reply, content: "reply",
+                reply: ReplyLine(
+                    channelId: ChannelId(rawValue: 10), messageId: MessageId(rawValue: 1),
+                    target: .notLoaded, mentionsAuthor: false, authorName: nil)))
+        {
+            $0.deleting = true
+        }
+        let follow = changed(row(3, at: list.noon + 20, content: "follow")) { $0.deleting = true }
+        list.show([first, reply, follow])
+        func cell(_ raw: UInt64) throws -> MessageCell {
+            try #require(list.table.view(atColumn: 0, row: list.index(of: raw), makeIfNecessary: true) as? MessageCell)
+        }
+
+        let replyCell = try cell(2)
+        let spine = try #require(replyCell.subviews.first { $0 is ReplySpineView })
+        #expect(spine.alphaValue == MessageCell.deletingAlpha)
+
+        let followCell = try cell(3)
+        let hoverTime = try #require(followCell.subviews.first { $0 is NSTextField })
+        #expect(hoverTime.alphaValue == MessageCell.deletingAlpha)
+
+        list.show([first, changed(reply) { $0.deleting = false }, changed(follow) { $0.deleting = false }])
+        #expect(try cell(2).subviews.allSatisfy { $0.alphaValue == 1 })
+        #expect(try cell(3).subviews.allSatisfy { $0.alphaValue == 1 })
+    }
+
     // A join line offers Delete as any message does, and its delete waits for Discord the same way.
     @Test
     func aSystemLineBeingDeletedIsDimmedAndComesBackOnARefusal() throws {
@@ -191,6 +242,36 @@ struct EditedMessageTests {
         list.show([join, row(2, at: list.noon + 10)])
         let back = try shown(in: try notice())
         #expect(back.text == 1 && back.icon == 1)
+    }
+
+    @Test
+    func copyingAnEditedMessageLeavesOutTheEditedMarkWhileVoiceOverKeepsIt() throws {
+        let inline = built("hello")
+        #expect(MessageText.plain(inline, NSRange(location: 0, length: inline.length)) == "hello")
+        #expect(MessageText.accessible(inline) == "hello (edited)")
+
+        let code = built("```\ncode\n```")
+        #expect(MessageText.plain(code, NSRange(location: 0, length: code.length)) == "code")
+        #expect(MessageText.accessible(code) == "code\n(edited)")
+
+        // Selecting only "(edited)" in extras does not overwrite the clipboard or offer Copy.
+        let extras = MessageTextView()
+        let markOnly = CellText.editedMark(tooltip: editTip)
+        extras.show(markOnly.attributedSubstring(from: NSRange(location: 1, length: markOnly.length - 1)))
+        extras.setSelectedRange(NSRange(location: 0, length: extras.string.utf16.count))
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.declareTypes([.string], owner: nil)
+        pasteboard.setString("kept", forType: .string)
+
+        #expect(!extras.writeSelection(to: pasteboard, types: [.string]))
+        #expect(pasteboard.string(forType: .string) == "kept")
+        let click = try #require(
+            NSEvent.mouseEvent(
+                with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 0))
+        let menu = extras.menu(for: click)
+        #expect(menu?.items.contains(where: { $0.title == "Copy" }) != true)
     }
 
     func descendants(of view: NSView) -> [NSView] {

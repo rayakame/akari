@@ -23,7 +23,7 @@ public enum EditProblem: Equatable, Sendable {
         case .refused(.MessageBlocked(let reason)):
             return reason.isEmpty ? Self.blocked : reason
         case .refused(.TooManyEdits(let retryAfter)):
-            let minutes = max(1, Int(((retryAfter ?? 60) / 60).rounded(.up)))
+            let minutes = max(1, retryAfter.flatMap { Int(exactly: ($0 / 60).rounded(.up)) } ?? 1)
             return "To keep announcements speedy, published messages can only be edited 3 times "
                 + "per hour. Please try again in \(number(minutes)) "
                 + (minutes == 1 ? "minute." : "minutes.")
@@ -72,6 +72,9 @@ public enum EditProblem: Equatable, Sendable {
 
     // `nil` for a wait no number of minutes can say.
     private static func wait(_ seconds: TimeInterval, number: (Int) -> String) -> String? {
+        guard seconds.isFinite, seconds > 0 else {
+            return nil
+        }
         if seconds.rounded(.up) < 60 {
             guard let whole = Int(exactly: seconds.rounded(.up)) else {
                 return nil
@@ -186,11 +189,11 @@ public final class EditModel {
     }
 
     /// Escape and "cancel": the message stays as it is.
-    public func cancel() {
+    public func cancel(returnsFocus: Bool = true) {
         guard editing != nil else {
             return
         }
-        end()
+        end(byUser: returnsFocus)
     }
 
     /// Return and "save": emptied text asks to delete the message, text past the limit stays
@@ -224,33 +227,39 @@ public final class EditModel {
         let waiting = if case .failed = shown.edit { true } else { false }
         let replaces =
             waiting || drafts.unansweredSaves[own.id] != nil || drafts.thrownRefusals[own.id] != nil
+        let guild = store.channel(id: channelId)?.guildId
         drafts.saves += 1
         let token = drafts.saves
-        drafts.unansweredSaves[own.id] = token
-        drafts.savedIn[shown.id] = channelId
+        drafts.unansweredSaves[own.id] = Drafts.UnansweredSave(
+            channelId: channelId, guildId: guild, token: token)
         if replaces {
-            drafts.takenRefusals.insert(shown.id)
+            drafts.takeRefusal(shown.id, channel: shown.channelId, guild: guild)
         } else {
-            drafts.takenRefusals.remove(shown.id)
+            drafts.untakeRefusal(shown.id)
         }
-        drafts.thrownRefusals[own.id] = nil
+        drafts.removeThrownRefusal(own.id)
         end()
-        saving = Task { [weak self, account, drafts, channelId] in
+        saving = Task { [weak self, account, drafts, channelId, guild] in
+            guard drafts.unansweredSaves[own.id]?.token == token else {
+                return
+            }
             do {
                 try await account.editMessage(
                     channelId: own.channelId, messageId: own.id, content: content)
-                if drafts.unansweredSaves[own.id] == token {
+                if drafts.unansweredSaves[own.id]?.token == token {
                     drafts.unansweredSaves[own.id] = nil
                 }
             } catch {
                 // The message's refusal may have opened the editor first.
-                guard drafts.unansweredSaves[own.id] == token else {
+                guard drafts.unansweredSaves[own.id]?.token == token else {
                     return
                 }
                 drafts.unansweredSaves[own.id] = nil
                 let refused = error as? EditError ?? .Request(error: .UnexpectedResponse)
                 if !Self.deleted(refused) {
-                    drafts.thrownRefusals[own.id] = (content, refused)
+                    drafts.recordThrownRefusal(
+                        own.id, channel: channelId, guild: guild, text: content,
+                        error: drafts.reason(refused, ofSave: token))
                     if let waits = drafts.refusalWaits {
                         waits(channelId)
                     } else {
@@ -323,18 +332,18 @@ public final class EditModel {
     }
 
     // A refused save that is still to open: the core's, or one it kept no record of.
-    private func refusal(of row: MessageListModel.Row) -> (text: String, error: EditError)? {
+    private func refusal(of row: MessageListModel.Row) -> (text: String, error: EditError?)? {
         let id = row.message.id
         // A thread's starter row offers no edit: the refusal opens in its message's own row.
         guard row.starter == nil else {
             return nil
         }
-        if case .failed(let content, let error) = row.shown.edit, !drafts.takenRefusals.contains(row.shown.id),
-            !Self.deleted(error), drafts.savedIn[row.shown.id].map({ $0 == channelId }) ?? true
+        if case .failed(let content, let error) = row.shown.edit, !drafts.hasTakenRefusal(row.shown.id),
+            !Self.deleted(error)
         {
             return (content, error)
         }
-        return drafts.thrownRefusals[id]
+        return drafts.thrownRefusals[id].map { ($0.text, $0.error) }
     }
 
     // Nothing is left to save to; the row's own deletion says the rest.
@@ -342,18 +351,20 @@ public final class EditModel {
         if case .Deleted = error { true } else { false }
     }
 
-    private func reopen(_ row: MessageListModel.Row, text content: String, error: EditError) {
+    private func reopen(_ row: MessageListModel.Row, text content: String, error: EditError?) {
+        let guild = store.channel(id: channelId)?.guildId
         drafts.unansweredSaves[row.message.id] = nil
-        drafts.thrownRefusals[row.message.id] = nil
-        drafts.takenRefusals.insert(row.shown.id)
-        drafts.savedIn[row.shown.id] = nil
-        open(row.message.id, text: content, problem: .refused(error))
+        drafts.removeThrownRefusal(row.message.id)
+        drafts.takeRefusal(row.shown.id, channel: row.shown.channelId, guild: guild)
+        open(row.message.id, text: content, problem: error.map { .refused($0) })
         account.dismissEdit(channelId: row.shown.channelId, messageId: row.shown.id)
     }
 
     private func open(_ message: MessageId, text content: String, problem: EditProblem?) {
         drafts.editOpenings += 1
-        drafts.edits[channelId] = EditDraft(messageId: message, text: content, problem: problem)
+        drafts.edits[channelId] = EditDraft(
+            messageId: message, guildId: store.channel(id: channelId)?.guildId, text: content,
+            problem: problem)
         // Before the text, whose observer would otherwise read the previous edit's reason.
         editing = Editing(messageId: message, problem: problem, opening: drafts.editOpenings)
         text = content
@@ -369,14 +380,15 @@ public final class EditModel {
     }
 
     private func end(byUser: Bool = true) {
+        let shouldReturnFocus = byUser || editorFocused
         editing = nil
         drafts.edits[channelId] = nil
         text = ""
-        if byUser || editorFocused {
-            ended()
-        }
         editorFocused = false
         reopenRefused()
+        if editing == nil && shouldReturnFocus {
+            ended()
+        }
     }
 
     // What a save sends: the text without the whitespace at its ends.

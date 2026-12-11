@@ -115,8 +115,29 @@ struct DeleteMessageTests {
         let scroll = try #require(view.box.subviews.first as? NSScrollView)
         #expect(try #require(scroll.documentView).frame.height > scroll.contentSize.height)
         #expect(
-            try #require(scroll.documentView).frame.height == MessagePreviewBox.height(of: long, width: 392),
+            try #require(scroll.documentView).frame.height
+                == MessagePreviewBox.height(of: long, width: scroll.contentSize.width),
             "the row and its 10 above and below")
+    }
+
+    @Test
+    func aTallMessageRefitsToTheLegacyScrollbarsContentWidth() throws {
+        let long = row(1, at: noon, content: String(repeating: "a long message that wraps ", count: 120))
+        let view = DeleteMessageView()
+        let question = question(long, tip: false)
+        let height = view.height(for: question, width: 440, maxHeight: 400)
+        view.show(question, images: nil, maxHeight: 400)
+        let scroll = try #require(view.box.subviews.first as? NSScrollView)
+        scroll.scrollerStyle = .legacy
+        _ = shown(view, height: height)
+
+        let document = try #require(scroll.documentView)
+        #expect(scroll.contentSize.width < view.box.bounds.width)
+        #expect(document.frame.width == scroll.contentSize.width)
+        #expect(view.box.preview.frame.width == scroll.contentSize.width)
+        #expect(
+            document.frame.height
+                == MessagePreviewBox.height(of: long, width: scroll.contentSize.width))
     }
 
     @Test
@@ -189,6 +210,11 @@ struct DeleteMessageTests {
         #expect(fill(view.delete) == resolved(Palette.dangerHover, in: view.delete))
         view.delete.mouseExited(with: event)
         #expect(fill(view.delete) == resolved(Palette.danger, in: view.delete))
+
+        view.delete.updateTrackingAreas()
+        let tracking = try #require(view.delete.trackingAreas.first { $0.owner === view.delete })
+        #expect(tracking.options.contains(.activeInKeyWindow))
+        #expect(!tracking.options.contains(.activeAlways))
     }
 
     @Test
@@ -223,7 +249,8 @@ struct DeleteMessageTests {
     func returnInThePanelDeletesAndEscapeClosesIt() throws {
         let window = TestWindow.make(size: NSSize(width: 800, height: 600))
         let windows = ChildWindows(keyable: true)
-        windows.focus = WindowFocus(makeKey: { _ in })
+        let notifications = NotificationCenter()
+        windows.focus = WindowFocus(makeKey: { _ in }, notifications: notifications)
         windows.closesOnDeactivate = false
         var answers: [Bool] = []
         windows.onClose = { answers.append(false) }
@@ -245,7 +272,7 @@ struct DeleteMessageTests {
                     charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
         }
 
-        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
         #expect(windows.panel != nil, "it stays while another app is active, as the official modal")
         #expect(answers.isEmpty)
 
@@ -255,6 +282,55 @@ struct DeleteMessageTests {
         #expect(answers == [true, false])
         windows.tearDown(refocus: false)
         window.close()
+    }
+
+    @Test
+    func aModalTearDownDoesNotStealFocusWhenAppIsInactiveOrAnotherWindowIsKey() throws {
+        let window = TestWindow.make(size: NSSize(width: 900, height: 700))
+        let other = TestWindow.make(size: NSSize(width: 900, height: 700))
+        window.orderFrontRegardless()
+        other.orderFrontRegardless()
+        defer {
+            window.close()
+            other.close()
+        }
+        let windows = ChildWindows(keyable: true)
+        let notifications = NotificationCenter()
+        var madeKey: [NSWindow] = []
+        var activeKey: NSWindow?
+        windows.focus = WindowFocus(
+            makeKey: { madeKey.append($0) },
+            keyWindow: { activeKey },
+            notifications: notifications)
+        windows.closesOnDeactivate = false
+        let question = question(row(1, at: noon, content: "goodbye"), tip: true)
+        let frame = DeleteLayout.frame(for: question, in: window.frame.size)
+            .offsetBy(dx: window.frame.minX, dy: window.frame.minY)
+        let showModal = {
+            windows.show(
+                AnyView(DeleteMessagePanel(question: question, size: frame.size, maxHeight: 520) { _ in }),
+                at: frame, in: window, dimmed: true)
+            madeKey.removeAll()
+        }
+
+        // Case 1: app resigned active while modal stayed open.
+        showModal()
+        activeKey = windows.panel
+        notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        windows.tearDown(refocus: true)
+        #expect(madeKey.isEmpty, "inactive app must not steal key focus back to parent")
+
+        // Case 2: another Akari window became key while modal stayed open.
+        showModal()
+        activeKey = other
+        windows.tearDown(refocus: true)
+        #expect(madeKey.isEmpty, "another Akari window holding key must keep it")
+
+        // Case 3: panel itself is key in the active app — parent regains key on dismiss.
+        showModal()
+        activeKey = windows.panel
+        windows.tearDown(refocus: true)
+        #expect(madeKey == [window])
     }
 
     @Test
@@ -295,5 +371,59 @@ struct DeleteMessageTests {
         let menu = try #require(cell.menu(for: click))
         menu.performActionForItem(at: 0)
         #expect(list.actions.surfaces.last == .menu)
+    }
+
+    @Test
+    func theBoxShowsADeletableNoticeAsANoticeRow() throws {
+        let box = MessagePreviewBox()
+        let notice = row(1, by: author(2, "Ray"), at: noon, kind: .channelPinnedMessage, content: "")
+        #expect(notice.noticeParts != nil)
+        box.show(notice, images: nil)
+        _ = shown(box, height: MessagePreviewBox.height(of: notice, width: 440))
+
+        let visibleTexts = descendants(of: box)
+            .compactMap { $0 as? MessageTextView }
+            .filter { !$0.isHiddenOrHasHiddenAncestor }
+            .map(\.string)
+        #expect(
+            visibleTexts.contains { $0.contains("pinned a message") },
+            "expected notice text in delete preview, got \(visibleTexts)")
+    }
+
+    @Test
+    func repeatedShowWithSameQuestionSkipsRelayoutAndUpdatesWhenInputsChange() {
+        let first = row(1, at: noon, content: "hello")
+        let q = question(first, tip: true)
+        let cache = ImageCache(source: FakeImageSource.stalling())
+        let view = DeleteMessageView()
+        let initialHeight = view.height(for: q, width: 440, maxHeight: 600)
+        view.show(q, images: cache, maxHeight: 600)
+        let window = shown(view, height: initialHeight)
+        defer { window.close() }
+        #expect(!view.needsLayout)
+        #expect(!view.box.needsLayout)
+
+        view.show(q, images: cache, maxHeight: 600)
+        #expect(!view.needsLayout, "unchanged question should not dirty DeleteMessageView layout")
+        #expect(!view.box.needsLayout, "unchanged row and images should not dirty MessagePreviewBox")
+
+        let otherCache = ImageCache(source: FakeImageSource.stalling())
+        view.show(q, images: otherCache, maxHeight: 600)
+        #expect(view.box.needsLayout, "changed image cache must reconfigure MessagePreviewBox")
+        #expect(view.box.preview.cell.images === otherCache)
+        window.layoutIfNeeded()
+
+        let updated = question(row(1, at: noon, content: "longer\nsecond line\nthird line"), tip: true)
+        view.show(updated, images: otherCache, maxHeight: 600)
+        #expect(view.needsLayout)
+        #expect(view.box.needsLayout)
+
+        // Sizing cache returns identical heights and invalidates across row, tip, width, and maxHeight.
+        let h1 = view.height(for: q, width: 440, maxHeight: 600)
+        let h2 = view.height(for: q, width: 440, maxHeight: 600)
+        #expect(h1 == initialHeight)
+        #expect(h2 == initialHeight)
+        #expect(view.height(for: question(first, tip: false), width: 440, maxHeight: 600) < h1)
+        #expect(view.height(for: updated, width: 440, maxHeight: 600) > h1)
     }
 }

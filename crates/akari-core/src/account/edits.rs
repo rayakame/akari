@@ -61,7 +61,7 @@ impl Waiter {
 pub(super) struct Editing {
     waiters: Mutex<Vec<Waiter>>,
     #[cfg(test)]
-    linger: Mutex<Option<(std::sync::mpsc::Sender<()>, std::time::Duration)>>,
+    linger: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
 }
 
 impl Editing {
@@ -73,9 +73,9 @@ impl Editing {
     pub(super) fn linger_after_answer(
         &self,
         told: std::sync::mpsc::Sender<()>,
-        wait: std::time::Duration,
+        resume: std::sync::mpsc::Receiver<()>,
     ) {
-        *self.linger.lock().unwrap_or_else(PoisonError::into_inner) = Some((told, wait));
+        *self.linger.lock().unwrap_or_else(PoisonError::into_inner) = Some((told, resume));
     }
 
     #[cfg(test)]
@@ -85,9 +85,9 @@ impl Editing {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if let Some((told, wait)) = linger {
+        if let Some((told, resume)) = linger {
             let _ = told.send(());
-            std::thread::sleep(wait);
+            let _ = resume.recv();
         }
     }
 }

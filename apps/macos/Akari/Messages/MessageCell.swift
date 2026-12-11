@@ -272,6 +272,8 @@ final class MessageCell: NSTableCellView, MessageMenuRow, FlashableRow {
         // The official client's delete changes nothing until Discord answers; Akari dims it (D162).
         stack.alphaValue = message.deleting ? Self.deletingAlpha : 1
         avatar.alphaValue = stack.alphaValue
+        hoverTime.alphaValue = stack.alphaValue
+        builtReply?.spine.alphaValue = stack.alphaValue
         if hasBox {
             boxView().isHidden = false
         } else {
@@ -304,7 +306,7 @@ final class MessageCell: NSTableCellView, MessageMenuRow, FlashableRow {
         }
         replyHovered = false
         let lines = NSMutableAttributedString(attributedString: Self.extras(message))
-        if message.editedTimestamp != nil, message.content.isEmpty || message.hidesContent {
+        if message.editedTimestamp != nil, message.content.isEmpty || (!editing && message.hidesContent) {
             let mark = CellText.editedMark(tooltip: editedTip)
             // The official tag stands alone among the accessories: its space goes.
             lines.append(lines.length == 0 ? mark.attributedSubstring(from: NSRange(location: 1, length: mark.length - 1)) : mark)
@@ -654,7 +656,8 @@ final class MessageCell: NSTableCellView, MessageMenuRow, FlashableRow {
         view.onMedia = { [weak self] attachment, action, tile in self?.onMedia(attachment, action, tile) }
         view.onOpenFile = { [weak self] attachment in self?.onOpenFile(attachment) }
         view.onDownloadFile = { [weak self] attachment in self?.onDownloadFile(attachment) }
-        let after = stack.views(in: .top).firstIndex(of: content).map { $0 + 1 } ?? 0
+        let anchor: NSView = (editor?.superview === stack ? editor : nil) ?? content
+        let after = stack.views(in: .top).firstIndex(of: anchor).map { $0 + 1 } ?? 0
         stack.insertView(view, at: after, in: .top)
         view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         attachments = view
@@ -675,7 +678,7 @@ final class MessageCell: NSTableCellView, MessageMenuRow, FlashableRow {
         view.animatesEmoji = content.animatesEmoji
         view.detectsExpressions = expressionsEnabled
         view.loopSource = { [weak self] key in await self?.loopSource(key) }
-        let anchor: NSView = attachments ?? content
+        let anchor: NSView = attachments ?? (editor?.superview === stack ? editor : nil) ?? content
         let after = stack.views(in: .top).firstIndex(of: anchor).map { $0 + 1 } ?? 0
         stack.insertView(view, at: after, in: .top)
         view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
@@ -709,6 +712,7 @@ final class MessageCell: NSTableCellView, MessageMenuRow, FlashableRow {
         line.animatesEmoji = content.animatesEmoji
         line.hovered = replyHovered
         spine.hovered = replyHovered
+        spine.alphaValue = stack.alphaValue
         line.content.target = self
         line.content.action = #selector(replyClicked)
         spine.target = self

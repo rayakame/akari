@@ -317,6 +317,8 @@ impl Edits {
                     None if !asked.heard => {
                         own.discord.clone_from(&asked.content);
                         own.answer = None;
+                        self.confirmed
+                            .retain(|known| (known.channel_id, known.id) != (channel, message));
                     }
                     None => {}
                 }
@@ -360,14 +362,13 @@ impl Edits {
             .iter()
             .position(|own| own.failed.is_some() && !own.is(channel, message))?;
         let gone = self.retire(oldest);
-        self.keep_unsure(&gone);
         Some((gone.channel, gone.message))
     }
 
     // While the saved text is still to show, the copies keep it over Discord's.
     pub(crate) fn heard(&mut self, mut update: MessageUpdate) -> MessageUpdate {
-        self.after_confirmed(&mut update);
         let Some(own) = self.find(update.channel_id, update.id) else {
+            self.after_confirmed(&mut update);
             return update;
         };
         let Some(content) = update.content.as_deref() else {
@@ -381,7 +382,7 @@ impl Edits {
         }
         own.discord = content.into();
         own.edited = edited;
-        own.answer = Some(Box::new(edit_fields(&update)));
+        own.answer = Some(Box::new(edit_fields(&update, edited)));
         if let Some(asked) = &mut own.asked {
             asked.heard = true;
             asked.seen |= *asked.content == *content;
@@ -414,6 +415,20 @@ impl Edits {
 
     // A copy read at any time, maybe before what the gateway said since: newer is Discord's.
     fn read(&mut self, copy: &model::Message) {
+        if let Some(own) = self.find(copy.channel_id, copy.id) {
+            let (content, edited) = (copy.content.as_str(), copy.edited_timestamp);
+            if edited > own.edited {
+                own.discord = content.into();
+                own.edited = edited;
+                own.answer = Some(Box::new(edit_of(copy.clone())));
+                // As the gateway's word: what Discord had after the request went.
+                if let Some(asked) = &mut own.asked {
+                    asked.heard = true;
+                    asked.seen |= *asked.content == *content;
+                }
+            }
+            return;
+        }
         // The disk's reply lines take the kept edit as it is: it is never older than a copy.
         if let Some(known) = self.confirmed(copy.channel_id, copy.id)
             && copy.edited_timestamp > known.edited_timestamp.flatten()
@@ -424,25 +439,12 @@ impl Edits {
             known.mentions = Some(copy.mentions.clone());
             known.mention_roles = Some(copy.mention_roles.clone());
         }
-        let Some(own) = self.find(copy.channel_id, copy.id) else {
-            return;
-        };
-        let (content, edited) = (copy.content.as_str(), copy.edited_timestamp);
-        if edited > own.edited {
-            own.discord = content.into();
-            own.edited = edited;
-            own.answer = Some(Box::new(edit_of(copy.clone())));
-            // As the gateway's word: what Discord had after the request went.
-            if let Some(asked) = &mut own.asked {
-                asked.heard = true;
-                asked.seen |= *asked.content == *content;
-            }
-        }
     }
 
     // An edit that ends leaves the newest edit Discord took of its message for late copies.
     fn retire(&mut self, index: usize) -> OwnEdit {
         let own = self.edits.remove(index);
+        self.keep_unsure(&own);
         let Some(newest) = own.answer.as_deref().cloned() else {
             return own;
         };
@@ -463,13 +465,13 @@ impl Edits {
 
     // Another device's edit that Discord took before a settled save may be heard after its answer.
     fn after_confirmed(&mut self, update: &mut MessageUpdate) {
-        let Some(Some(edited)) = update.edited_timestamp else {
+        let Some(edited) = update.edited_timestamp else {
             return;
         };
         let Some(known) = self.confirmed(update.channel_id, update.id) else {
             return;
         };
-        if Some(edited) < known.edited_timestamp.flatten() {
+        if edited < known.edited_timestamp.flatten() {
             without_edit(update);
         } else if update.content.is_some() {
             known.content.clone_from(&update.content);
@@ -524,8 +526,7 @@ impl Edits {
             .iter()
             .position(|own| own.is(channel, message) && own.failed.is_some());
         if let Some(index) = failed {
-            let gone = self.retire(index);
-            self.keep_unsure(&gone);
+            let _ = self.retire(index);
         }
         failed.is_some()
     }
@@ -560,9 +561,18 @@ impl Edits {
 
     pub(crate) fn forget(&mut self, channel: ChannelId, message: MessageId) {
         self.edits.retain(|own| !own.is(channel, message));
+        self.confirmed
+            .retain(|known| (known.channel_id, known.id) != (channel, message));
         self.unsure.retain(|kept| *kept != (channel, message));
         self.deleting
             .retain(|deleting| *deleting != (channel, message));
+    }
+
+    pub(crate) fn forget_channel(&mut self, channel: ChannelId) {
+        self.edits.retain(|own| own.channel != channel);
+        self.confirmed.retain(|known| known.channel_id != channel);
+        self.unsure.retain(|(kept, _)| *kept != channel);
+        self.deleting.retain(|(deleting, _)| *deleting != channel);
     }
 
     // What the disk cache writes instead of a save Discord hasn't confirmed.
@@ -621,9 +631,9 @@ fn edit_of(message: model::Message) -> MessageUpdate {
     }
 }
 
-fn edit_fields(update: &MessageUpdate) -> MessageUpdate {
+fn edit_fields(update: &MessageUpdate, edited: Option<Timestamp>) -> MessageUpdate {
     MessageUpdate {
-        edited_timestamp: update.edited_timestamp,
+        edited_timestamp: Some(edited),
         mention_everyone: update.mention_everyone,
         mentions: update.mentions.clone(),
         mention_roles: update.mention_roles.clone(),
@@ -664,5 +674,403 @@ pub(crate) fn content_of(channel: ChannelId, message: MessageId, content: &str) 
         flags: None,
         call: None,
         thread: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    use super::*;
+    use crate::model::Snowflake;
+    use crate::state::User;
+
+    const CH: ChannelId = Snowflake::new(10);
+    const MSG: MessageId = Snowflake::new(100);
+
+    fn ts_str(step: u8) -> String {
+        let sec = step % 60;
+        let min = step / 60;
+        format!("2026-11-15T12:{min:02}:{sec:02}+00:00")
+    }
+
+    fn ts(step: u8) -> Timestamp {
+        let text = format!("\"{}\"", ts_str(step));
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn wire_message(
+        channel: ChannelId,
+        id: MessageId,
+        content: &str,
+        edited: Option<u8>,
+    ) -> model::Message {
+        let edited_json = match edited {
+            Some(step) => serde_json::Value::String(ts_str(step)),
+            None => serde_json::Value::Null,
+        };
+        let value = json!({
+            "id": id.get().to_string(),
+            "channel_id": channel.get().to_string(),
+            "type": 0,
+            "content": content,
+            "timestamp": "2026-11-15T11:00:00+00:00",
+            "edited_timestamp": edited_json,
+            "author": {
+                "id": "1",
+                "username": "alice",
+                "discriminator": "0",
+                "avatar": null,
+            },
+        });
+        serde_json::from_str(&value.to_string()).unwrap()
+    }
+
+    fn stored_message(
+        channel: ChannelId,
+        id: MessageId,
+        content: &str,
+        edited: Option<u8>,
+    ) -> Message {
+        let wire = wire_message(channel, id, content, edited);
+        Message::from_wire(Admitted(wire), &mut |user| Arc::new(User::from_wire(user)))
+    }
+
+    fn update_for(
+        channel: ChannelId,
+        id: MessageId,
+        content: Option<&str>,
+        edited: Option<Option<Timestamp>>,
+    ) -> MessageUpdate {
+        MessageUpdate {
+            id,
+            channel_id: channel,
+            guild_id: None,
+            kind: None,
+            author: None,
+            webhook_id: None,
+            content: content.map(str::to_owned),
+            edited_timestamp: edited,
+            mention_everyone: None,
+            mentions: None,
+            mention_roles: None,
+            attachments: None,
+            embeds: None,
+            sticker_items: None,
+            pinned: None,
+            flags: None,
+            call: None,
+            thread: None,
+        }
+    }
+
+    // What callers see of each message, and the bounds on what is kept.
+    fn check_invariants(edits: &Edits, keys: &[(ChannelId, MessageId)]) {
+        let failed = edits.edits.iter().filter(|own| own.failed.is_some());
+        assert!(
+            failed.count() <= FAILED_KEPT,
+            "failed edits past FAILED_KEPT"
+        );
+        assert!(
+            edits.confirmed.len() <= CONFIRMED_KEPT,
+            "confirmed past CONFIRMED_KEPT"
+        );
+        assert!(edits.unsure.len() <= UNSURE_KEPT, "unsure past UNSURE_KEPT");
+
+        let distinct = |keys: Vec<(ChannelId, MessageId)>| {
+            keys.iter().collect::<HashSet<_>>().len() == keys.len()
+        };
+        let own = edits.edits.iter().map(|own| (own.channel, own.message));
+        assert!(distinct(own.collect()), "two edits of one message");
+        let known = edits
+            .confirmed
+            .iter()
+            .map(|known| (known.channel_id, known.id));
+        assert!(
+            distinct(known.collect()),
+            "two confirmed edits of one message"
+        );
+        assert!(distinct(edits.unsure.clone()), "a message unsure twice");
+        assert!(distinct(edits.deleting.clone()), "a message deleting twice");
+
+        for &(channel, message) in keys {
+            let pending = matches!(edits.edit(channel, message), Some(MessageEdit::Pending));
+            assert_eq!(edits.saved_text(channel, message).is_some(), pending);
+            assert_eq!(edits.discord_text(channel, message).is_some(), pending);
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    enum Op {
+        Save(u8),
+        Ask,
+        AnswerSome {
+            text: u8,
+            ts: Option<u8>,
+        },
+        AnswerNone,
+        Refused(u8),
+        AnswerDeleted,
+        Heard {
+            text: Option<u8>,
+            edited: Option<Option<u8>>,
+        },
+        Admit {
+            text: u8,
+            ts: Option<u8>,
+        },
+        AdmitReferenced {
+            text: u8,
+            ts: Option<u8>,
+        },
+        Dismiss,
+        BeginDelete,
+        EndDelete,
+        Forget,
+        ForgetChannel,
+    }
+
+    fn text_of(code: u8) -> &'static str {
+        match code % 4 {
+            0 => "alpha",
+            1 => "beta",
+            2 => "gamma",
+            _ => "delta",
+        }
+    }
+
+    fn refusal(code: u8) -> EditError {
+        match code % 5 {
+            0 => EditError::Forbidden,
+            1 => EditError::MessageBlocked {
+                reason: "blocked".to_owned(),
+            },
+            2 => EditError::TooManyEdits { retry_after: None },
+            3 => EditError::RateLimited { retry_after: None },
+            _ => EditError::Request(RequestError::UnexpectedResponse),
+        }
+    }
+
+    fn op_strategy() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            3 => any::<u8>().prop_map(Op::Save),
+            3 => Just(Op::Ask),
+            2 => (any::<u8>(), prop::option::of(1u8..=10)).prop_map(|(text, ts)| Op::AnswerSome { text, ts }),
+            2 => Just(Op::AnswerNone),
+            5 => any::<u8>().prop_map(Op::Refused),
+            1 => Just(Op::AnswerDeleted),
+            3 => (
+                prop::option::of(any::<u8>()),
+                prop::option::of(prop::option::of(1u8..=10)),
+            )
+                .prop_map(|(text, edited)| Op::Heard { text, edited }),
+            2 => (any::<u8>(), prop::option::of(1u8..=10)).prop_map(|(text, ts)| Op::Admit { text, ts }),
+            2 => (any::<u8>(), prop::option::of(1u8..=10))
+                .prop_map(|(text, ts)| Op::AdmitReferenced { text, ts }),
+            1 => Just(Op::Dismiss),
+            1 => Just(Op::BeginDelete),
+            1 => Just(Op::EndDelete),
+            1 => Just(Op::Forget),
+            1 => Just(Op::ForgetChannel),
+        ]
+    }
+
+    fn apply_shown(shown: &mut Message, update: &Shown) {
+        match update {
+            Shown::Answer(answer) => {
+                if let Some(content) = &answer.content {
+                    shown.content = content.as_str().into();
+                }
+                if let Some(edited) = answer.edited_timestamp {
+                    shown.edited_timestamp = edited;
+                }
+            }
+            Shown::Content(content, edited) => {
+                shown.content = content.clone();
+                shown.edited_timestamp = *edited;
+            }
+        }
+    }
+
+    fn apply_outcome(shown: &mut Message, outcome: &EditOutcome) {
+        if let EditOutcome::Done(settled) | EditOutcome::Refused(_, settled, _) = outcome {
+            apply_shown(shown, settled);
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 512,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn single_message_state_machine_invariants_and_drain(ops in prop::collection::vec(op_strategy(), 1..50)) {
+            let mut edits = Edits::default();
+            let mut shown = stored_message(CH, MSG, "alpha", None);
+            let keys = [(CH, MSG)];
+
+            for op in ops {
+                match op {
+                    Op::Save(code) => {
+                        let candidate = text_of(code);
+                        let changes = edits.changes(&shown, candidate);
+                        let saved = edits.save(&shown, candidate);
+                        prop_assert_eq!(saved.changed, changes);
+                        if let Some(text) = saved.show {
+                            shown.content = text;
+                        }
+                    }
+                    Op::Ask => {
+                        if let Ask::Settled(settled) = edits.ask(CH, MSG) {
+                            apply_shown(&mut shown, &settled);
+                        }
+                    }
+                    Op::AnswerSome { text, ts: stamp } => {
+                        let answer = wire_message(CH, MSG, text_of(text), stamp);
+                        apply_outcome(&mut shown, &edits.answered(CH, MSG, Ok(Some(answer))));
+                    }
+                    Op::AnswerNone => {
+                        apply_outcome(&mut shown, &edits.answered(CH, MSG, Ok(None)));
+                    }
+                    Op::Refused(code) => {
+                        apply_outcome(&mut shown, &edits.answered(CH, MSG, Err(refusal(code))));
+                    }
+                    Op::AnswerDeleted => {
+                        let _ = edits.answered(CH, MSG, Err(EditError::Deleted));
+                    }
+                    Op::Heard { text, edited } => {
+                        let out = edits.heard(update_for(
+                            CH,
+                            MSG,
+                            text.map(text_of),
+                            edited.map(|inner| inner.map(ts)),
+                        ));
+                        if let Some(content) = out.content {
+                            shown.content = content.into();
+                        }
+                        if let Some(stamp) = out.edited_timestamp {
+                            shown.edited_timestamp = stamp;
+                        }
+                    }
+                    Op::Admit { text, ts: stamp } => {
+                        let admitted = edits.admit(wire_message(CH, MSG, text_of(text), stamp));
+                        let next = Message::from_wire(admitted, &mut |u| Arc::new(User::from_wire(u)));
+                        if next.edited_timestamp >= shown.edited_timestamp {
+                            shown = next;
+                        }
+                    }
+                    Op::AdmitReferenced { text, ts: stamp } => {
+                        let mut outer = wire_message(CH, Snowflake::new(MSG.get() + 1), "reply", None);
+                        outer.referenced_message =
+                            Some(Some(Box::new(wire_message(CH, MSG, text_of(text), stamp))));
+                        let mut admitted = edits.admit(outer);
+                        let referenced = admitted
+                            .take_referenced()
+                            .flatten()
+                            .expect("referenced message must be preserved");
+                        if let Some(saved) = edits.saved_text(CH, MSG) {
+                            prop_assert_eq!(referenced.content.as_str(), saved);
+                        }
+                    }
+                    Op::Dismiss => {
+                        let _ = edits.dismiss(CH, MSG);
+                    }
+                    Op::BeginDelete => edits.begin_delete(CH, MSG),
+                    Op::EndDelete => {
+                        let _ = edits.end_delete(CH, MSG);
+                    }
+                    Op::Forget => {
+                        edits.forget(CH, MSG);
+                        prop_assert!(edits.edit(CH, MSG).is_none());
+                        prop_assert!(edits.is_empty());
+                        prop_assert!(!edits.deleting(CH, MSG));
+                    }
+                    Op::ForgetChannel => {
+                        edits.forget_channel(CH);
+                        prop_assert!(edits.edit(CH, MSG).is_none());
+                        prop_assert!(edits.is_empty());
+                        prop_assert!(!edits.deleting(CH, MSG));
+                    }
+                }
+                check_invariants(&edits, &keys);
+            }
+
+            // Discord answers the request on its way, if any, then each one still asked for.
+            if !matches!(edits.edit(CH, MSG), Some(MessageEdit::Failed { .. })) {
+                let in_flight = wire_message(CH, MSG, "alpha", Some(20));
+                let _ = edits.answered(CH, MSG, Ok(Some(in_flight)));
+                let mut answers = 0;
+                while let Ask::Send(want) = edits.ask(CH, MSG) {
+                    answers += 1;
+                    prop_assert!(answers <= 2, "drain took more than 2 answers");
+                    let answer = wire_message(CH, MSG, &want, Some(20 + answers));
+                    let _ = edits.answered(CH, MSG, Ok(Some(answer)));
+                }
+                prop_assert!(edits.edit(CH, MSG).is_none());
+                check_invariants(&edits, &keys);
+            }
+        }
+
+        #[test]
+        fn multi_message_capacity_bounds_hold(
+            steps in prop::collection::vec((0u8..80, 0u8..10), 1..200)
+        ) {
+            let mut edits = Edits::default();
+            let mut keys = Vec::new();
+            for (i, kind) in steps {
+                let id = Snowflake::new(1000 + u64::from(i));
+                if !keys.contains(&(CH, id)) {
+                    keys.push((CH, id));
+                }
+                let shown = stored_message(CH, id, "orig", None);
+                match kind {
+                    0 => {
+                        let _ = edits.save(&shown, "edited");
+                    }
+                    1 => {
+                        let _ = edits.ask(CH, id);
+                    }
+                    2 => {
+                        let answer = wire_message(CH, id, "edited", Some(5));
+                        let _ = edits.answered(CH, id, Ok(Some(answer)));
+                    }
+                    3 => {
+                        let _ = edits.answered(CH, id, Err(EditError::Request(RequestError::UnexpectedResponse)));
+                    }
+                    4 => {
+                        let _ = edits.answered(CH, id, Err(EditError::Forbidden));
+                    }
+                    5 => {
+                        let _ = edits.answered(
+                            CH,
+                            id,
+                            Err(EditError::MessageBlocked {
+                                reason: "blocked".to_owned(),
+                            }),
+                        );
+                    }
+                    6 => {
+                        let _ = edits.heard(update_for(CH, id, Some("heard"), Some(Some(ts(6)))));
+                    }
+                    7 => {
+                        let _ = edits.admit(wire_message(CH, id, "admitted", Some(7)));
+                    }
+                    8 => {
+                        edits.begin_delete(CH, id);
+                        let _ = edits.end_delete(CH, id);
+                    }
+                    _ => {
+                        let _ = edits.dismiss(CH, id);
+                    }
+                }
+                check_invariants(&edits, &keys);
+            }
+        }
     }
 }

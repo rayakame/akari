@@ -199,7 +199,7 @@ final class PanelHostingView: NSHostingView<AnyView> {
 /// another app is active, and the press on the shield that brings Akari back does only that. A
 /// key panel also goes when another window of the app takes the key: not one it raised (a child,
 /// a sheet), nor a modal panel over the same window (a question asked over it). A question stays
-/// through both (`closesOnDeactivate`).
+/// then too (`closesOnDeactivate`).
 @MainActor
 final class ChildWindows {
     private(set) var panel: ContainerPanel?
@@ -225,7 +225,7 @@ final class ChildWindows {
     // As far as the panel knows: it opens on the user's action.
     private var appActive = true
 
-    /// False for a question: it stays while another app, or another window of Akari, has the key.
+    /// False for a question: it stays while another window of Akari has the key.
     var closesOnDeactivate = true
 
     init(keyable: Bool) {
@@ -394,6 +394,15 @@ final class ChildWindows {
 
     /// Takes the windows away; `refocus` gives the session's window the key back.
     func tearDown(refocus: Bool) {
+        let staysElsewhere: Bool =
+            if !closesOnDeactivate, let panel, let parent {
+                !appActive
+                    || (focus.keyWindow().map { !Self.keeps($0, panel: panel, over: parent) && $0 !== parent }
+                        ?? false)
+            } else {
+                false
+            }
+        let hadKey = panel != nil && keyable && !keyLeft && !staysElsewhere
         for (center, observer) in observers {
             center.removeObserver(observer)
         }
@@ -406,8 +415,8 @@ final class ChildWindows {
             shield.parent?.removeChildWindow(shield)
             shield.orderOut(nil)
         }
-        let hadKey = panel != nil && keyable && !keyLeft
         keyLeft = false
+        appActive = true
         panel = nil
         shield = nil
         host = nil

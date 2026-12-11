@@ -39,6 +39,7 @@ final class DeleteMessageView: NSView {
     var answer: (Bool) -> Void = { _ in }
     private var question: Question?
     private var maxHeight: CGFloat = .greatestFiniteMagnitude
+    private var measuredHeight: (row: MessageListModel.Row, showsTip: Bool, width: CGFloat, maxHeight: CGFloat, height: CGFloat)?
 
     override var isFlipped: Bool { true }
     override var wantsUpdateLayer: Bool { true }
@@ -71,16 +72,30 @@ final class DeleteMessageView: NSView {
     }
 
     func show(_ question: Question, images: ImageCache?, maxHeight: CGFloat) {
+        let same =
+            self.question?.row == question.row && self.question?.showsTip == question.showsTip
+            && self.maxHeight == maxHeight
         self.question = question
         self.maxHeight = maxHeight
-        tip.isHidden = !question.showsTip
         box.show(question.row, images: images)
+        guard !same else {
+            return
+        }
+        tip.isHidden = !question.showsTip
         needsLayout = true
     }
 
     func height(for question: Question, width: CGFloat, maxHeight: CGFloat) -> CGFloat {
+        if let cached = measuredHeight, cached.row == question.row,
+            cached.showsTip == question.showsTip, cached.width == width,
+            cached.maxHeight == maxHeight
+        {
+            return cached.height
+        }
         tip.isHidden = !question.showsTip
-        return frames(width: width, row: question.row, maxHeight: maxHeight).height
+        let height = frames(width: width, row: question.row, maxHeight: maxHeight).height
+        measuredHeight = (question.row, question.showsTip, width, maxHeight, height)
+        return height
     }
 
     private struct Frames {
@@ -277,7 +292,7 @@ final class PanelButton: NSButton {
         }
         addTrackingArea(
             NSTrackingArea(
-                rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect, .cursorUpdate],
+                rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect, .cursorUpdate],
                 owner: self))
     }
 

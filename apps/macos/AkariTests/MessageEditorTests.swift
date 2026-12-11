@@ -1076,4 +1076,109 @@ struct MessageEditorTests {
         let header = try list.box(of: 1)
         #expect(list.controller.optionClick(try list.click(.option, at: NSPoint(x: header.minX + 100, y: header.minY + 10))))
     }
+
+    @Test
+    func singleLineTypingSkipsResizeWhileWrapsAndCounterTransitionsStillLayout() throws {
+        threeMessages()
+        edit(1, text: "first")
+
+        var resizes = 0
+        let originalResize = editor.onResize
+        editor.onResize = {
+            resizes += 1
+            originalResize()
+        }
+
+        type("a")
+        type("b")
+        type("c")
+        #expect(resizes == 0)
+
+        let oneLine = height(of: 1)
+        type("\n")
+        #expect(resizes == 1)
+        #expect(height(of: 1) > oneLine)
+
+        type("x")
+        #expect(resizes == 1)
+
+        list.actions.left = 100
+        type("y")
+        #expect(resizes == 2)
+        #expect(!editor.counter.isHidden)
+        let threeDigitWidth = editor.counter.frame.width
+
+        list.actions.left = 99
+        type("z")
+        #expect(resizes == 2)
+        #expect(editor.counter.frame.width < threeDigitWidth)
+        let cellWidth = try #require(editor.counter.cell).cellSize.width
+        let textWidth = editor.counter.attributedStringValue.size().width
+        let textEnd = editor.counter.frame.maxX - (cellWidth - textWidth) / 2
+        #expect(abs(editor.bounds.width - textEnd - MessageEditorView.counterTrailing) <= 0.5)
+
+        list.actions.left = nil
+        type("!")
+        #expect(resizes == 3)
+        #expect(editor.counter.isHidden)
+    }
+
+    @Test
+    func anEmbedArrivingWhileEditingStaysBelowTheEditor() throws {
+        list.show([row(1, at: list.noon, content: "https://example.com/")])
+        edit(1, text: "https://example.com/")
+
+        list.show([row(1, at: list.noon, content: "https://example.com/", embeds: [embed()])])
+        list.window.layoutIfNeeded()
+
+        let editedCell = try self.cell(1)
+        let embeds = try #require(editedCell.embeds)
+        let editorRect = editor.convert(editor.bounds, to: list.table)
+        let embedsRect = embeds.convert(embeds.bounds, to: list.table)
+        #expect(editorRect.maxY <= embedsRect.minY, "editor \(editorRect) should stay above embeds \(embedsRect)")
+    }
+
+    @Test
+    func anAttachmentArrivingWhileEditingStaysBelowTheEditor() throws {
+        list.show([row(1, at: list.noon, content: "caption")])
+        edit(1, text: "caption")
+
+        list.show([row(1, at: list.noon, content: "caption", attachments: ["photo.png"])])
+        list.window.layoutIfNeeded()
+
+        let editedCell = try self.cell(1)
+        let attachments = try #require(editedCell.attachments)
+        let editorRect = editor.convert(editor.bounds, to: list.table)
+        let attachmentsRect = attachments.convert(attachments.bounds, to: list.table)
+        #expect(
+            editorRect.maxY <= attachmentsRect.minY,
+            "editor \(editorRect) should stay above attachments \(attachmentsRect)")
+    }
+
+    @Test
+    func liveLayoutManagerHeightMatchesFreshMeasurementAcrossEditsAndWidthChanges() {
+        threeMessages()
+        edit(1, text: "first")
+        #expect(editor.textView.defaultParagraphStyle == ComposerTextView.paragraphStyle)
+        #expect(editor.textView.defaultParagraphStyle?.minimumLineHeight == ComposerTextView.lineHeight)
+        #expect(editor.textView.defaultParagraphStyle?.maximumLineHeight == ComposerTextView.lineHeight)
+        let width = editor.bounds.width
+        #expect(width > 0)
+
+        let samples = [
+            "",
+            "hello",
+            "hello\n",
+            "hello\nworld\n",
+            String(repeating: "wrapped editor line ", count: 12),
+        ]
+        for sample in samples {
+            editor.textView.string = sample
+            editor.textDidChange(Notification(name: NSText.didChangeNotification, object: editor.textView))
+            let fresh = MessageEditorView()
+            fresh.load(sample)
+            #expect(editor.height(width: width) == fresh.height(width: width), "width \(width), sample \(sample.debugDescription)")
+            #expect(editor.height(width: width / 2) == fresh.height(width: width / 2))
+        }
+    }
 }

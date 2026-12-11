@@ -3017,3 +3017,797 @@ fn a_sent_reply_confirmed_while_a_save_of_its_target_waits_shows_the_saved_text_
         other => panic!("expected a loaded target, got {other:?}"),
     }
 }
+
+#[test]
+fn stale_refresh_reconciling_a_deleted_message_forgets_its_refused_edit() {
+    let mut state = viewing(GENERAL);
+    let initial = vec![
+        wire(&mine(100, GENERAL)),
+        wire(&mine(101, GENERAL)),
+        wire(&mine(102, GENERAL)),
+    ];
+    let ticket = state
+        .begin_load(id(GENERAL), LoadKind::Latest, 1, &mut Vec::new())
+        .unwrap();
+    state.finish_load(ticket, initial, true, &mut Vec::new());
+
+    save(&mut state, GENERAL, 101, "changed");
+    asked(&mut state, GENERAL, 101);
+    answer(&mut state, GENERAL, 101, Err(EditError::Forbidden));
+    assert!(matches!(
+        state.message_edit(id(GENERAL), id(101)),
+        Some(MessageEdit::Failed { .. })
+    ));
+
+    state.windows.mark_stale(&mut Vec::new());
+    let mut events = Vec::new();
+    let refresh = state
+        .begin_load(id(GENERAL), LoadKind::Refresh, 2, &mut events)
+        .unwrap();
+    state.finish_load(
+        refresh,
+        vec![wire(&mine(100, GENERAL)), wire(&mine(102, GENERAL))],
+        true,
+        &mut events,
+    );
+
+    assert!(state.message(id(GENERAL), id(101)).is_none());
+    assert!(
+        state.message_edit(id(GENERAL), id(101)).is_none(),
+        "expected refused edit to be forgotten when stale refresh reconciles message away, got {:?}",
+        state.message_edit(id(GENERAL), id(101))
+    );
+}
+
+#[test]
+fn late_unedited_update_does_not_roll_back_confirmed_edit() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "edited");
+    asked(&mut state, GENERAL, 10);
+    let (outcome, _) = answer(
+        &mut state,
+        GENERAL,
+        10,
+        Ok(Some(edited(10, GENERAL, "edited", LATER))),
+    );
+    assert!(done(&outcome));
+    let expected_edited = state.message(id(GENERAL), id(10)).unwrap().edited_timestamp;
+    assert!(expected_edited.is_some());
+
+    apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": "10",
+            "channel_id": GENERAL.to_string(),
+            "content": "hi",
+            "edited_timestamp": null,
+            "embeds": [{"title": "Example"}],
+        }),
+    );
+
+    assert_eq!(text(&state, GENERAL, 10), "edited");
+    let message = state.message(id(GENERAL), id(10)).unwrap();
+    assert_eq!(message.edited_timestamp, expected_edited);
+    assert_eq!(message.embeds.len(), 1);
+}
+
+#[test]
+fn refusal_after_already_shown_save_announces_message_updated() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "A");
+    asked(&mut state, GENERAL, 10);
+    save(&mut state, GENERAL, 10, "B");
+    update(&mut state, GENERAL, 10, "B", LATER);
+    assert_eq!(edit_of(&state, GENERAL, 10), "none");
+
+    let (again, _) = answer(
+        &mut state,
+        GENERAL,
+        10,
+        Err(EditError::Request(RequestError::Closed)),
+    );
+    assert!(matches!(again, EditOutcome::Again));
+    assert_eq!(asked(&mut state, GENERAL, 10), "B");
+
+    let (refused, events) = answer(&mut state, GENERAL, 10, Err(EditError::Forbidden));
+    assert!(matches!(
+        refused,
+        EditOutcome::Refused(EditError::Forbidden, ..)
+    ));
+    assert!(matches!(
+        state.message_edit(id(GENERAL), id(10)),
+        Some(MessageEdit::Failed { .. })
+    ));
+    assert!(
+        events.contains(&updated(10)),
+        "expected MessageUpdated(10), got {events:?}"
+    );
+}
+
+#[test]
+fn deleting_a_channel_forgets_its_edits() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "updated");
+    asked(&mut state, GENERAL, 10);
+    answer(&mut state, GENERAL, 10, Err(EditError::Forbidden));
+    assert!(matches!(
+        state.message_edit(id(GENERAL), id(10)),
+        Some(MessageEdit::Failed { .. })
+    ));
+
+    apply(
+        &mut state,
+        "CHANNEL_DELETE",
+        json!({"id": GENERAL.to_string(), "guild_id": G1.to_string()}),
+    );
+
+    assert!(
+        state.message_edit(id(GENERAL), id(10)).is_none(),
+        "expected deleted channel's edit to be forgotten, got {:?}",
+        state.message_edit(id(GENERAL), id(10))
+    );
+}
+
+#[test]
+fn deleting_a_guild_forgets_its_edits_but_an_outage_keeps_them() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "updated");
+    asked(&mut state, GENERAL, 10);
+    answer(&mut state, GENERAL, 10, Err(EditError::Forbidden));
+
+    apply(
+        &mut state,
+        "GUILD_DELETE",
+        json!({"id": G1.to_string(), "unavailable": true}),
+    );
+    assert!(matches!(
+        state.message_edit(id(GENERAL), id(10)),
+        Some(MessageEdit::Failed { .. })
+    ));
+
+    apply(&mut state, "GUILD_DELETE", json!({"id": G1.to_string()}));
+    assert!(
+        state.message_edit(id(GENERAL), id(10)).is_none(),
+        "expected deleted guild's edit to be forgotten, got {:?}",
+        state.message_edit(id(GENERAL), id(10))
+    );
+}
+
+#[test]
+fn channel_removal_paths_forget_edits_deletes_and_unsure_entries() {
+    // 1. CHANNEL_DELETE clears deleting and unsure entries (verified behaviorally: re-creating the
+    // channel and saving unchanged text returns Unchanged rather than Start).
+    let mut state = general();
+    apply(&mut state, "MESSAGE_CREATE", mine(11, GENERAL));
+    save(&mut state, GENERAL, 10, "updated");
+    asked(&mut state, GENERAL, 10);
+    answer(
+        &mut state,
+        GENERAL,
+        10,
+        Err(EditError::Request(RequestError::Closed)),
+    );
+    state.dismiss_edit(id(GENERAL), id(10), &mut Vec::new());
+    assert!(begin_delete(&mut state, GENERAL, 11).0.is_some());
+    assert!(state.deleting(id(GENERAL), id(11)));
+
+    apply(
+        &mut state,
+        "CHANNEL_DELETE",
+        json!({"id": GENERAL.to_string(), "guild_id": G1.to_string()}),
+    );
+    assert!(!state.deleting(id(GENERAL), id(11)));
+    let mut recreated = ready_value()["guilds"][0]["channels"][1].clone();
+    recreated["guild_id"] = G1.to_string().into();
+    apply(&mut state, "CHANNEL_CREATE", recreated);
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    apply(&mut state, "MESSAGE_CREATE", mine(10, GENERAL));
+    let original = state
+        .message(id(GENERAL), id(10))
+        .unwrap()
+        .content
+        .to_string();
+    assert!(save(&mut state, GENERAL, 10, &original).0.is_some());
+    assert!(ask(&mut state, GENERAL, 10).is_none());
+
+    // 2. READY omitting a channel forgets its edits and deletes.
+    let mut state = general();
+    apply(&mut state, "MESSAGE_CREATE", mine(11, GENERAL));
+    save(&mut state, GENERAL, 10, "updated");
+    assert!(begin_delete(&mut state, GENERAL, 11).0.is_some());
+    let mut ready = ready_value();
+    let gone = GENERAL.to_string();
+    ready["guilds"][0]["channels"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|ch| ch["id"] != gone.as_str());
+    apply(&mut state, "READY", ready);
+    assert!(state.message_edit(id(GENERAL), id(10)).is_none());
+    assert!(!state.deleting(id(GENERAL), id(11)));
+
+    // 3. Parent CHANNEL_DELETE cascades to child threads.
+    let mut state = viewing(THREAD);
+    apply(&mut state, "MESSAGE_CREATE", mine(10, THREAD));
+    apply(&mut state, "MESSAGE_CREATE", mine(11, THREAD));
+    save(&mut state, THREAD, 10, "updated");
+    assert!(begin_delete(&mut state, THREAD, 11).0.is_some());
+    assert!(state.message_edit(id(THREAD), id(10)).is_some());
+    assert!(state.deleting(id(THREAD), id(11)));
+
+    apply(
+        &mut state,
+        "CHANNEL_DELETE",
+        json!({"id": GENERAL.to_string(), "guild_id": G1.to_string()}),
+    );
+    assert!(state.message_edit(id(THREAD), id(10)).is_none());
+    assert!(!state.deleting(id(THREAD), id(11)));
+
+    // 4. GUILD_CREATE omitting a channel forgets its edits and deletes.
+    let mut state = general();
+    apply(&mut state, "MESSAGE_CREATE", mine(11, GENERAL));
+    save(&mut state, GENERAL, 10, "updated");
+    assert!(begin_delete(&mut state, GENERAL, 11).0.is_some());
+    let mut guild = ready_value()["guilds"][0].clone();
+    guild["channels"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|ch| ch["id"] != gone.as_str());
+    apply(&mut state, "GUILD_CREATE", guild);
+    assert!(state.message_edit(id(GENERAL), id(10)).is_none());
+    assert!(!state.deleting(id(GENERAL), id(11)));
+}
+
+#[test]
+fn guild_outage_via_ready_preserves_edit_state_and_forgets_channels_lost_on_recovery() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "updated");
+    asked(&mut state, GENERAL, 10);
+    answer(&mut state, GENERAL, 10, Err(EditError::Forbidden));
+
+    let mut outage_ready = ready_value();
+    outage_ready["guilds"][0] = json!({"id": G1.to_string(), "unavailable": true});
+    apply(&mut state, "READY", outage_ready);
+    assert!(matches!(
+        state.message_edit(id(GENERAL), id(10)),
+        Some(MessageEdit::Failed { .. })
+    ));
+
+    // A subsequent READY where the guild recovers without GENERAL forgets GENERAL's edits.
+    let mut recovered = ready_value();
+    let gone = GENERAL.to_string();
+    recovered["guilds"][0]["channels"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|ch| ch["id"] != gone.as_str());
+    apply(&mut state, "READY", recovered);
+    assert!(
+        state.message_edit(id(GENERAL), id(10)).is_none(),
+        "expected edit for channel removed during READY outage to be forgotten"
+    );
+}
+
+#[test]
+fn guild_outage_recovery_via_guild_create_forgets_channels_omitted_after_outage() {
+    // Surviving channel keeps its edit across outage -> GUILD_CREATE.
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "updated");
+    asked(&mut state, GENERAL, 10);
+    answer(&mut state, GENERAL, 10, Err(EditError::Forbidden));
+
+    apply(
+        &mut state,
+        "GUILD_DELETE",
+        json!({"id": G1.to_string(), "unavailable": true}),
+    );
+    apply(
+        &mut state,
+        "GUILD_CREATE",
+        ready_value()["guilds"][0].clone(),
+    );
+    assert!(matches!(
+        state.message_edit(id(GENERAL), id(10)),
+        Some(MessageEdit::Failed { .. })
+    ));
+
+    // Channel omitted from GUILD_CREATE on outage recovery has its edit forgotten.
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "updated");
+    asked(&mut state, GENERAL, 10);
+    answer(&mut state, GENERAL, 10, Err(EditError::Forbidden));
+
+    apply(
+        &mut state,
+        "GUILD_DELETE",
+        json!({"id": G1.to_string(), "unavailable": true}),
+    );
+    let mut recovered = ready_value()["guilds"][0].clone();
+    let gone = GENERAL.to_string();
+    recovered["channels"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|ch| ch["id"] != gone.as_str());
+    apply(&mut state, "GUILD_CREATE", recovered);
+    assert!(
+        state.message_edit(id(GENERAL), id(10)).is_none(),
+        "expected edit for channel omitted on GUILD_CREATE recovery to be forgotten"
+    );
+}
+
+#[test]
+fn edit_changes_returns_none_for_a_thread_starter_row() {
+    // Loaded starter row: returns None instead of matching the referenced parent message's text.
+    let mut loaded = viewing(THREAD);
+    apply(
+        &mut loaded,
+        "MESSAGE_CREATE",
+        starter_row(Some(mine(ORIGIN, GENERAL))),
+    );
+    assert_eq!(loaded.edit_changes(id(THREAD), id(STARTER_ROW), "hi"), None);
+
+    // Unloaded starter row: returns None instead of matching the empty starter placeholder.
+    let mut unloaded = viewing(THREAD);
+    let mut bare = starter_row(None);
+    bare["content"] = "".into();
+    apply(&mut unloaded, "MESSAGE_CREATE", bare);
+    assert_eq!(unloaded.edit_changes(id(THREAD), id(STARTER_ROW), ""), None);
+}
+
+#[test]
+fn forgetting_a_message_or_channel_prunes_confirmed_edits_and_restores_is_empty() {
+    // Deleting the message prunes its confirmed edit entry.
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "updated");
+    asked(&mut state, GENERAL, 10);
+    let confirmed = edited(10, GENERAL, "updated", EARLIER);
+    assert!(done(
+        &answer(&mut state, GENERAL, 10, Ok(Some(confirmed))).0
+    ));
+    assert!(!state.edits.is_empty());
+
+    apply(
+        &mut state,
+        "MESSAGE_DELETE",
+        json!({"id": "10", "channel_id": GENERAL.to_string()}),
+    );
+    assert!(
+        state.edits.is_empty(),
+        "deleting the message should prune its confirmed edit"
+    );
+
+    // Deleting the channel prunes its confirmed edit entries.
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "updated");
+    asked(&mut state, GENERAL, 10);
+    let confirmed = edited(10, GENERAL, "updated", EARLIER);
+    assert!(done(
+        &answer(&mut state, GENERAL, 10, Ok(Some(confirmed))).0
+    ));
+    assert!(!state.edits.is_empty());
+
+    apply(
+        &mut state,
+        "CHANNEL_DELETE",
+        json!({"id": GENERAL.to_string(), "guild_id": G1.to_string()}),
+    );
+    assert!(
+        state.edits.is_empty(),
+        "deleting the channel should prune its confirmed edits"
+    );
+}
+
+#[test]
+fn retiring_an_edit_after_ok_none_with_unseen_gateway_update_preserves_unsure() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "mine");
+    assert_eq!(asked(&mut state, GENERAL, 10), "mine");
+    update(&mut state, GENERAL, 10, "elsewhere", LATER);
+
+    // Ok(None) after another device's update: Discord may hold "mine" or "elsewhere".
+    let (outcome, _) = answer(&mut state, GENERAL, 10, Ok(None));
+    assert!(done(&outcome));
+    assert_eq!(text(&state, GENERAL, 10), "elsewhere");
+
+    // Re-saving "elsewhere" must still send PATCH because the prior save retired unsure.
+    let (wanted, _) = save(&mut state, GENERAL, 10, "elsewhere");
+    assert!(wanted.is_some());
+    assert_eq!(asked(&mut state, GENERAL, 10), "elsewhere");
+}
+
+#[test]
+fn a_partial_message_update_without_edited_timestamp_preserves_own_edited() {
+    let mut state = viewing(GENERAL);
+    let mut initial = mine(10, GENERAL);
+    initial["content"] = "v1".into();
+    initial["edited_timestamp"] = LATER.into();
+    apply(&mut state, "MESSAGE_CREATE", initial);
+
+    save(&mut state, GENERAL, 10, "v2");
+    assert_eq!(asked(&mut state, GENERAL, 10), "v2");
+
+    // Partial MESSAGE_UPDATE with content but omitting edited_timestamp.
+    apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": "10",
+            "channel_id": GENERAL.to_string(),
+            "content": "partial",
+        }),
+    );
+
+    let known = state.edits.confirmed_of(id(GENERAL), id(10)).unwrap();
+    let expected_ts = known.edited_timestamp.flatten();
+    assert!(
+        expected_ts.is_some(),
+        "own.answer must preserve own.edited timestamp, got {:?}",
+        known.edited_timestamp
+    );
+
+    // Retire via Ok(None) (already heard "partial"); confirmed entry keeps timestamp,
+    // upgrades an unedited copy in admit(), and rejects an older MESSAGE_UPDATE.
+    let (outcome, _) = answer(&mut state, GENERAL, 10, Ok(None));
+    assert!(done(&outcome));
+    let retired = state.edits.confirmed_of(id(GENERAL), id(10)).unwrap();
+    assert_eq!(retired.edited_timestamp, Some(expected_ts));
+
+    let stale_copy: crate::model::Message =
+        serde_json::from_str(&mine(10, GENERAL).to_string()).unwrap();
+    let admitted = state.edits.admit(stale_copy);
+    assert_eq!(admitted.content, "partial");
+    assert_eq!(admitted.edited_timestamp, expected_ts);
+
+    apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": "10",
+            "channel_id": GENERAL.to_string(),
+            "content": "older",
+            "edited_timestamp": EARLIER,
+        }),
+    );
+    assert_eq!(text(&state, GENERAL, 10), "partial");
+}
+
+#[test]
+fn stale_update_under_live_edit_and_ok_none_never_resurface_obsolete_confirmed() {
+    let t1 = EARLIER;
+    let t2 = "2026-11-15T12:02:00+00:00";
+    let t3 = LATER;
+
+    let mut state = general();
+    // Edit 1 settles v1 @ t1 into self.confirmed.
+    save(&mut state, GENERAL, 10, "v1");
+    assert_eq!(asked(&mut state, GENERAL, 10), "v1");
+    assert!(done(
+        &answer(
+            &mut state,
+            GENERAL,
+            10,
+            Ok(Some(edited(10, GENERAL, "v1", t1)))
+        )
+        .0
+    ));
+    assert_eq!(
+        state
+            .edits
+            .confirmed_of(id(GENERAL), id(10))
+            .and_then(|u| u.content.as_deref()),
+        Some("v1")
+    );
+
+    // Edit 2 answers v2 @ t3 while v3 is queued, keeping OwnEdit live at t3.
+    save(&mut state, GENERAL, 10, "v2");
+    assert_eq!(asked(&mut state, GENERAL, 10), "v2");
+    save(&mut state, GENERAL, 10, "v3");
+    assert!(matches!(
+        answer(
+            &mut state,
+            GENERAL,
+            10,
+            Ok(Some(edited(10, GENERAL, "v2", t3)))
+        )
+        .0,
+        EditOutcome::Again
+    ));
+
+    // A stale MESSAGE_UPDATE at t2 (t1 < t2 < t3) is rejected by OwnEdit and must not
+    // overwrite self.confirmed with "stale".
+    update(&mut state, GENERAL, 10, "stale", t2);
+    assert_eq!(text(&state, GENERAL, 10), "v3");
+
+    // Finishing v3 with Ok(None) (!asked.heard) clears own.answer and must also prune
+    // any obsolete confirmed entry so neither "stale" nor "v1" resurfaces.
+    assert_eq!(asked(&mut state, GENERAL, 10), "v3");
+    assert!(done(&answer(&mut state, GENERAL, 10, Ok(None)).0));
+    assert!(
+        state.edits.confirmed_of(id(GENERAL), id(10)).is_none(),
+        "obsolete confirmed entry resurfaced: {:?}",
+        state.edits.confirmed_of(id(GENERAL), id(10))
+    );
+    let copy: crate::model::Message = serde_json::from_str(&mine(10, GENERAL).to_string()).unwrap();
+    let admitted = state.edits.admit(copy);
+    assert_eq!(admitted.content, "hi");
+}
+
+#[test]
+fn refused_edit_dismiss_preserves_prior_confirmed_edit() {
+    let mut state = general();
+    save(&mut state, GENERAL, 10, "v1");
+    assert_eq!(asked(&mut state, GENERAL, 10), "v1");
+    assert!(done(
+        &answer(
+            &mut state,
+            GENERAL,
+            10,
+            Ok(Some(edited(10, GENERAL, "v1", EARLIER)))
+        )
+        .0
+    ));
+
+    save(&mut state, GENERAL, 10, "v2");
+    assert_eq!(asked(&mut state, GENERAL, 10), "v2");
+    let (outcome, _) = answer(&mut state, GENERAL, 10, Err(EditError::Forbidden));
+    assert!(matches!(
+        outcome,
+        EditOutcome::Refused(EditError::Forbidden, _, _)
+    ));
+    let mut events = Vec::new();
+    state.dismiss_edit(id(GENERAL), id(10), &mut events);
+
+    assert_eq!(
+        state
+            .edits
+            .confirmed_of(id(GENERAL), id(10))
+            .and_then(|u| u.content.as_deref()),
+        Some("v1")
+    );
+}
+
+#[test]
+fn replayed_reply_target_edited_timestamp_blocks_older_embedded_reference() {
+    let mut state = viewing(GENERAL);
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(id(GENERAL), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+
+    // Update target 10 to LATER while the page is in flight.
+    update(&mut state, GENERAL, 10, "newer", LATER);
+
+    // Finish load with a reply carrying an unedited snapshot of target 10.
+    let mut reply_msg = mine(20, GENERAL);
+    reply_msg["type"] = 19.into();
+    reply_msg["message_reference"] = json!({"message_id": "10", "channel_id": GENERAL.to_string()});
+    reply_msg["referenced_message"] = mine(10, GENERAL);
+    state.finish_load(ticket, vec![wire(&reply_msg)], true, &mut events);
+
+    let ReplyTarget::Loaded(preview) = state.reply_target(id(GENERAL), id(10)) else {
+        panic!("expected loaded reply target");
+    };
+    assert_eq!(&*preview.content, "newer");
+
+    // A subsequent reply carrying an older (EARLIER) embedded copy must not overwrite "newer".
+    let mut older_ref = mine(10, GENERAL);
+    older_ref["content"] = "older".into();
+    older_ref["edited_timestamp"] = EARLIER.into();
+    let mut older_reply = mine(21, GENERAL);
+    older_reply["type"] = 19.into();
+    older_reply["message_reference"] =
+        json!({"message_id": "10", "channel_id": GENERAL.to_string()});
+    older_reply["referenced_message"] = older_ref;
+    apply(&mut state, "MESSAGE_CREATE", older_reply);
+
+    let ReplyTarget::Loaded(after) = state.reply_target(id(GENERAL), id(10)) else {
+        panic!("expected loaded reply target");
+    };
+    assert_eq!(&*after.content, "newer");
+}
+
+#[test]
+fn missed_stale_or_null_update_after_newer_update_never_regresses_reply_target_or_starter() {
+    let mut state = viewing(THREAD);
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(id(THREAD), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+
+    // While the load is in flight, target 10 and starter ORIGIN receive a newer edit (LATER)
+    // followed by a stale older edit (EARLIER) and a stale unedited (null) update.
+    for target_id in [10_u64, ORIGIN] {
+        update(&mut state, GENERAL, target_id, "newer", LATER);
+        update(&mut state, GENERAL, target_id, "stale older", EARLIER);
+        apply(
+            &mut state,
+            "MESSAGE_UPDATE",
+            json!({
+                "id": target_id.to_string(),
+                "channel_id": GENERAL.to_string(),
+                "content": "stale null",
+                "edited_timestamp": Value::Null,
+            }),
+        );
+    }
+
+    let mut reply_msg = mine(20, THREAD);
+    reply_msg["type"] = 19.into();
+    reply_msg["message_reference"] = json!({"message_id": "10", "channel_id": GENERAL.to_string()});
+    reply_msg["referenced_message"] = mine(10, GENERAL);
+    let starter = starter_row(Some(mine(ORIGIN, GENERAL)));
+    state.finish_load(
+        ticket,
+        vec![wire(&starter), wire(&reply_msg)],
+        true,
+        &mut events,
+    );
+
+    let ReplyTarget::Loaded(preview) = state.reply_target(id(GENERAL), id(10)) else {
+        panic!("expected loaded reply target");
+    };
+    assert_eq!(&*preview.content, "newer");
+    assert_eq!(starter_text(&state), "newer");
+}
+
+#[test]
+fn starter_row_is_announced_when_parent_window_already_has_newer_edit() {
+    let mut state = viewing(THREAD);
+    apply(
+        &mut state,
+        "MESSAGE_CREATE",
+        starter_row(Some(mine(ORIGIN, GENERAL))),
+    );
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    let mut newer_origin = mine(ORIGIN, GENERAL);
+    newer_origin["content"] = "later".into();
+    newer_origin["edited_timestamp"] = LATER.into();
+    apply(&mut state, "MESSAGE_CREATE", newer_origin);
+
+    let events = apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": ORIGIN.to_string(),
+            "channel_id": GENERAL.to_string(),
+            "content": "earlier",
+            "edited_timestamp": EARLIER,
+        }),
+    );
+
+    assert!(
+        events.contains(&updated(STARTER_ROW)),
+        "expected starter row announcement, got {events:?}"
+    );
+    state.windows.drop_channel(id(GENERAL));
+    assert_eq!(starter_text(&state), "earlier");
+}
+
+#[test]
+fn dropping_or_evicting_a_loading_channel_releases_missed_changes() {
+    let mut state = viewing(GENERAL);
+    let _running = state
+        .begin_load(id(GENERAL), LoadKind::Latest, 1, &mut Vec::new())
+        .unwrap();
+    apply(
+        &mut state,
+        "MESSAGE_DELETE_BULK",
+        json!({"ids": ["10", "11"], "channel_id": GENERAL.to_string()}),
+    );
+    assert_eq!(state.windows.kept_len(), 2);
+
+    state.windows.drop_channel(id(GENERAL));
+    assert_eq!(state.windows.kept_len(), 0);
+
+    let mut small = State::new();
+    small.windows = crate::state::windows::Windows::new(WindowLimits {
+        channels: 1,
+        messages: 50,
+    });
+    small.view_channel(id(GENERAL), &mut Vec::new());
+    let _ticket = small
+        .begin_load(id(GENERAL), LoadKind::Latest, 1, &mut Vec::new())
+        .unwrap();
+    apply(
+        &mut small,
+        "MESSAGE_DELETE",
+        json!({"id": "10", "channel_id": GENERAL.to_string()}),
+    );
+    assert_eq!(small.windows.kept_len(), 1);
+    small.view_channel(id(THREAD), &mut Vec::new());
+    assert_eq!(small.windows.kept_len(), 0);
+}
+
+#[test]
+fn starter_row_in_page_does_not_drain_missed_events_for_the_rest_of_the_page() {
+    let mut state = viewing(THREAD);
+    apply(&mut state, "MESSAGE_CREATE", starter_row(None));
+    let _ask = state.starter_to_fetch(id(THREAD)).unwrap();
+    let ticket = state
+        .begin_load(id(THREAD), LoadKind::Latest, 1, &mut Vec::new())
+        .unwrap();
+
+    // While the thread page loads, message 200 is edited and message 201 is deleted,
+    // and reply target 150 is edited.
+    apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": "200",
+            "channel_id": THREAD.to_string(),
+            "content": "edited in flight",
+            "edited_timestamp": "2026-04-12T12:05:00.000Z"
+        }),
+    );
+    apply(
+        &mut state,
+        "MESSAGE_DELETE",
+        json!({"id": "201", "channel_id": THREAD.to_string()}),
+    );
+    apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": "150",
+            "channel_id": THREAD.to_string(),
+            "content": "target edited in flight",
+            "edited_timestamp": "2026-04-12T12:05:00.000Z"
+        }),
+    );
+
+    let reply_row = json!({
+        "id": "202",
+        "channel_id": THREAD.to_string(),
+        "type": 19,
+        "content": "answering",
+        "timestamp": "2026-04-12T12:01:00.000Z",
+        "author": {"id": ME.to_string(), "username": "me"},
+        "message_reference": {"channel_id": THREAD.to_string(), "message_id": "150"},
+        "referenced_message": {
+            "id": "150",
+            "channel_id": THREAD.to_string(),
+            "type": 0,
+            "content": "target before",
+            "timestamp": "2026-04-12T12:00:00.000Z",
+            "author": {"id": ME.to_string(), "username": "me"}
+        }
+    });
+    let page = vec![
+        wire(&starter_row(Some(mine(ORIGIN, GENERAL)))),
+        wire(&mine(200, THREAD)),
+        wire(&mine(201, THREAD)),
+        wire(&reply_row),
+    ];
+    let outcome = state.finish_load(ticket, page, true, &mut Vec::new());
+    assert_eq!(outcome, PageOutcome::Applied);
+
+    let edited = state.message(id(THREAD), id(200)).unwrap();
+    assert_eq!(&*edited.content, "edited in flight");
+    assert!(state.message(id(THREAD), id(201)).is_none());
+    match state.reply_target(id(THREAD), id(150)) {
+        crate::state::ReplyTarget::Loaded(preview) => {
+            assert_eq!(&*preview.content, "target edited in flight");
+        }
+        other => panic!("expected loaded reply preview, got {other:?}"),
+    }
+    assert_eq!(state.windows.kept_len(), 0);
+}
+
+#[test]
+fn live_starter_row_releases_missed_changes_its_fetch_held() {
+    let mut state = viewing(THREAD);
+    apply(&mut state, "MESSAGE_CREATE", starter_row(None));
+    let _ask = state.starter_to_fetch(id(THREAD)).unwrap();
+    apply(
+        &mut state,
+        "MESSAGE_DELETE",
+        json!({"id": "555", "channel_id": THREAD.to_string()}),
+    );
+    assert_eq!(state.windows.kept_len(), 1);
+
+    apply(
+        &mut state,
+        "MESSAGE_CREATE",
+        starter_row(Some(mine(ORIGIN, GENERAL))),
+    );
+    assert_eq!(state.windows.kept_len(), 0);
+}

@@ -3952,6 +3952,7 @@ fn a_search_replaces_an_unchecked_first_message() {
     let found: crate::model::Message = serde_json::from_str(&first.to_string()).unwrap();
 
     let mut events = Vec::new();
+    let found = crate::state::edits::Admitted::from(found);
     state.note_first_message(&found, false, &mut events);
 
     assert_eq!(preview(&state, OLD).as_deref(), Some("fresh search"));

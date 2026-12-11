@@ -873,6 +873,48 @@ final class SessionMessageActionsTests {
     }
 
     @Test
+    func rapidShiftDeleteAndOpenQuestionSendOnlyOneDelete() async throws {
+        let list = try ownMessages()
+        let target = try #require(list.rows.first)
+        let actions = session.messageActions(for: list) { _ in }
+
+        // Open delete question, then Shift-delete twice before the first delete task starts.
+        actions.perform(.delete, on: target, shift: false)
+        #expect(session.deleteQuestion?.row.message.id == target.message.id)
+        actions.perform(.delete, on: target, shift: true)
+        actions.perform(.delete, on: target, shift: true)
+        session.answerDeleteQuestion(true)
+
+        try await eventually {
+            self.store.log.calls.contains(.delete(id(11), target.message.id))
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        let deletes = store.log.calls.filter { $0 == .delete(id(11), target.message.id) }
+        #expect(deletes.count == 1)
+        #expect(session.deleteQuestion == nil)
+        session.close()
+    }
+
+    @Test
+    func theDeleteQuestionGoesWithThePermissionWhicheverBatchComes() throws {
+        let list = try ownMessages()
+        let target = try #require(list.rows.first)
+        session.messageActions(for: list) { _ in }.perform(.delete, on: target)
+        #expect(session.deleteQuestion != nil)
+
+        session.apply(EventBatch([.messageInserted(channelId: id(12), messageId: id(999))]))
+        #expect(session.deleteQuestion != nil)
+
+        store.update { state in
+            state.allow(replying(), message: target.message.id.rawValue, in: 11)
+        }
+        session.apply(EventBatch([.messageInserted(channelId: id(12), messageId: id(999))]))
+
+        #expect(session.deleteQuestion == nil)
+        session.close()
+    }
+
+    @Test
     func editStartsTheListsEditor() throws {
         let list = try ownMessages()
 
@@ -907,6 +949,37 @@ final class SessionMessageActionsTests {
         #expect(list.composer.reply != nil)
         #expect(!session.escape(from: id(11)))
         #expect(list.composer.reply == nil)
+        session.close()
+    }
+
+    @Test
+    func escapeFromSplitPaneOrThreadFormCancelsUnfocusedEditWithoutFocusingItsComposer() async throws {
+        store.update { state in
+            state.channels[id(31)] = thread(31, in: 11)
+            state.permissions[id(31)] = [.viewChannel, .sendMessages]
+            state.windows[id(31)] = window([], oldest: true)
+            state.threadCreations[id(11)] = ThreadCreation(public: true, private: false)
+        }
+        let list = try ownMessages()
+        await session.openBeside(thread: id(31), from: id(11))
+        let split = try #require(session.split)
+
+        // Unfocused edit in main pane, Escape pressed from split pane.
+        list.editor.start(try #require(list.rows.last))
+        list.editor.editorFocused = false
+        let focusBefore = list.composer.focusRequests
+        #expect(!session.escape(from: split.channelId))
+        #expect(list.editor.editing == nil)
+        #expect(list.composer.focusRequests == focusBefore)
+
+        // Unfocused edit in main pane, Escape pressed while ThreadForm is open.
+        session.openThreadForm(in: id(11), from: nil, location: .message)
+        list.editor.start(try #require(list.rows.last))
+        list.editor.editorFocused = false
+        let focusBeforeForm = list.composer.focusRequests
+        #expect(!session.escape())
+        #expect(list.editor.editing == nil)
+        #expect(list.composer.focusRequests == focusBeforeForm)
         session.close()
     }
 

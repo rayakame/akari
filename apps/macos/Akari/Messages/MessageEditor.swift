@@ -39,6 +39,8 @@ final class MessageEditorView: NSView {
     private let measureStorage = NSTextStorage()
     private let measureLayout = NSLayoutManager()
     private let measureContainer = NSTextContainer()
+    private var measuredBox: (text: String, width: CGFloat, height: CGFloat)?
+    private var lastLayout: (boxHeight: CGFloat, textRoom: CGFloat, counterSize: NSSize)?
 
     override var isFlipped: Bool { true }
 
@@ -87,12 +89,14 @@ final class MessageEditorView: NSView {
         textView.string = text
         textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
         undo.removeAllActions()
+        lastLayout = nil
         refreshCounter()
         invalidateIntrinsicContentSize()
         needsLayout = true
     }
 
     func limitChanged() {
+        lastLayout = nil
         refreshCounter()
         invalidateIntrinsicContentSize()
         needsLayout = true
@@ -129,6 +133,7 @@ final class MessageEditorView: NSView {
         let changed = newSize.width != frame.width
         super.setFrameSize(newSize)
         if changed {
+            lastLayout = nil
             invalidateIntrinsicContentSize()
         }
     }
@@ -182,12 +187,29 @@ final class MessageEditorView: NSView {
         let inset = ComposerTextView.insets
         let textWidth = max(1, width - 2 * inset.width - textRoom)
         let text = textView.string
+        if let measuredBox, measuredBox.text == text, measuredBox.width == textWidth {
+            return measuredBox.height
+        }
+        if width > 0,
+            let layout = textView.layoutManager,
+            let container = textView.textContainer,
+            !container.heightTracksTextView,
+            abs(container.size.width - textWidth) < 0.5
+        {
+            layout.ensureLayout(for: container)
+            let used = max(layout.usedRect(for: container).height, ComposerTextView.lineHeight)
+            let height = ceil(used) + 2 * inset.height
+            measuredBox = (text, textWidth, height)
+            return height
+        }
         measureStorage.setAttributedString(
             NSAttributedString(string: text, attributes: ComposerTextView.attributes))
         measureContainer.size = NSSize(width: textWidth, height: .greatestFiniteMagnitude)
         measureLayout.ensureLayout(for: measureContainer)
         let used = max(measureLayout.usedRect(for: measureContainer).height, ComposerTextView.lineHeight)
-        return ceil(used) + 2 * inset.height
+        let height = ceil(used) + 2 * inset.height
+        measuredBox = (text, textWidth, height)
+        return height
     }
 
     // The label's cell, with its insets: its intrinsic width cut off the last digit's edge.
@@ -211,11 +233,13 @@ final class MessageEditorView: NSView {
     override func layout() {
         super.layout()
         let width = bounds.width
-        let boxFrame = NSRect(x: 0, y: Self.top, width: width, height: boxHeight(width: width))
+        let room = textRoom
+        let boxH = boxHeight(width: width)
+        let boxFrame = NSRect(x: 0, y: Self.top, width: width, height: boxH)
         box.frame = boxFrame
         textView.frame = NSRect(
             x: boxFrame.minX, y: boxFrame.minY,
-            width: boxFrame.width - textRoom, height: boxFrame.height)
+            width: boxFrame.width - room, height: boxFrame.height)
         let counterSize = self.counterSize
         // Its middle on the last line's, as the composer's counter.
         let lastLine = boxFrame.maxY - ComposerTextView.insets.height - ComposerTextView.lineHeight / 2
@@ -232,6 +256,7 @@ final class MessageEditorView: NSView {
             y += Self.lineGap + height
         }
         hint.frame = NSRect(x: 0, y: y + Self.lineGap, width: width, height: EditorHint.height)
+        lastLayout = width > 0 ? (boxH, room, counter.isHidden ? .zero : counterSize) : nil
     }
 
     var caretRect: NSRect {
@@ -284,6 +309,19 @@ extension MessageEditorView: NSTextViewDelegate {
     func textDidChange(_ notification: Notification) {
         onText(textView.string)
         refreshCounter()
+        let width = bounds.width > 0 ? bounds.width : columnWidth
+        let room = textRoom
+        let boxH = boxHeight(width: width)
+        let counterBox = counter.isHidden ? .zero : counterSize
+        if let last = lastLayout, last.boxHeight == boxH, last.textRoom == room {
+            if !counter.isHidden && last.counterSize != counterBox {
+                needsLayout = true
+            }
+            lastLayout = (boxH, room, counterBox)
+            onCaret()
+            return
+        }
+        lastLayout = (boxH, room, counterBox)
         invalidateIntrinsicContentSize()
         needsLayout = true
         onResize()

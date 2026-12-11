@@ -753,6 +753,22 @@ final class EditModelTests {
     }
 
     @Test
+    func cancellingAnEditWithAWaitingRefusalDoesNotFocusTheComposer() throws {
+        let list = self.list()
+        list.editor.start(try row(102, in: list))
+        store.update { state in
+            state.messages[id(101)]?.edit = .failed(content: "saved", error: .Forbidden)
+        }
+        list.apply(updated(101))
+        let focus = list.composer.focusRequests
+
+        list.editor.cancel()
+
+        #expect(list.editor.editing?.messageId == id(101))
+        #expect(list.composer.focusRequests == focus)
+    }
+
+    @Test
     func aRefusalWaitsWhileAnotherEditIsOpenAndOpensWhenItEnds() throws {
         let list = list()
         list.editor.start(try row(102, in: list))
@@ -1169,6 +1185,25 @@ final class EditModelTests {
     }
 
     @Test
+    func aSupersededSaveBeforeItsTaskStartsDoesNotSendTheStaleText() async throws {
+        let list = list()
+        list.editor.start(try row(101, in: list))
+        list.editor.text = "first"
+        list.editor.save()
+        let first = list.editor.saving
+
+        list.editor.start(try row(101, in: list))
+        list.editor.text = "second"
+        list.editor.save()
+        let second = list.editor.saving
+
+        await finished(first)
+        await finished(second)
+
+        #expect(edits == [.edit(here, id(101), "second")])
+    }
+
+    @Test
     func upArrowEditsTheNewestLoadedMessageTheUserMayEdit() {
         let list = list()
 
@@ -1207,6 +1242,45 @@ final class EditModelTests {
         #expect(list.editor.editing == nil)
     }
 
+    @Test
+    func upArrowDoesNotScanOtherUsersRowsWithMessageActions() {
+        let others = (200...219).map { message($0, by: user(2, name: "Ray"), content: "other \($0)") }
+        store.update { state in
+            for msg in others {
+                state.show(msg)
+                state.allow(allowed(), message: msg.id.rawValue, in: 10)
+            }
+            state.windows[id(10)] = window(others.map(\.id.rawValue))
+        }
+        let empty = list()
+        store.log.forget()
+
+        #expect(!empty.editNewest())
+        let emptyReads = store.reads.filter {
+            if case .messageActions = $0 { true } else { false }
+        }
+        #expect(emptyReads.isEmpty, "short-circuit when newestEditableMessage is nil")
+
+        // Fallback when newestEditableMessage is not yet in rows skips other authors' rows.
+        store.update { state in
+            state.windows[id(10)] = window([101] + others.map(\.id.rawValue))
+        }
+        let fallback = list()
+        store.update { state in
+            state.show(message(104, content: "just sent"))
+            state.windows[id(10)] = window([101] + others.map(\.id.rawValue) + [104])
+            state.allow(editing(), message: 104, in: 10)
+        }
+        store.log.forget()
+
+        #expect(fallback.editNewest())
+        #expect(fallback.editor.editing?.messageId == id(101))
+        let scanned = store.reads.compactMap { read -> MessageId? in
+            if case .messageActions(_, let messageId) = read { messageId } else { nil }
+        }
+        #expect(Set(scanned) == [id(101)])
+    }
+
     // Nothing says where it was saved: the message's own row opens it, never a starter row.
     @Test
     func aStarterRowOpensNoRefusalOfTheMessageItShows() {
@@ -1235,6 +1309,23 @@ final class EditModelTests {
     }
 
     @Test
+    func cancelPendingInputEndsTheEditBeforeAPendingReply() throws {
+        store.update { $0.allow(replying(edit: true), message: 100, in: 10) }
+        let list = list()
+        list.composer.startReply(to: try row(100, in: list), shift: false)
+        list.editor.start(try row(101, in: list))
+
+        #expect(list.cancelPendingInput())
+        #expect(list.editor.editing == nil)
+        #expect(list.composer.reply != nil)
+
+        #expect(list.cancelPendingInput())
+        #expect(list.composer.reply == nil)
+
+        #expect(!list.cancelPendingInput())
+    }
+
+    @Test
     func escapeEndsTheEditBeforeAPendingReplyAndMarkingRead() async throws {
         store.update { $0.allow(replying(edit: true), message: 100, in: 10) }
         let list = list()
@@ -1251,6 +1342,192 @@ final class EditModelTests {
 
         await list.escape()
         #expect(account.markedRead.current == [here])
+    }
+
+    // A reconnect ends the session, not the user's text: a save still on its way opens its
+    // refusal in the new one, and only the closed connection's reason goes.
+    @Test
+    func aReconnectKeepsEditRefusalsAndDropsOnlyTheClosedConnectionsReason() async throws {
+        store.update { state in
+            state.show(message(104, content: "my third"))
+            state.windows[id(10)] = window([100, 101, 102, 103, 104])
+            state.allow(editing(), message: 104, in: 10)
+        }
+        let session = SessionModel(
+            userId: id(1), account: account, memory: AccountMemory(), drafts: drafts
+        ) { _ in }
+        let list = list()
+
+        // On their way when the session closes: Discord blocks one, the closed account the other.
+        account.holdEdits.withLock { $0 = true }
+        account.editRefusedEarly.withLock { $0 = .MessageBlocked(reason: "Blocked words.") }
+        list.editor.start(try row(101, in: list))
+        list.editor.text = "on its way"
+        list.editor.save()
+        let blocked = list.editor.saving
+        await account.editReplies.pulled(1)
+        account.editRefusedEarly.withLock { $0 = .Request(error: .Closed) }
+        list.editor.start(try row(104, in: list))
+        list.editor.text = "late"
+        list.editor.save()
+        let late = list.editor.saving
+        await account.editReplies.pulled(2)
+
+        // Refused as not connected: the open edit, and one waiting for its editor.
+        account.holdEdits.withLock { $0 = false }
+        list.editor.start(try row(102, in: list))
+        list.editor.text = "keep me"
+        list.editor.save()
+        await finished(list.editor.saving)
+        list.editor.reopenRefused()
+        #expect(drafts.edits[here]?.problem == .refused(.Request(error: .Closed)))
+        drafts.recordThrownRefusal(
+            id(103), channel: here, guild: id(1), text: "queued", error: .Request(error: .Closed))
+
+        let saves = drafts.saves
+        session.keepUnsentAsDrafts()
+        session.close()
+
+        #expect(drafts.saves == saves, "an old save's answer can't pass for a newer save's")
+        #expect(drafts.takenRefusals.isEmpty)
+        #expect(drafts.refusalWaits == nil)
+        #expect(drafts.edits[here]?.text == "keep me")
+        #expect(drafts.edits[here]?.problem == nil)
+
+        let next = SessionModel(
+            userId: id(1), account: account, memory: AccountMemory(), drafts: drafts
+        ) { _ in }
+        defer { next.close() }
+        account.editReplies.send(())
+        account.editReplies.send(())
+        await finished(blocked)
+        await finished(late)
+
+        let reopened = self.list()
+        #expect(reopened.editor.editing?.messageId == id(102))
+        #expect(reopened.editor.editing?.problem == nil)
+        #expect(reopened.editor.text == "keep me")
+
+        reopened.editor.cancel()
+        #expect(reopened.editor.editing?.messageId == id(104))
+        #expect(reopened.editor.editing?.problem == nil)
+        #expect(reopened.editor.text == "late")
+
+        reopened.editor.cancel()
+        #expect(reopened.editor.editing?.messageId == id(103))
+        #expect(reopened.editor.editing?.problem == nil)
+        #expect(reopened.editor.text == "queued")
+
+        reopened.editor.cancel()
+        #expect(reopened.editor.editing?.messageId == id(101))
+        #expect(
+            reopened.editor.editing?.problem == .refused(.MessageBlocked(reason: "Blocked words.")))
+        #expect(reopened.editor.text == "on its way")
+    }
+
+    @Test
+    func sessionPrunesEditDraftsOnChannelAndGuildRemovalAndReadyWhilePreservingOutages() throws {
+        let session = SessionModel(
+            userId: id(1), account: account, memory: AccountMemory(), drafts: drafts
+        ) { _ in }
+        defer { session.close() }
+
+        // 1. Removed channel prunes its edit draft and refusals.
+        let list = list()
+        list.editor.start(try row(101, in: list))
+        list.editor.text = "channel draft"
+        drafts.recordThrownRefusal(
+            id(102), channel: here, guild: id(1), text: "x", error: .Request(error: .InvalidRequest))
+        drafts.takeRefusal(id(103), channel: here, guild: id(1))
+        #expect(drafts.edits[here] != nil)
+        session.apply(EventBatch([.channelRemoved(channelId: here, guildId: id(1))]))
+        #expect(drafts.edits[here] == nil)
+        #expect(drafts.thrownRefusals.isEmpty)
+        #expect(drafts.takenRefusals.isEmpty)
+
+        // 2. Removed guild prunes its channels' edit drafts and refusals.
+        let list2 = self.list()
+        list2.editor.start(try row(101, in: list2))
+        list2.editor.text = "guild draft"
+        #expect(drafts.edits[here]?.text == "guild draft")
+        drafts.recordThrownRefusal(
+            id(102), channel: here, guild: id(1), text: "x", error: .Request(error: .InvalidRequest))
+        drafts.takeRefusal(id(103), channel: here, guild: id(1))
+        session.apply(EventBatch([.guildRemoved(guildId: id(1))]))
+        #expect(drafts.edits[here] == nil)
+        #expect(drafts.thrownRefusals.isEmpty)
+        #expect(drafts.takenRefusals.isEmpty)
+
+        // 3. READY with guild unavailable preserves edit draft; READY without channel & not unavailable prunes it.
+        let list3 = self.list()
+        list3.editor.start(try row(101, in: list3))
+        list3.editor.text = "outage draft"
+        #expect(drafts.edits[here]?.text == "outage draft")
+        store.update { state in
+            state.channels[here] = nil
+            state.unavailableGuildIds = [id(1)]
+        }
+        session.apply(EventBatch([.ready]))
+        #expect(drafts.edits[here]?.text == "outage draft", "draft preserved across temporary guild outage")
+
+        store.update { state in
+            state.unavailableGuildIds = []
+        }
+        session.apply(EventBatch([.ready]))
+        #expect(drafts.edits[here] == nil, "draft pruned once channel is gone outside an outage")
+
+        // 4. Guild recovery (guildAdded -> guildListChanged) omitting a channel prunes its edit draft.
+        store.update { state in
+            state.list([channel(10)], in: 1)
+            state.show(message(101, in: 10, content: "mine"))
+            state.windows[here] = window([101])
+            state.allow(editing(), message: 101, in: 10)
+        }
+        let list4 = self.list()
+        list4.editor.start(try row(101, in: list4))
+        list4.editor.text = "lost during outage"
+        #expect(drafts.edits[here]?.text == "lost during outage")
+        store.update { state in
+            state.channels[here] = nil
+            state.unavailableGuildIds = []
+        }
+        session.apply(EventBatch([.guildAdded(guildId: id(1))]))
+        #expect(drafts.edits[here] == nil, "draft pruned on guild recovery omitting the channel")
+    }
+
+    @Test
+    func takenRefusalsAreCappedInFifoOrderWhileThrownOnesAllWait() {
+        for raw: UInt64 in 1...20 {
+            drafts.recordThrownRefusal(
+                id(raw), channel: here, guild: id(1), text: "t\(raw)",
+                error: .Request(error: .InvalidRequest))
+            drafts.takeRefusal(id(raw), channel: here, guild: id(1))
+        }
+        #expect(drafts.thrownRefusals.count == 20, "a refused text waits for its editor however many wait")
+        #expect(drafts.takenRefusals.count == Drafts.refusalLimit)
+        for evicted: UInt64 in 1...4 {
+            #expect(drafts.thrownRefusals[id(evicted)]?.text == "t\(evicted)")
+            #expect(!drafts.hasTakenRefusal(id(evicted)))
+        }
+        for kept: UInt64 in 5...20 {
+            #expect(drafts.thrownRefusals[id(kept)] != nil)
+            #expect(drafts.hasTakenRefusal(id(kept)))
+        }
+
+        // Overwriting the oldest kept key refreshes its eviction order.
+        drafts.recordThrownRefusal(
+            id(5), channel: here, guild: id(1), text: "t5-refreshed",
+            error: .Request(error: .InvalidRequest))
+        drafts.takeRefusal(id(5), channel: here, guild: id(1))
+        drafts.takeRefusal(id(21), channel: here, guild: id(1))
+        #expect(drafts.thrownRefusals[id(5)]?.text == "t5-refreshed")
+        #expect(drafts.hasTakenRefusal(id(5)))
+        #expect(!drafts.hasTakenRefusal(id(6)))
+        #expect(drafts.hasTakenRefusal(id(21)))
+
+        drafts.forget([here: [id(20)]])
+        #expect(drafts.thrownRefusals[id(20)] == nil)
+        #expect(!drafts.hasTakenRefusal(id(20)))
     }
 }
 
@@ -1277,6 +1554,11 @@ struct EditProblemTests {
         #expect(text(.refused(.TooManyEdits(retryAfter: 30))) == start + "1 minute.")
         #expect(text(.refused(.TooManyEdits(retryAfter: nil))) == start + "1 minute.")
         #expect(text(.refused(.TooManyEdits(retryAfter: 0))) == start + "1 minute.")
+        #expect(text(.refused(.TooManyEdits(retryAfter: -10))) == start + "1 minute.")
+        #expect(text(.refused(.TooManyEdits(retryAfter: 1e300))) == start + "1 minute.")
+        #expect(text(.refused(.TooManyEdits(retryAfter: .infinity))) == start + "1 minute.")
+        #expect(text(.refused(.TooManyEdits(retryAfter: -.infinity))) == start + "1 minute.")
+        #expect(text(.refused(.TooManyEdits(retryAfter: .nan))) == start + "1 minute.")
     }
 
     @Test
@@ -1290,6 +1572,10 @@ struct EditProblemTests {
         #expect(wait(90) == "You're editing too quickly. Try again in 2 minutes.")
         #expect(wait(1e300) == "You're editing too quickly. Try again in a moment.", "no number that big")
         #expect(wait(.infinity) == "You're editing too quickly. Try again in a moment.")
+        #expect(wait(0) == "You're editing too quickly. Try again in a moment.")
+        #expect(wait(-5) == "You're editing too quickly. Try again in a moment.")
+        #expect(wait(-.infinity) == "You're editing too quickly. Try again in a moment.")
+        #expect(wait(.nan) == "You're editing too quickly. Try again in a moment.")
     }
 
     @Test

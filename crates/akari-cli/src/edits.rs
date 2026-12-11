@@ -21,11 +21,16 @@ fn edit_error(err: &EditError) -> String {
         }
         EditError::TooManyEdits {
             retry_after: Some(wait),
-        } => format!(
-            "Couldn't edit: a published message may be edited 3 times an hour; try again in {} \
-             minute(s).",
-            wait.as_secs().div_ceil(60)
-        ),
+        } => {
+            let secs = wait
+                .as_secs()
+                .saturating_add(u64::from(wait.subsec_nanos() > 0));
+            format!(
+                "Couldn't edit: a published message may be edited 3 times an hour; try again in {} \
+                 minute(s).",
+                secs.div_ceil(60).max(1)
+            )
+        }
         err => format!("Couldn't edit: {}", report(err)),
     }
 }
@@ -113,6 +118,15 @@ mod tests {
             "Couldn't edit: AutoMod refused it: Not here\\u{1b}"
         );
         assert!(edit_error(&limited).ends_with("try again in 2 minute(s)."));
+        for short in [Duration::ZERO, Duration::from_millis(500)] {
+            let short_limit = EditError::TooManyEdits {
+                retry_after: Some(short),
+            };
+            assert!(
+                edit_error(&short_limit).ends_with("try again in 1 minute(s)."),
+                "{short:?}"
+            );
+        }
         assert_eq!(
             edit_error(&EditError::Forbidden),
             "Couldn't edit: editing this message isn't allowed"

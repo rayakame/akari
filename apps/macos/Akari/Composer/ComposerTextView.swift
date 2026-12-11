@@ -45,12 +45,16 @@ final class ComposerTextView: NSTextView {
         return textView
     }
 
-    static var attributes: [NSAttributedString.Key: Any] {
+    static let paragraphStyle: NSParagraphStyle = {
         let paragraph = NSMutableParagraphStyle()
         paragraph.minimumLineHeight = lineHeight
         paragraph.maximumLineHeight = lineHeight
-        return [.font: font, .foregroundColor: Palette.textDefault, .paragraphStyle: paragraph]
-    }
+        return paragraph.copy() as? NSParagraphStyle ?? paragraph
+    }()
+
+    static let attributes: [NSAttributedString.Key: Any] = [
+        .font: font, .foregroundColor: Palette.textDefault, .paragraphStyle: paragraphStyle,
+    ]
 
     private func configure() {
         isRichText = false
@@ -70,6 +74,7 @@ final class ComposerTextView: NSTextView {
         autoresizingMask = [.width]
         minSize = NSSize(width: 0, height: 0)
         maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        defaultParagraphStyle = Self.paragraphStyle
         typingAttributes = Self.attributes
         font = Self.font
         textColor = Palette.textDefault
@@ -117,7 +122,7 @@ final class ComposerTextView: NSTextView {
         guard let window, isEditable else {
             return
         }
-        if let editor = window.firstResponder as? ComposerTextView, editor.editsAMessage,
+        if !overSelection, let editor = window.firstResponder as? ComposerTextView, editor.editsAMessage,
             editor.window === window
         {
             return

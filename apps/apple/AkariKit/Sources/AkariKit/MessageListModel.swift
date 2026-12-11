@@ -410,18 +410,26 @@ public final class MessageListModel {
         await load(.latest)
     }
 
-    /// Escape: ends an open edit, else cancels a pending reply, and does nothing else; without
-    /// either it is `escapeToPresent()`.
-    public func escape() async {
+    /// Ends an open edit, else cancels a pending reply; false when neither was open.
+    @discardableResult
+    public func cancelPendingInput(returnsFocus: Bool = true) -> Bool {
         if editor.editing != nil {
-            editor.cancel()
-            return
+            editor.cancel(returnsFocus: returnsFocus)
+            return true
         }
         if composer.reply != nil {
             composer.cancelReply()
-            return
+            return true
         }
-        await escapeToPresent()
+        return false
+    }
+
+    /// Escape: ends an open edit, else cancels a pending reply, and does nothing else; without
+    /// either it is `escapeToPresent()`.
+    public func escape() async {
+        if !cancelPendingInput() {
+            await escapeToPresent()
+        }
     }
 
     /// Escape once the key found no edit and no pending reply to end: marks the channel read,
@@ -454,12 +462,16 @@ public final class MessageListModel {
     /// Up arrow in an empty composer: edits the newest loaded message the user may edit, wherever
     /// the list is; `false` when there is none.
     @discardableResult public func editNewest() -> Bool {
-        let newest = store.newestEditableMessage(channelId: channelId)
+        guard let newest = store.newestEditableMessage(channelId: channelId) else {
+            return false
+        }
         // The core may have a newer message than the rows until its batch arrives.
         guard
-            let row = rows.first(where: { $0.message.id == newest })
+            let row = rows.last(where: { $0.starter == nil && $0.message.id == newest })
                 ?? rows.last(where: {
-                    store.messageActions(channelId: channelId, messageId: $0.message.id).edit
+                    $0.starter == nil && $0.message.delivery == .sent
+                        && $0.message.author.id == userId
+                        && store.messageActions(channelId: channelId, messageId: $0.message.id).edit
                 })
         else {
             return false

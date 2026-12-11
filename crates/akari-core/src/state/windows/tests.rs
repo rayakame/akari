@@ -2226,7 +2226,7 @@ fn stale_updates_never_revert_an_edited_message_in_window_held_or_page_replay() 
     );
     harness.windows.finish_load(
         ticket,
-        vec![edited_wire(1, "fresh", later)],
+        vec![edited_wire(1, "fresh", later).into()],
         &no_users(),
         true,
         &mut events,
@@ -2274,7 +2274,7 @@ fn stale_updates_never_revert_an_edited_message_in_window_held_or_page_replay() 
     );
     harness.windows.finish_load(
         refresh,
-        vec![edited_wire(1, "fresh", later)],
+        vec![edited_wire(1, "fresh", later).into()],
         &no_users(),
         true,
         &mut events,
@@ -2409,13 +2409,15 @@ fn evicting_oldest_held_messages_prunes_evicted_ids_from_sent() {
 
     harness
         .windows
-        .live(echo(10, 500), &HashMap::new(), &mut events);
+        .live(echo(10, 500).into(), &HashMap::new(), &mut events);
     let window = &harness.windows.windows[&channel(CH)];
     assert!(Window::position(&window.held, Snowflake::new(10)).is_ok());
     assert_eq!(window.sent, vec![Snowflake::new(10)]);
 
     for id in 11..=14 {
-        harness.windows.live(wire(id), &HashMap::new(), &mut events);
+        harness
+            .windows
+            .live(wire(id).into(), &HashMap::new(), &mut events);
     }
 
     let window = &harness.windows.windows[&channel(CH)];

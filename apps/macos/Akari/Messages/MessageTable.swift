@@ -305,11 +305,7 @@ final class MessageListBridge: MessageListActions {
         } else {
             // An edit or a pending reply takes the key: nothing is marked and nothing scrolls.
             // Decided here: what goes or opens before the model's turn can't change the key.
-            if messages.editor.editing != nil {
-                messages.editor.cancel()
-            } else if messages.composer.reply != nil {
-                messages.composer.cancelReply()
-            } else {
+            if !messages.cancelPendingInput() {
                 Task { await messages.escapeToPresent() }
                 link.controller?.jumpToPresent(load: false)
             }

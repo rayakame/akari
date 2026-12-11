@@ -583,12 +583,8 @@ public final class SessionModel {
     @discardableResult public func escape(from pane: ChannelId? = nil) -> Bool {
         let lists = [messages, split].compactMap { $0 }
         for list in lists.filter({ $0.channelId == pane }) + lists {
-            if list.editor.editing != nil {
-                list.editor.cancel()
-                return false
-            }
-            if list.composer.reply != nil {
-                list.composer.cancelReply()
+            let returnsFocus = threadForm == nil && (pane == nil || list.channelId == pane)
+            if list.cancelPendingInput(returnsFocus: returnsFocus) {
                 return false
             }
         }
@@ -1019,7 +1015,18 @@ public final class SessionModel {
             confirm: { [weak self] in self?.messageConfirmation = $0 },
             edit: { [weak list] row in list?.editor.start(row) },
             askDelete: { [weak self] in self?.askDelete($0) },
+            beginDelete: { [weak self] in self?.beginDelete($0) },
             failed: { [weak self] in self?.messageActionFailure = $0 })
+    }
+
+    private func beginDelete(_ message: MessageId) -> (() -> Void)? {
+        guard let finish = drafts.beginDelete(message) else {
+            return nil
+        }
+        if deleteQuestion?.row.message.id == message {
+            deleteQuestion = nil
+        }
+        return finish
     }
 
     /// The answer to `deleteQuestion`: "Delete" deletes the message.
@@ -1032,6 +1039,9 @@ public final class SessionModel {
     }
 
     private func askDelete(_ question: MessageActionsModel.DeleteQuestion) {
+        guard drafts.deleting[question.row.message.id] == nil else {
+            return
+        }
         engage()
         deleteQuestion = question
     }
@@ -1289,6 +1299,7 @@ public final class SessionModel {
             drafts.append(lines, to: channel)
         }
         drafts.refusedReplies.removeAll()
+        drafts.clearSessionEditState()
     }
 
     /// Ends the session. Releasing the model without calling it ends the event loop too.
@@ -1389,6 +1400,11 @@ public final class SessionModel {
         for channel in batch.removedChannels {
             drafts.replies.removeValue(forKey: channel)
         }
+        drafts.forgetChannels(batch.removedChannels)
+        drafts.forgetGuilds(batch.removedGuilds)
+        if batch.ready || batch.guildListChanged {
+            drafts.pruneAfterReady(store: store)
+        }
         followForms(batch)
         if !batch.channelsChanged.isEmpty || batch.everythingChanged {
             takeOverForms(onItsOwn: onItsOwn)
@@ -1456,14 +1472,7 @@ public final class SessionModel {
         drafts.forget(batch.deletedMessages)
         // Losing View Channel or the permission to delete takes the question with it.
         if let question = deleteQuestion,
-            deleted(question.row, in: batch)
-                || question.guildId.map(batch.removedGuilds.contains) == true
-                || !store.messageActions(
-                    channelId: question.row.message.channelId, messageId: question.row.message.id
-                ).delete
-                || [question.row.message.channelId, question.row.shown.channelId].contains(where: {
-                    ageGate(of: $0) != .open || store.channel(id: $0).map { !canView($0) } == true
-                })
+            !stands(question.row, guild: question.guildId, in: batch, allowed: \.delete)
         {
             deleteQuestion = nil
         }
@@ -1477,18 +1486,22 @@ public final class SessionModel {
 
     private func deleted(_ row: MessageListModel.Row, in batch: EventBatch) -> Bool {
         let own = row.message
-        if batch.deletedMessages[own.channelId]?.contains(own.id) == true {
-            return true
-        }
         // A deleted channel takes its messages along without a delete of each.
-        if batch.removedChannels.contains(own.channelId) || batch.removedChannels.contains(row.shown.channelId) {
-            return true
-        }
-        // A thread's starter row stays when the message it shows goes.
-        guard row.starter != nil, batch.updatedMessages[own.channelId]?.contains(own.id) == true else {
+        return batch.deletedMessages[own.channelId]?.contains(own.id) == true
+            || batch.removedChannels.contains(own.channelId)
+    }
+
+    private func stands(
+        _ row: MessageListModel.Row, guild: GuildId?, in batch: EventBatch,
+        allowed: (MessageActions) -> Bool
+    ) -> Bool {
+        let own = row.message
+        if deleted(row, in: batch) || guild.map(batch.removedGuilds.contains) == true {
             return false
         }
-        return store.starterMessage(threadId: own.channelId) == .unavailable
+        return allowed(store.messageActions(channelId: own.channelId, messageId: own.id))
+            && ageGate(of: own.channelId) == .open
+            && store.channel(id: own.channelId).map({ !canView($0) }) != true
     }
 
     private func keepSplits(where keep: (ChannelId, AccountMemory.Split) -> Bool) {
@@ -1751,7 +1764,10 @@ public final class SessionModel {
                 return
             }
             self?.askDelete(
-                MessageActionsModel.deleteQuestion(row, showsTip: false, account: account) {
+                MessageActionsModel.deleteQuestion(
+                    row, showsTip: false, account: account,
+                    beginDelete: { [weak self] in self?.beginDelete($0) }
+                ) {
                     [weak self] in self?.messageActionFailure = $0
                 })
         }

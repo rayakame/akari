@@ -3663,9 +3663,10 @@ fn fill_from_cache_projects_active_optimistic_reactions_without_syncing_discord(
     let wire_starter: crate::model::Message =
         serde_json::from_str(&message(POST, POST).to_string()).unwrap();
     apply(&mut state, "MESSAGE_CREATE", message(POST, POST));
-    let cached_msg = Arc::new(crate::state::Message::from_wire(wire_starter, &mut |u| {
-        Arc::new(crate::state::User::from_wire(u))
-    }));
+    let cached_msg = Arc::new(crate::state::Message::from_wire(
+        crate::state::edits::Admitted::from(wire_starter),
+        &mut |u| Arc::new(crate::state::User::from_wire(u)),
+    ));
 
     // User clicks UP on the forum card while POST's window is empty and loading from disk cache.
     let ticket = state

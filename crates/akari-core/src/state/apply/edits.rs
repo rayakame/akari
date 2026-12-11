@@ -62,7 +62,7 @@ impl State {
             .map(|message| message.id)
     }
 
-    // `None` where no row shows the message.
+    // `None` where no editable row shows the message.
     pub(crate) fn edit_changes(
         &self,
         channel: ChannelId,
@@ -70,9 +70,8 @@ impl State {
         content: &str,
     ) -> Option<bool> {
         let shown = self
-            .windows
-            .shown_by_row(channel, row)
-            .or_else(|| self.acted_on(channel, row))?;
+            .acted_on(channel, row)
+            .filter(|message| message.kind != MessageType::ThreadStarterMessage)?;
         Some(self.edits.changes(&shown, content))
     }
 
@@ -85,13 +84,10 @@ impl State {
         now_millis: i64,
         events: &mut Vec<StoreEvent>,
     ) -> Option<WantedEdit> {
-        if !self.message_actions(channel, row, now_millis).edit {
+        let shown = self.acted_on(channel, row)?;
+        if !self.message_actions_of(&shown, now_millis).edit {
             return None;
         }
-        let shown = self
-            .windows
-            .shown_by_row(channel, row)
-            .or_else(|| self.acted_on(channel, row))?;
         let blank =
             content.trim().is_empty() && shown.attachments.is_empty() && shown.stickers.is_empty();
         if blank && self.edits.changes(&shown, content) {
@@ -182,7 +178,7 @@ impl State {
         outcome: Result<Option<model::Message>, EditError>,
         events: &mut Vec<StoreEvent>,
     ) -> EditOutcome {
-        let shown = self.edits.edit(channel, message).is_some();
+        let before = self.edits.edit(channel, message).is_some();
         let answered = self.edits.answered(channel, message, outcome);
         match &answered {
             EditOutcome::Done(settled) => self.show_settled(channel, message, settled, events),
@@ -199,7 +195,8 @@ impl State {
             }
             EditOutcome::Again | EditOutcome::Gone => return answered,
         }
-        if shown {
+        let after = self.edits.edit(channel, message).is_some();
+        if before || after {
             self.announce(channel, message, events);
         }
         answered
@@ -224,17 +221,15 @@ impl State {
         now_millis: i64,
         events: &mut Vec<StoreEvent>,
     ) -> Option<DeleteStart> {
-        if !self.message_actions(channel, row, now_millis).delete {
+        let message = self.acted_on(channel, row)?;
+        if !self.message_actions_of(&message, now_millis).delete {
             return None;
         }
-        let failed = self
-            .acted_on(channel, row)
-            .is_some_and(|message| message.delivery == Delivery::Failed);
-        if failed {
+        if message.delivery == Delivery::Failed {
             self.windows.discard(channel, row, events);
             return Some(DeleteStart::Discarded);
         }
-        let (channel, message) = self.shown_message(channel, row)?;
+        let (channel, message) = (message.channel_id, message.id);
         self.edits.begin_delete(channel, message);
         self.announce(channel, message, events);
         Some(DeleteStart::Request { channel, message })
@@ -277,8 +272,8 @@ impl State {
         if self.update_latest(&update) {
             self.reread_boxes(update.channel_id, events);
         }
-        self.update_first_message(&update, events);
-        self.windows.update(update, &self.entities.users, events);
+        let row_changed = self.windows.update(&update, &self.entities.users, events);
+        self.update_first_message(&update, row_changed, events);
     }
 
     pub(super) fn remove_messages(

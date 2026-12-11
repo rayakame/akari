@@ -641,6 +641,15 @@ impl State {
             for channel in diff.removed_channels {
                 if !next.channels.contains_key(&channel) {
                     self.windows.drop_channel(channel);
+                    let down = self
+                        .entities
+                        .channels
+                        .get(&channel)
+                        .and_then(|c| c.guild_id)
+                        .is_some_and(|guild| next.unavailable.contains(&guild));
+                    if !down {
+                        self.edits.forget_channel(channel);
+                    }
                     self.latest.remove(&channel);
                 }
             }
@@ -1390,6 +1399,7 @@ impl State {
     fn forget_gone_channel(&mut self, channel: ChannelId) {
         self.entities.read_states.forget(channel);
         self.release(channel);
+        self.edits.forget_channel(channel);
     }
 
     fn channel_delete(&mut self, delete: ChannelDelete, events: &mut Vec<StoreEvent>) {
@@ -1595,8 +1605,22 @@ impl State {
     fn keep_outage_members(&mut self, next: &Entities) {
         self.outage_members
             .retain(|_, (guild, _)| next.unavailable.contains(guild));
-        self.outage_channels
-            .retain(|guild, _| next.unavailable.contains(guild));
+        let mut forgotten = Vec::new();
+        self.outage_channels.retain(|guild, channels| {
+            let keep = next.unavailable.contains(guild);
+            if !keep {
+                forgotten.extend(
+                    channels
+                        .iter()
+                        .copied()
+                        .filter(|channel| !next.channels.contains_key(channel)),
+                );
+            }
+            keep
+        });
+        for channel in forgotten {
+            self.edits.forget_channel(channel);
+        }
         let down: Vec<GuildId> = next
             .unavailable
             .iter()
@@ -1802,6 +1826,7 @@ impl State {
         }
         for id in deleted {
             self.delete_first_message(ticket.channel, id, events);
+            self.edits.forget(ticket.channel, id);
         }
         if outcome == PageOutcome::Applied
             && !dropped_refresh

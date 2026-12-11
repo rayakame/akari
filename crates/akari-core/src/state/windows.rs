@@ -867,6 +867,7 @@ impl Windows {
                 events.push(StoreEvent::MessagesCleared {
                     channel_id: evicted,
                 });
+                self.let_go();
             }
         }
     }
@@ -1064,7 +1065,11 @@ impl Windows {
         }
         let message = Arc::new(message);
         let starter = self.starter_shown(channel_id);
+        let was_fetching = matches!(self.starters.get(&channel_id), Some(Starter::Fetching(..)));
         let named = self.keep_referenced(&message, referenced, self.misses, users, events);
+        if was_fetching && !matches!(self.starters.get(&channel_id), Some(Starter::Fetching(..))) {
+            self.let_go();
+        }
         self.targets.arrived(&message, events);
         let Some(window) = self.windows.get_mut(&channel_id) else {
             return;
@@ -1120,13 +1125,7 @@ impl Windows {
         let (channel, id) = message.replied_to()?;
         let (target, edited_timestamp) = match referenced {
             Some(Some(original)) => match self.since(read_at, &original) {
-                Some(updates) => {
-                    let mut edited = original.edited_timestamp;
-                    for update in &updates {
-                        if let Some(timestamp) = update.edited_timestamp {
-                            edited = timestamp;
-                        }
-                    }
+                Some((updates, edited)) => {
                     let mut interned = |user| intern(user, users, self.messages(channel));
                     let read = ReplyPreview::from_wire(original, &mut interned);
                     let preview = updates
@@ -1160,9 +1159,9 @@ impl Windows {
         read_at: u64,
         users: &HashMap<UserId, Arc<User>>,
         events: &mut Vec<StoreEvent>,
-    ) -> Starter {
-        let Some(updates) = self.since(read_at, &original) else {
-            return Starter::Gone;
+    ) -> (Starter, Option<ChannelId>) {
+        let Some((updates, _)) = self.since(read_at, &original) else {
+            return (Starter::Gone, None);
         };
         let answered = original.take_referenced();
         let mut interned = |user| intern(user, users, &[]);
@@ -1171,8 +1170,8 @@ impl Windows {
             found.patch(update.clone(), &mut interned)
         });
         let found = Arc::new(found);
-        self.keep_referenced(&found, answered, read_at, users, events);
-        Starter::Found(found)
+        let named = self.keep_referenced(&found, answered, read_at, users, events);
+        (Starter::Found(found), named)
     }
 
     pub(crate) fn target_gone(
@@ -1189,14 +1188,19 @@ impl Windows {
     }
 
     // What was heard of the copy's message after it was read: `None` once it was deleted, else
-    // its updates in order, but those its own edit is newer than.
-    fn since(&self, read_at: u64, copy: &model::Message) -> Option<Vec<&MessageUpdate>> {
+    // its updates in order, skipping any older than the newest edit seen so far.
+    fn since(
+        &self,
+        read_at: u64,
+        copy: &model::Message,
+    ) -> Option<(Vec<&MessageUpdate>, Option<Timestamp>)> {
         // Numbered in order: only those after the read are looked at, none for a live message.
         let start = self.missed.partition_point(|(number, ..)| {
             look_at_kept();
             *number <= read_at
         });
         let mut updates = Vec::new();
+        let mut edited = copy.edited_timestamp;
         for (_, channel, missed) in &self.missed[start..] {
             look_at_kept();
             if *channel != copy.channel_id {
@@ -1205,14 +1209,17 @@ impl Windows {
             match missed {
                 Missed::Deleted(id) if *id == copy.id => return None,
                 Missed::Updated(update)
-                    if update.id == copy.id && !edit_is_newer(copy.edited_timestamp, update) =>
+                    if update.id == copy.id && !edit_is_newer(edited, update) =>
                 {
+                    if let Some(timestamp) = update.edited_timestamp {
+                        edited = edited.max(timestamp);
+                    }
                     updates.push(&**update);
                 }
                 _ => {}
             }
         }
-        Some(updates)
+        Some((updates, edited))
     }
 
     // The start of the oldest read still running: a page or a starter's fetch.
@@ -1543,7 +1550,7 @@ impl Windows {
         users: &HashMap<UserId, Arc<User>>,
         reached_end: bool,
         events: &mut Vec<StoreEvent>,
-    ) -> PageOutcome {
+    ) -> FinishedLoad {
         let outcome = self.land(ticket, page, users, reached_end, events);
         self.let_go();
         outcome
@@ -1853,6 +1860,9 @@ impl Windows {
         if was_stale && !window.stale {
             events.push(StoreEvent::MessagesRefreshed { channel_id });
         }
+        for &id in &reconciled_deleted {
+            self.starters_gone(channel_id, id, events);
+        }
         self.announce_starter(channel_id, &starter, events);
         touched.insert(channel_id);
         for target_channel in touched {
@@ -1974,21 +1984,19 @@ impl Windows {
         let mut row = false;
         if let Ok(index) = Window::position(&window.messages, id) {
             let known = window.messages[index].clone();
-            if edit_is_newer(known.edited_timestamp, update) {
-                return false;
+            if !edit_is_newer(known.edited_timestamp, update) {
+                let next = Arc::new(known.patch(update.clone(), &mut |user| {
+                    intern(user, users, &window.messages)
+                }));
+                if next != known {
+                    window.messages[index] = next.clone();
+                    events.push(StoreEvent::MessageUpdated(next));
+                    row = true;
+                }
             }
-            let next = Arc::new(known.patch(update.clone(), &mut |user| {
-                intern(user, users, &window.messages)
-            }));
-            if next != known {
-                window.messages[index] = next.clone();
-                events.push(StoreEvent::MessageUpdated(next));
-                row = true;
-            }
-        } else if let Ok(index) = Window::position(&window.held, id) {
-            if edit_is_newer(window.held[index].edited_timestamp, update) {
-                return false;
-            }
+        } else if let Ok(index) = Window::position(&window.held, id)
+            && !edit_is_newer(window.held[index].edited_timestamp, update)
+        {
             let next = window.held[index]
                 .patch(update.clone(), &mut |user| Arc::new(User::from_wire(user)));
             window.held[index] = Arc::new(next);
@@ -2057,12 +2065,6 @@ impl Windows {
         changes: &[ReactionChange],
         events: &mut Vec<StoreEvent>,
     ) -> bool {
-        let loading = self.windows.get(&channel_id).is_some_and(Window::loading);
-        if loading && self.let_go() {
-            for change in changes {
-                self.note(channel_id, Missed::Reacted(id, change.clone()));
-            }
-        }
         let mut row = false;
         if let Some(window) = self.windows.get_mut(&channel_id) {
             if let Ok(index) = Window::position(&window.messages, id) {
@@ -2154,11 +2156,14 @@ impl Windows {
             })
             .map(|(thread, _)| *thread)
             .collect();
-        for thread in threads {
-            self.starters.insert(thread, Starter::Gone);
-            if let Some(row) = self.starter_row(thread) {
-                events.push(StoreEvent::MessageUpdated(row.clone()));
+        if !threads.is_empty() {
+            for thread in threads {
+                self.starters.insert(thread, Starter::Gone);
+                if let Some(row) = self.starter_row(thread) {
+                    events.push(StoreEvent::MessageUpdated(row.clone()));
+                }
             }
+            self.let_go();
         }
     }
 
@@ -2203,6 +2208,7 @@ impl Windows {
         for target_channel in cross {
             self.loosen_targets(target_channel);
         }
+        self.let_go();
     }
 
     pub(crate) fn channels(&self) -> impl Iterator<Item = ChannelId> + '_ {

@@ -1535,7 +1535,7 @@ fn cached_unreferenced_cross_channel_targets_are_pruned() {
     let other = Snowflake::new(999);
     let convert = |value: Value| {
         let wire = page(&[value]).remove(0);
-        Arc::new(Message::from_wire(wire, &mut |user| {
+        Arc::new(Message::from_wire(wire.into(), &mut |user| {
             Arc::new(crate::state::User::from_wire(user))
         }))
     };
@@ -1888,6 +1888,50 @@ fn a_pending_replys_target_and_ping_choice_outlast_its_window() {
     );
     assert_eq!(state.windows.targets_len(general), 100);
     assert_eq!(target(&state, GENERAL, TARGET), "not loaded");
+}
+
+#[test]
+fn stale_refresh_deleting_origin_marks_thread_starter_unavailable() {
+    let mut state = viewing(GENERAL);
+    state.view_channel(Snowflake::new(THREAD), &mut Vec::new());
+
+    load(
+        &mut state,
+        GENERAL,
+        LoadKind::Latest,
+        &[
+            message(100, GENERAL),
+            message(101, GENERAL),
+            message(102, GENERAL),
+        ],
+    );
+
+    let mut starter = message(21, THREAD);
+    starter["type"] = 21.into();
+    starter["message_reference"] = json!({
+        "message_id": "101", "channel_id": GENERAL.to_string(),
+    });
+    starter["referenced_message"] = message(101, GENERAL);
+    apply(&mut state, "MESSAGE_CREATE", starter);
+    assert!(matches!(
+        state.starter_message(Snowflake::new(THREAD)),
+        Some(StarterMessage::Loaded(_))
+    ));
+
+    let mut events = Vec::new();
+    state.windows.mark_stale(&mut events);
+
+    load(
+        &mut state,
+        GENERAL,
+        LoadKind::Refresh,
+        &[message(100, GENERAL), message(102, GENERAL)],
+    );
+
+    assert_eq!(
+        state.starter_message(Snowflake::new(THREAD)),
+        Some(StarterMessage::Unavailable)
+    );
 }
 
 mod holds;

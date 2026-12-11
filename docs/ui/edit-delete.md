@@ -112,7 +112,9 @@ The text is trimmed of whitespace at both ends (spaces, tabs, line breaks and th
   and the row goes at once, as for a delete.*
 - *A refusal waits while another edit is open in the channel and opens once that one ends; one
   that comes while the channel isn't shown opens when it is. That holds too for a refusal
-  before asking (no connection), of which the core keeps no record.*
+  before asking (no connection), of which the core keeps no record. A reconnect keeps them, and
+  a save still on its way opens its refusal after it; one that only says the connection was
+  lost opens with its text but without that line, which the open edit loses too.*
 - *The edit that is open may be of the refused message itself, opened again while its save was
   on its way. Cancelling it opens the refusal; saving from it replaces the refusal, which never
   opens: the new save's answer is the one that counts.*
@@ -125,15 +127,21 @@ The text is trimmed of whitespace at both ends (spaces, tabs, line breaks and th
 Escape, "cancel", a save, another edit in the channel, and the message's deletion, also in a bulk
 delete and in a channel that isn't open. A delete nothing told of (the channel's messages were
 let go meanwhile, or it came while offline) ends the edit once the channel's loaded messages would
-show it and don't. The composer takes the focus back after Escape, "cancel" and a save; after a
-deletion only when the editor had it. *Akari: the official client misses bulk deletes.*
+show it and don't. *Akari: the official client misses bulk deletes.*
+
+The composer takes the focus back after Escape, "cancel" and a save; after a deletion only when
+the editor had it. It doesn't, unless the editor had it, after Escape that ends the edit in the
+other pane (the pane Escape was pressed in keeps it) or ends an edit while the New Thread form is
+open (the form keeps it). An end that opens a waiting refusal leaves the focus to the editor that
+opens with it.
 
 ## "(edited)"
 
 An edited message says so, in one of three places:
 
 - **after its text**, one space after it, raised 3 above the text's baseline;
-- **on a line of its own** under a code block that ends the text;
+- **on a line of its own** under a block element (code block, quote, heading, list or subtext)
+  that ends the text;
 - **after its attachments, embeds and stickers**, before its reactions, for a message without
   text.
 

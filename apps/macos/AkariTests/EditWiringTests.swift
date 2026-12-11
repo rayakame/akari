@@ -188,6 +188,7 @@ struct DeleteQuestionWindowTests {
     let session: SessionModel
     let activations: Activations
     let keys: Keys
+    let notifications = NotificationCenter()
     let view: ShownView
 
     init() {
@@ -202,7 +203,8 @@ struct DeleteQuestionWindowTests {
                 keys.made.append(window)
                 window.makeKey()
             },
-            keyWindow: { keys.made.last }, activate: { activations.count += 1 })
+            keyWindow: { keys.made.last }, activate: { activations.count += 1 },
+            notifications: notifications)
         view = ShownView(
             SessionScreen(session: session, splitWidth: SplitWidth()).environment(\.windowFocus, focus),
             size: NSSize(width: 1100, height: 700))
@@ -314,13 +316,13 @@ struct DeleteQuestionWindowTests {
                         pressure: 1)))
         }
 
-        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
         try press()
 
         try #require(session.deleteQuestion != nil, "the press only brought Akari back")
         #expect(self.panel === panel)
         #expect(activations.count == 1)
-        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        notifications.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
         try press()
         try await view.waitUntil("closed") { session.deleteQuestion == nil && self.panel == nil }
         #expect(account.editCalls.withLock { $0 }.isEmpty, "a press outside deletes nothing")
@@ -337,7 +339,7 @@ struct DeleteQuestionWindowTests {
         let other = TestWindow.make(size: NSSize(width: 400, height: 300))
 
         keys.made.append(other)
-        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: other)
+        notifications.post(name: NSWindow.didBecomeKeyNotification, object: other)
         // A key panel looks at the key a main queue turn after the notification.
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }

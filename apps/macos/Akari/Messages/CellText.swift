@@ -54,6 +54,7 @@ enum CellText {
         let attributes: [NSAttributedString.Key: Any] = [
             .font: TypeScale.edited.nsFont, .foregroundColor: Palette.chatTextMuted,
             .paragraphStyle: bodyLine, .baselineOffset: TypeScale.size(3),
+            .akariEditedMark: true,
         ]
         let mark = NSMutableAttributedString(string: " (edited)", attributes: attributes)
         if let tooltip {

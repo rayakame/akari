@@ -153,6 +153,7 @@ public final class MessageActionsModel {
     private let confirm: (Confirmation) -> Void
     private let edit: (MessageListModel.Row) -> Void
     private let askDelete: (DeleteQuestion) -> Void
+    private let beginDelete: (MessageId) -> (() -> Void)?
     private let failed: (Failure) -> Void
 
     /// `copy` puts text on the host's pasteboard; `createThread` takes the message's channel and
@@ -174,10 +175,12 @@ public final class MessageActionsModel {
         confirm: @escaping (Confirmation) -> Void = { _ in },
         edit: @escaping (MessageListModel.Row) -> Void = { _ in },
         askDelete: @escaping (DeleteQuestion) -> Void = { _ in },
+        beginDelete: @escaping (MessageId) -> (() -> Void)? = { _ in {} },
         failed: @escaping (Failure) -> Void
     ) {
         self.edit = edit
         self.askDelete = askDelete
+        self.beginDelete = beginDelete
         self.reactions = reactions
         self.viewReactions = viewReactions
         self.confirm = confirm
@@ -341,14 +344,15 @@ public final class MessageActionsModel {
     }
 
     private func delete(_ row: MessageListModel.Row, shift: Bool, from surface: Surface) {
-        guard offer(for: row).has(.delete) else {
+        guard offer(for: row).offer.has(.delete) else {
             return
         }
         if row.message.delivery == .failed {
             discard(row.message.id)
             return
         }
-        let question = Self.deleteQuestion(row, showsTip: surface == .menu, account: account, failed: failed)
+        let question = Self.deleteQuestion(
+            row, showsTip: surface == .menu, account: account, beginDelete: beginDelete, failed: failed)
         if shift {
             question.run()
         } else {
@@ -359,12 +363,17 @@ public final class MessageActionsModel {
     // Its `run` holds what it needs, not the model, which a host may have let go by the answer.
     static func deleteQuestion(
         _ row: MessageListModel.Row, showsTip: Bool, account: Account,
+        beginDelete: @escaping (MessageId) -> (() -> Void)? = { _ in {} },
         failed: @escaping (Failure) -> Void
     ) -> DeleteQuestion {
         let own = row.message
         let guild = account.store().channel(id: own.channelId)?.guildId
         return DeleteQuestion(row: row, guildId: guild, showsTip: showsTip) { @MainActor in
+            guard let finish = beginDelete(own.id) else {
+                return
+            }
             _ = Task {
+                defer { finish() }
                 do {
                     try await account.deleteMessage(channelId: own.channelId, messageId: own.id)
                 } catch {

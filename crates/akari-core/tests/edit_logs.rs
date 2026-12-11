@@ -25,6 +25,7 @@ const FORBIDDEN: u64 = 400_000_000_000_000_075;
 const GONE: u64 = 400_000_000_000_000_076;
 const LIMITED: u64 = 400_000_000_000_000_077;
 const THROTTLED: u64 = 400_000_000_000_000_078;
+const REMOVED: u64 = 400_000_000_000_000_079;
 
 async fn until(subscription: &Subscription, wanted: fn(&StoreEvent) -> bool) {
     timeout(WAIT, async {
@@ -85,7 +86,7 @@ async fn the_edit_and_delete_logs_hold_ids_and_kinds_only() {
         .unwrap_or_else(|err| panic!("no address: {err}"));
     let server = MockServer::start().await;
     let page: Vec<Value> = [
-        BLOCKED, TAKEN, REFUSED, KEPT, FORBIDDEN, GONE, LIMITED, THROTTLED,
+        BLOCKED, TAKEN, REFUSED, KEPT, FORBIDDEN, GONE, LIMITED, THROTTLED, REMOVED,
     ]
     .map(|id| mine(id, "leak-old-text", None))
     .into();
@@ -117,6 +118,7 @@ async fn the_edit_and_delete_logs_hold_ids_and_kinds_only() {
         refusal(403, 50_013, "leak-delete-refusal"),
     )
     .await;
+    answer(&server, "DELETE", REMOVED, ResponseTemplate::new(204)).await;
     let forbidden = refusal(403, 50_013, "leak-missing-permissions");
     answer(&server, "PATCH", FORBIDDEN, forbidden).await;
     answer(&server, "PATCH", GONE, refusal(404, 10_008, "leak-unknown")).await;
@@ -185,6 +187,10 @@ async fn the_edit_and_delete_logs_hold_ids_and_kinds_only() {
         matches!(kept, Err(RequestError::Discord { .. })),
         "{kept:?}"
     );
+    let removed = account
+        .delete_message(channel, Snowflake::new(REMOVED))
+        .await;
+    assert!(removed.is_ok(), "{removed:?}");
     type Expected = fn(&EditError) -> bool;
     let refusals: [(u64, Expected); 4] = [
         (FORBIDDEN, |err| matches!(err, EditError::Forbidden)),
@@ -223,6 +229,7 @@ async fn the_edit_and_delete_logs_hold_ids_and_kinds_only() {
         outcome("edit", TAKEN),
         outcome("edit", REFUSED),
         outcome("delete", KEPT),
+        outcome("delete", REMOVED),
         outcome("edit", FORBIDDEN),
         outcome("edit", GONE),
         outcome("edit", LIMITED),
@@ -241,6 +248,7 @@ async fn the_edit_and_delete_logs_hold_ids_and_kinds_only() {
             "done",
             "discord",
             "discord",
+            "done",
             "forbidden",
             "deleted",
             "too_many_edits",
@@ -248,4 +256,5 @@ async fn the_edit_and_delete_logs_hold_ids_and_kinds_only() {
         ]
     );
     assert!(!text.contains("leak-"), "{text}");
+    assert!(!text.contains("edit-log-test-token"), "{text}");
 }

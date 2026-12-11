@@ -356,6 +356,18 @@ final class ComposerTextViewTests {
     }
 
     @Test
+    func replyTakesFocusFromAMessagesEditor() {
+        let (_, view) = field()
+        let editor = MessageEditorView()
+        editor.frame = NSRect(x: 0, y: 100, width: 300, height: 100)
+        window.contentView?.addSubview(editor)
+        window.makeFirstResponder(editor.textView)
+
+        view.takeFocus(overSelection: true)
+        #expect(window.firstResponder === view)
+    }
+
+    @Test
     func aSelectionInAMessageKeepsTheComposerFromTakingFocus() {
         let (_, view) = field()
         let message = MessageTextView()

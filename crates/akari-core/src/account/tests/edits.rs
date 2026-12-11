@@ -425,12 +425,11 @@ async fn the_latest_save_wins_and_the_earlier_caller_is_answered_at_once() {
         arrival(&arrived).await;
         let second = online.edit_to("second");
         tokio::pin!(second);
-        assert!(
-            timeout(Duration::from_millis(50), &mut second)
-                .await
-                .is_err(),
-            "the second waits for its request"
-        );
+        tokio::select! {
+            biased;
+            outcome = &mut second => panic!("the second waited for its request, got {outcome:?}"),
+            () = tokio::task::yield_now() => {}
+        }
         assert_eq!(online.text(), "second");
         release.send(()).unwrap();
         second.await
@@ -452,17 +451,30 @@ async fn a_save_between_the_stores_answer_and_its_callers_is_still_asked() {
     let (arrived, release) = online.hold("PATCH", edited("first")).await;
     online.answer("PATCH", edited("second")).await;
     let (answering, answered) = std::sync::mpsc::channel();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel();
     online
         .account
         .shared
         .editing
-        .linger_after_answer(answering, Duration::from_millis(300));
+        .linger_after_answer(answering, resume_rx);
 
     let (first, second) = tokio::join!(online.edit_to("first"), async {
         arrival(&arrived).await;
         release.send(()).unwrap();
         arrival(&answered).await;
-        online.edit_to("second").await
+        // Its own thread: the second save blocks on the lock the first still holds.
+        let (online, runtime) = (&online, tokio::runtime::Handle::current());
+        std::thread::scope(|scope| {
+            let (starting, started) = std::sync::mpsc::channel();
+            let second = scope.spawn(move || {
+                starting.send(()).unwrap();
+                runtime.block_on(online.edit_to("second"))
+            });
+            started.recv_timeout(WAIT).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            resume_tx.send(()).unwrap();
+            second.join().unwrap()
+        })
     });
 
     first.unwrap();
@@ -485,7 +497,12 @@ async fn a_refused_save_that_a_newer_one_replaced_never_reaches_its_caller() {
         arrival(&arrived).await;
         let second = online.edit_to("fine");
         tokio::pin!(second);
-        let _ = timeout(Duration::from_millis(20), &mut second).await;
+        tokio::select! {
+            biased;
+            outcome = &mut second => panic!("second edit finished before release: {outcome:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+        assert_eq!(online.text(), "fine");
         release.send(()).unwrap();
         second.await
     });
@@ -826,32 +843,87 @@ async fn a_delete_given_up_before_the_answer_leaves_the_row_as_it_was() {
     release.send(()).unwrap();
 }
 
+// Answers late without holding the mock server's one thread, which `hold` does.
+struct Late {
+    arrived: std::sync::mpsc::Sender<()>,
+    answer: Box<dyn Respond>,
+}
+
+impl Respond for Late {
+    fn respond(&self, request: &Received) -> ResponseTemplate {
+        let _ = self.arrived.send(());
+        self.answer
+            .respond(request)
+            .set_delay(Duration::from_millis(300))
+    }
+}
+
 // Whichever answer comes first, the edit's caller hears Discord's word and nothing is kept.
 #[tokio::test]
 async fn a_delete_while_an_edit_runs_answers_the_edit_with_discords_word() {
-    let online = editing().await;
-    online
-        .answer(
-            "PATCH",
-            refusal(404, 10008, "Unknown Message").set_delay(Duration::from_millis(300)),
-        )
-        .await;
-    online.answer("DELETE", ResponseTemplate::new(204)).await;
+    async fn heard(answer: impl Respond + 'static) -> (Result<(), EditError>, String) {
+        let mut online = editing().await;
+        let (arrived, release) = online.hold("PATCH", answer).await;
 
-    let (edit, ()) = tokio::join!(online.edit_to("new"), async {
-        timeout(WAIT, async {
-            while online.lines().await.is_empty() {
-                tokio::time::sleep(Duration::from_millis(2)).await;
+        let (edit, ()) = tokio::join!(
+            online.account.edit_message(general(), target(), "new"),
+            async {
+                arrival(&arrived).await;
+                online.seq += 1;
+                online
+                    .connection
+                    .send(json!({
+                        "op": 0,
+                        "s": online.seq,
+                        "t": "MESSAGE_DELETE",
+                        "d": {"id": TARGET.to_string(), "channel_id": GENERAL.to_string()},
+                    }))
+                    .await;
+                events_until(&online.subscription, &format!("MessageDeleted({TARGET})")).await;
+                release.send(()).unwrap();
             }
-        })
-        .await
-        .expect("the edit was never asked");
-        online.delete().await.unwrap();
-        assert_eq!(online.text(), "(gone)");
-    });
+        );
 
-    assert!(matches!(edit, Err(EditError::Deleted)), "{edit:?}");
-    assert_eq!(online.edit(), "none", "nothing kept for a deleted message");
+        assert_eq!(online.text(), "(gone)");
+        (edit, online.edit())
+    }
+
+    async fn own(answer: impl Respond + 'static) -> (Result<(), EditError>, String) {
+        let online = editing().await;
+        let (arrived, on_arrival) = std::sync::mpsc::channel();
+        online
+            .answer(
+                "PATCH",
+                Late {
+                    arrived,
+                    answer: Box::new(answer),
+                },
+            )
+            .await;
+        online.answer("DELETE", ResponseTemplate::new(204)).await;
+
+        let (edit, ()) = tokio::join!(online.edit_to("new"), async {
+            arrival(&on_arrival).await;
+            online.delete().await.unwrap();
+            assert_eq!(online.text(), "(gone)");
+        });
+
+        assert_eq!(online.text(), "(gone)");
+        (edit, online.edit())
+    }
+
+    for (edit, kept) in [
+        heard(refusal(404, 10008, "Unknown Message")).await,
+        own(refusal(404, 10008, "Unknown Message")).await,
+    ] {
+        assert!(matches!(edit, Err(EditError::Deleted)), "{edit:?}");
+        assert_eq!(kept, "none", "nothing kept for a deleted message");
+    }
+
+    for (edit, kept) in [heard(edited("new")).await, own(edited("new")).await] {
+        assert!(edit.is_ok(), "{edit:?}");
+        assert_eq!(kept, "none", "nothing kept for a deleted message");
+    }
 }
 
 // The editor asks even for the text the message shows, so the core can tell a lost request's
