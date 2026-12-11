@@ -832,6 +832,10 @@ final class FakeAccount: Account, @unchecked Sendable {
             _ = await flushes.next()
         }
     }
+
+    override func flushSettings() async {
+        log.append(.flushSettings)
+    }
 }
 
 // A request's answer, computed when `result()` is awaited; `cancel()` cancels that work.

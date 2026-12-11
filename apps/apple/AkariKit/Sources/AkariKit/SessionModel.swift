@@ -1398,8 +1398,11 @@ public final class SessionModel {
         }
     }
 
+    // A pick's save waits 10 s; it goes beside the cache so a slow answer can't hold the cache back.
     func flushCache() async {
+        async let settings: Void = account.flushSettings()
         await account.flushCache()
+        await settings
     }
 
     // A new account starts with an empty outbox, so its text moves into the drafts.

@@ -149,7 +149,8 @@ changes, read from its code (desktop 0.0.425).
   selected.
 - **Choosing** a tone closes the list and shows every emoji of one person in it at once; the
   selection stays on its emoji and the grid where it was. Choosing the current one only closes
-  the list. The tone is saved to Discord; a refusal shows Discord's tone again.
+  the list. The tone is saved to Discord 10 s later, as the official client saves it; a refusal
+  shows Discord's tone again.
 - **What follows the tone:** every Unicode emoji of one person, wherever the picker draws it
   (Unicode's groups, Frequently Used, a search's results), and a pick reacts with that form; the
   quick reactions and the menu's Add Reaction too ([reactions.md](reactions.md#quick-reactions)).

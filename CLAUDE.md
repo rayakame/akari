@@ -72,7 +72,8 @@ Discord answers, then gone from every copy) and picks the message Up arrow edits
 picker's data (Unicode's emoji from the `emojis` crate with the short names Discord's users type,
 up to what the host's font draws, the user's servers' emoji and whether and why not they may be
 used in a channel, the user's own count of recently used reactions in the cache, the three quick
-reactions and search, and the user's skin tone, saved to Discord's settings proto at once); the messages replies answer in a store of their
+reactions and search, and the user's skin tone, saved to Discord's settings proto 10 s after the
+pick as the official client saves it, with what text_and_images holds then, and flushed on quit); the messages replies answer in a store of their
 own (loaded, deleted or not loaded, bounded per channel, kept current by edits and deletes);
 whether a channel has pins the user hasn't seen (the pins dot), its pinned messages in a list of
 their own (page by page by pin time, kept current on every copy of a message, shown but asked

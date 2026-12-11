@@ -297,6 +297,7 @@ pub(crate) struct Shared {
     forum_unreads_wait: Duration,
     // Wakes the post-data task when cards want their posts' first messages.
     previews: Arc<previews::Wake>,
+    tone_flushes: tokio::sync::mpsc::UnboundedSender<settings::ToneFlush>,
     wishes: reactions::Wishes,
     editing: edits::Editing,
     pin_acks: pins::PinAcks,
@@ -1474,6 +1475,8 @@ impl Account {
         let images = Images::new(&client, user, store.clone(), rest.clone(), &runtime);
         let lookup_timeout = timing.lookup_timeout;
         let forum_unreads_wait = timing.forum_unreads_wait;
+        let skin_tone_save = timing.skin_tone_save;
+        let (tone_flushes, flushes) = tokio::sync::mpsc::unbounded_channel();
         let scan_timing = scans::ScanTiming {
             wait: timing.scan_wait,
             jitter: timing.scan_jitter,
@@ -1514,6 +1517,7 @@ impl Account {
                 lookup_timeout,
                 forum_unreads_wait,
                 previews: Arc::default(),
+                tone_flushes,
                 wishes: reactions::Wishes::default(),
                 editing: edits::Editing::default(),
                 pin_acks: pins::PinAcks::default(),
@@ -1545,6 +1549,8 @@ impl Account {
             shared.store.clone(),
             shared.rest.clone(),
             shared.store.subscribe(),
+            flushes,
+            skin_tone_save,
             unauthorized.clone(),
         ));
         runtime.spawn(previews::run_post_data(

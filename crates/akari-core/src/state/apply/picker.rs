@@ -336,6 +336,11 @@ impl State {
         self.tone_moved(shown, events);
     }
 
+    // A pick that isn't Discord's tone, or that came while a write was on its way.
+    pub(crate) fn skin_tone_waits(&self) -> bool {
+        self.tone.wanted.is_some()
+    }
+
     // `None` while a write is on its way, without a pick to send, and before this session's
     // settings are known.
     pub(crate) fn skin_tone_ask(&mut self, events: &mut Vec<StoreEvent>) -> Option<ToneAsk> {

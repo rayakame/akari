@@ -1601,6 +1601,10 @@ impl Store {
         });
     }
 
+    pub(crate) fn skin_tone_waits(&self) -> bool {
+        self.read(|inner| inner.state.skin_tone_waits())
+    }
+
     pub(crate) fn skin_tone_ask(&self) -> Option<picker::ToneAsk> {
         self.write("tone", |inner, events| inner.state.skin_tone_ask(events))
     }

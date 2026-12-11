@@ -113,10 +113,18 @@ impl Account {
         self.core.agree_to_age_restricted(guild_id);
     }
 
-    /// The skin tone for emoji of one person: the store has it at once, Discord's settings
-    /// once this session's READY came; a refusal shows Discord's tone again.
+    /// The skin tone for emoji of one person: the store has it at once, Discord's settings 10 s
+    /// later with any later pick, once this session's READY came; a refusal shows Discord's tone
+    /// again.
     pub fn set_skin_tone(&self, tone: crate::emoji::SkinTone) {
         self.core.set_skin_tone(tone.into());
+    }
+
+    /// Saves a skin tone pick still waiting for its save now, e.g. before the app quits.
+    /// Resolves once Discord answered, or at once with nothing to save.
+    pub async fn flush_settings(&self) {
+        let core = self.core.clone();
+        run(self.runtime, async move { core.flush_settings().await }).await;
     }
 
     /// Keeps the channel's messages and adds new ones from the gateway.
