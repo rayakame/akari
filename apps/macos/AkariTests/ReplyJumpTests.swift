@@ -514,8 +514,10 @@ struct ReplyWayBackScreenTests {
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
         }
-        window.sendEvent(try #require(event(.leftMouseDown)))
-        window.sendEvent(try #require(event(.leftMouseUp)))
+        try await Presses.one {
+            window.sendEvent(try #require(event(.leftMouseDown)))
+            window.sendEvent(try #require(event(.leftMouseUp)))
+        }
     }
 
     @Test

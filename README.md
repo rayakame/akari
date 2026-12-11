@@ -1,5 +1,7 @@
 # Akari
 
+[![codecov](https://codecov.io/gh/rayakame/akari/graph/badge.svg)](https://codecov.io/gh/rayakame/akari)
+
 A native, resource-efficient third-party Discord client.
 
 Akari aims to look and feel like the official Discord client, so switching takes

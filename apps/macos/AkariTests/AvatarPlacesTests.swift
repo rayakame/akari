@@ -176,9 +176,11 @@ final class AvatarPlacesTests {
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
         }
-        window.sendEvent(try #require(event(.leftMouseDown)))
-        try await Task.sleep(for: .milliseconds(30))
-        window.sendEvent(try #require(event(.leftMouseUp)))
+        try await Presses.one {
+            window.sendEvent(try #require(event(.leftMouseDown)))
+            try await Task.sleep(for: .milliseconds(30))
+            window.sendEvent(try #require(event(.leftMouseUp)))
+        }
         try await Task.sleep(for: .milliseconds(100))
         return clicks
     }

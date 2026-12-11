@@ -523,9 +523,11 @@ app decides for the system it runs on (`newest_emoji_version()` is the catalog's
 - `Store.skin_tone()` is the `SkinTone` (`Default`, `Light` … `Dark`) emoji of one person show
   and react in; `SkinToneChanged` says to read it again (a pick, a refusal, another device, a new
   session). `Account.set_skin_tone(tone)` is the user's choice: the store has it at once, and it
-  goes to Discord's settings once this session's READY came, one write at a time, the newest
-  last ([user-settings.md](../../docs/protocol/user-settings.md#the-skin-tone)). A host draws a
-  toned emoji as its `skin_tones` entry and reacts with what `picker_reaction` gives.
+  goes to Discord's settings 10 s later with any later pick, once this session's READY came, one
+  write at a time ([user-settings.md](../../docs/protocol/user-settings.md#the-skin-tone)).
+  `Account.flush_settings()` saves a pick still waiting now; a host calls it before it quits,
+  beside `flush_cache`. A host draws a toned emoji as its `skin_tones` entry and reacts with what
+  `picker_reaction` gives.
 - `Store.custom_emoji_sections(channel_id)` are the user's servers' emoji for reacting in a
   channel (`EmojiSection`: `guild_id` and its `CustomEmoji`s with `id`, `name`, `animated`, the
   image `key` and `access`), the channel's own server first, each server's emoji by name with the

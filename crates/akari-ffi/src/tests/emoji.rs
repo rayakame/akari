@@ -1,8 +1,10 @@
 use akari_core::emoji as core_emoji;
 use akari_core::model::EmojiId;
 use serde_json::json;
+use tokio::time::timeout;
 
 use super::fake::{FakeGateway, GENERAL, GUILD, events_until, online};
+use super::gateway::WAIT;
 use super::support::{USER, token};
 use crate::emoji::{
     CustomEmoji, EmojiAccess, EmojiGroup, EmojiVersion, PickerEmoji, SkinTone,
@@ -215,6 +217,16 @@ async fn the_skin_tone_crosses_with_its_event() {
 
     assert_eq!(account.store().skin_tone(), SkinTone::MediumLight);
     events_until(&subscription, |event| *event == StoreEvent::SkinToneChanged).await;
+}
+
+#[tokio::test]
+async fn a_settings_flush_with_nothing_to_save_ends_at_once() {
+    let gateway = FakeGateway::start().await;
+    let account = gateway.client().account(token("t"), USER).unwrap();
+
+    timeout(WAIT, account.flush_settings())
+        .await
+        .expect("the flush never ended");
 }
 
 fn names(emojis: &[PickerEmoji]) -> Vec<String> {

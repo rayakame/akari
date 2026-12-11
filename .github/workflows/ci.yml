@@ -28,20 +28,64 @@ jobs:
       - run: rustup toolchain install --no-self-update
       - run: cargo fmt --all --check
 
-  clippy-test:
-    name: clippy + test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  changes:
+    name: what changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      apple: ${{ steps.paths.outputs.apple }}
+      markdown: ${{ steps.paths.outputs.markdown }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # main runs everything, as the base Codecov compares with. A pull request skips the macOS
+      # job when nothing it changed is built or run there, and fuzzes only a changed parser.
+      - name: What the pull request changed
+        id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo "apple=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Assigned on its own line, so a failing diff fails the step instead of skipping jobs.
+          changed=$(git diff --name-only "origin/$BASE...HEAD")
+          apple=false
+          markdown=false
+          while IFS= read -r file; do
+            case "$file" in
+              crates/akari-markdown/*) markdown=true ;;
+            esac
+            case "$file" in
+              "" | *.md | docs/* | LICENSE | deny.toml | codecov.yml | renovate.json | .coderabbit.yaml \
+                | .config/nextest.toml | apps/android/* | apps/ios/* | apps/linux/* \
+                | crates/akari-cli/* | crates/akari-markdown/fuzz/* | crates/*/tests/* | crates/*/tests.rs) ;;
+              *) apple=true ;;
+            esac
+          done <<<"$changed"
+          echo "apple=$apple" >> "$GITHUB_OUTPUT"
+          echo "markdown=$markdown" >> "$GITHUB_OUTPUT"
+
+  rust:
+    name: clippy + test
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - run: rustup toolchain install --no-self-update
+      # cargo-llvm-cov needs LLVM's tools; they stay out of rust-toolchain.toml, which every
+      # developer installs.
+      - run: rustup component add llvm-tools
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+        with:
+          tool: cargo-nextest@0.9.152,cargo-llvm-cov@0.9.4
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Built alone, akari-core has no dev features; akari-cli turns them on in workspace builds.
       - run: cargo clippy -p akari-core --all-targets --locked -- -D warnings
@@ -55,21 +99,30 @@ jobs:
             echo "akari-ffi would build akari-core with a dev feature" >&2
             exit 1
           fi
-      - run: cargo test --workspace --locked
-
-  ios:
-    name: check aarch64-apple-ios
-    # aws-lc-sys needs the Apple SDK, which only macOS runners have.
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # One run for the tests and their coverage. nextest's ci profile (.config/nextest.toml) writes
+      # JUnit and ends a hung test; the crates have no doctests, which nextest wouldn't run.
+      - name: Test with coverage
+        run: cargo llvm-cov nextest --workspace --locked --lcov --output-path lcov.info
+        env:
+          NEXTEST_PROFILE: ci
+      - name: Coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
-          persist-credentials: false
-      - run: rustup toolchain install --no-self-update
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      # akari-bindgen is a host tool; it never runs on a device.
-      - run: cargo check --workspace --exclude akari-cli --exclude akari-bindgen --target aarch64-apple-ios --locked
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: lcov.info
+          disable_search: true
+          flags: rust
+          name: rust
+      - name: Test results to Codecov
+        if: ${{ !cancelled() && hashFiles('target/nextest/ci/junit.xml') != '' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          report_type: test_results
+          files: target/nextest/ci/junit.xml
+          disable_search: true
+          flags: rust
+          name: rust
 
   android:
     name: check aarch64-linux-android
@@ -87,50 +140,123 @@ jobs:
       # cargo-ndk finds the runner's preinstalled NDK through ANDROID_NDK_HOME.
       - run: cargo ndk -t arm64-v8a check --workspace --exclude akari-cli --exclude akari-bindgen --locked
 
+  # One macOS job, since macOS runners are the scarce ones: the XCFramework once (or from the
+  # cache), the iOS check with it, then AkariKit's tests and the app's.
   apple:
-    name: AkariKit (macOS)
+    name: Apple (macOS)
+    needs: changes
+    if: needs.changes.outputs.apple == 'true'
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: rustup toolchain install --no-self-update
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: xcodebuild -version && swift --version
-      # Universal release build of akari-ffi, the Swift bindings and the XCFramework.
-      - run: apps/apple/build-ffi.sh
-      - run: swift test --package-path apps/apple/AkariKit
-
-  macos-app:
-    name: macOS app
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install --no-self-update
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: xcodebuild -version && swift --version
+      - name: Xcode
+        id: xcode
+        run: |
+          xcodebuild -version && swift --version
+          echo "version=$(xcodebuild -version | tr -cs '[:alnum:].' '-')" >> "$GITHUB_OUTPUT"
       # The icon files come from assets/app-icon.svg; a change to it brings them along.
       - name: Icon files match the master
         run: |
           swift apps/macos/make-icons.swift
           git status --porcelain -- apps/macos/Akari
           test -z "$(git status --porcelain -- apps/macos/Akari)"
-      # This runner's architecture is enough to build the app and run its tests.
-      - run: apps/apple/build-ffi.sh --host-only
+      # The XCFramework and its bindings follow from the crates akari-ffi builds, the lockfile, the
+      # toolchain and Xcode. main builds both architectures; a pull request builds this runner's
+      # alone, or takes main's.
+      - name: Restore the XCFramework
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            apps/apple/AkariKit/Frameworks/akari_ffiFFI.xcframework
+            apps/apple/AkariKit/Sources/AkariFFI/Generated
+          key: xcframework-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'apps/apple/build-ffi.sh', 'crates/akari-core/**', 'crates/akari-markdown/**', 'crates/akari-ffi/**', 'crates/akari-bindgen/**', '!crates/akari-markdown/fuzz/**', '!crates/*/tests/**', '!crates/*/src/**/tests/**', '!crates/*/src/**/tests.rs', '!**/*.md') }}-${{ github.event_name == 'push' && 'universal' || 'host' }}
+          restore-keys: |
+            xcframework-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'apps/apple/build-ffi.sh', 'crates/akari-core/**', 'crates/akari-markdown/**', 'crates/akari-ffi/**', 'crates/akari-bindgen/**', '!crates/akari-markdown/fuzz/**', '!crates/*/tests/**', '!crates/*/src/**/tests/**', '!crates/*/src/**/tests.rs', '!**/*.md') }}-
+      - if: steps.restore.outputs.cache-matched-key == ''
+        run: rustup toolchain install --no-self-update
+      - if: steps.restore.outputs.cache-matched-key == ''
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build the XCFramework
+        if: steps.restore.outputs.cache-matched-key == ''
+        env:
+          ARCHITECTURES: ${{ github.event_name == 'push' && 'both' || 'host' }}
+        run: |
+          if [ "$ARCHITECTURES" = both ]; then
+            apps/apple/build-ffi.sh
+          else
+            apps/apple/build-ffi.sh --host-only
+          fi
+      - if: steps.restore.outputs.cache-matched-key == ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            apps/apple/AkariKit/Frameworks/akari_ffiFFI.xcframework
+            apps/apple/AkariKit/Sources/AkariFFI/Generated
+          key: ${{ steps.restore.outputs.cache-primary-key }}
+      # aws-lc-sys needs the Apple SDK, which only macOS runners have. With the XCFramework from the
+      # cache, nothing it checks changed. akari-bindgen is a host tool; it never runs on a device.
+      - name: Check aarch64-apple-ios
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' && steps.restore.outputs.cache-matched-key == '' }}
+        run: cargo check --workspace --exclude akari-cli --exclude akari-bindgen --target aarch64-apple-ios --locked
+      - name: The XCFramework is there
+        id: framework
+        if: ${{ !cancelled() }}
+        run: test -d apps/apple/AkariKit/Frameworks/akari_ffiFFI.xcframework
+      - name: AkariKit tests
+        id: akarikit
+        if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/akarikit"
+          swift test --package-path apps/apple/AkariKit --enable-code-coverage --xunit-output "$RUNNER_TEMP/akarikit/junit.xml"
+      # SwiftPM exports coverage only when every test passed, and its paths differ between versions.
+      - name: AkariKit coverage
+        if: ${{ !cancelled() && steps.akarikit.outcome == 'success' }}
+        run: |
+          bin=$(swift build --package-path apps/apple/AkariKit --show-bin-path)
+          tests=$(find "$bin" -maxdepth 1 -name '*.xctest' | head -n 1)
+          xcrun llvm-profdata merge -sparse "$bin"/codecov/*.profraw -o "$RUNNER_TEMP/akarikit.profdata"
+          xcrun llvm-cov export -format=lcov -instr-profile "$RUNNER_TEMP/akarikit.profdata" \
+            "$tests/Contents/MacOS/$(basename "$tests" .xctest)" \
+            -ignore-filename-regex '(\.build|/Tests/|/Generated/)' > "$RUNNER_TEMP/akarikit.lcov"
+      - name: AkariKit coverage to Codecov
+        if: ${{ !cancelled() && steps.akarikit.outcome == 'success' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ${{ runner.temp }}/akarikit.lcov
+          disable_search: true
+          flags: akarikit
+          name: akarikit
+      # All of AkariKit's tests use Swift Testing, whose results go to the "-swift-testing" file.
+      - name: AkariKit test results to Codecov
+        if: ${{ !cancelled() && steps.akarikit.outcome != 'skipped' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          report_type: test_results
+          files: ${{ runner.temp }}/akarikit/junit-swift-testing.xml
+          disable_search: true
+          flags: akarikit
+          name: akarikit
       # A pinned release; the checksum is GitHub's published digest for this asset.
       - name: Install XcodeGen 2.46.0
+        if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
         run: |
           curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
           echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
-      - run: xcodegen generate --spec apps/macos/project.yml
+      - name: Generate the Xcode project
+        id: project
+        if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
+        run: xcodegen generate --spec apps/macos/project.yml
       # Test windows stay out of sight through TestWindow (apps/macos/README.md, "Tests").
       - name: Test windows go through TestWindow
+        if: ${{ !cancelled() }}
         run: |
           for file in apps/macos/AkariTests/*.swift; do
             [ "$file" = apps/macos/AkariTests/TestWindow.swift ] && continue
@@ -143,63 +269,91 @@ jobs:
           done
       # A test that runs past its allowance fails and is named; a host that never exits hits the step's limit.
       # The runner has nobody at the screen: the tests that need it on screen run too.
-      - run: >-
+      - name: macOS app tests
+        id: app
+        if: ${{ !cancelled() && steps.project.outcome == 'success' }}
+        run: >-
           xcodebuild test -project apps/macos/Akari.xcodeproj -scheme Akari -destination 'platform=macOS'
+          -enableCodeCoverage YES -derivedDataPath "$RUNNER_TEMP/DerivedData"
+          -resultBundlePath "$RUNNER_TEMP/macos.xcresult"
           -test-timeouts-enabled YES -default-test-execution-time-allowance 60
           -maximum-test-execution-time-allowance 120
         timeout-minutes: 20
         env:
           TEST_RUNNER_AKARI_SCREEN_TESTS: "1"
       - name: Where the test host hangs
-        if: failure()
+        if: failure() && steps.app.outcome == 'failure'
         run: |
           for pid in $(pgrep -x Akari); do sudo sample "$pid" 3; done
+      # A debug build keeps the app's code in a dylib beside a stub executable. AkariKit's files are
+      # its own suite's.
+      - name: macOS app coverage
+        if: ${{ !cancelled() && steps.app.outcome == 'success' }}
+        run: |
+          derived="$RUNNER_TEMP/DerivedData"
+          profile=$(find "$derived/Build/ProfileData" -name Coverage.profdata | head -n 1)
+          binary="$derived/Build/Products/Debug/Akari.app/Contents/MacOS/Akari.debug.dylib"
+          [ -f "$binary" ] || binary="${binary%.debug.dylib}"
+          xcrun llvm-cov export -format=lcov -instr-profile "$profile" "$binary" \
+            -ignore-filename-regex '(/DerivedData/|/SourcePackages/|/apps/apple/|Tests/)' > "$RUNNER_TEMP/macos.lcov"
+      - name: macOS app coverage to Codecov
+        if: ${{ !cancelled() && steps.app.outcome == 'success' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ${{ runner.temp }}/macos.lcov
+          disable_search: true
+          flags: macos
+          name: macos
+      - name: macOS app test results as JUnit
+        id: app_junit
+        if: ${{ !cancelled() && steps.app.outcome != 'skipped' }}
+        run: python3 .github/scripts/xcresult-junit.py "$RUNNER_TEMP/macos.xcresult" "$RUNNER_TEMP/macos-junit.xml"
+      - name: macOS app test results to Codecov
+        if: ${{ !cancelled() && steps.app_junit.outcome == 'success' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          report_type: test_results
+          files: ${{ runner.temp }}/macos-junit.xml
+          disable_search: true
+          flags: macos
+          name: macos
 
   fuzz:
     name: fuzz akari-markdown
     # Pull requests that change the parser; the targets and their nightly live in its fuzz crate.
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: needs.changes.outputs.markdown == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Did akari-markdown change?
-        id: changed
-        env:
-          BASE: ${{ github.base_ref }}
-        run: |
-          if git diff --name-only "origin/$BASE...HEAD" | grep -q '^crates/akari-markdown/'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
       # The prebuilt cargo-fuzz targets musl by default, which the address sanitizer can't use;
       # libFuzzer needs its corpus directories to exist.
-      - if: steps.changed.outputs.run == 'true'
-        working-directory: crates/akari-markdown/fuzz
+      - working-directory: crates/akari-markdown/fuzz
         run: |
           rustup toolchain install --no-self-update
           echo "FUZZ_TARGET=$(rustc -vV | sed -n 's/^host: //p')" >> "$GITHUB_ENV"
           mkdir -p corpus/parse corpus/source_range
-      - if: steps.changed.outputs.run == 'true'
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
           tool: cargo-fuzz@0.13.2
       # Two minutes per target, seeded with the corpus files, with debug assertions and overflow checks.
       - name: Fuzz parse
-        if: steps.changed.outputs.run == 'true'
         working-directory: crates/akari-markdown/fuzz
         run: >-
           cargo fuzz run parse -O -a --target "$FUZZ_TARGET" corpus/parse ../tests/corpus
           -- -max_total_time=120 -max_len=8192
       - name: Fuzz source_range
-        if: ${{ !cancelled() && steps.changed.outputs.run == 'true' }}
+        if: ${{ !cancelled() }}
         working-directory: crates/akari-markdown/fuzz
         run: >-
           cargo fuzz run source_range -O -a --target "$FUZZ_TARGET" corpus/source_range ../tests/corpus
           -- -max_total_time=120 -max_len=8192
-      - if: ${{ failure() && steps.changed.outputs.run == 'true' }}
+      - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: fuzz-artifacts

@@ -74,18 +74,28 @@ reads the same tone.
   session (READY, then each update that carried it), every field byte for byte, unknown ones
   too, every old field 1 left out, and field 1 first with the new tone. The default goes as a
   present but empty wrapper (`0a 00`), as the official client writes it; merged over an old
-  value, that alone would keep the old one, which is why the old entries go.
-- Akari sends a pick at once, one write at a time, the newest pick next; a pick equal to
+  value, that alone would keep the old one, which is why the old entries go. Sending the whole
+  field works whether Discord merges it into what it has or replaces it.
+- **When:** a pick is saved 10 s after it, later picks in that time joining it, as the official
+  client saves it (`FREQUENT_USER_ACTION`, desktop 0.0.425). The field is read when the write
+  goes, not at the pick, so a change another device made meanwhile goes along instead of being
+  written over. One write at a time; a pick during a write waits its own 10 s. A pick equal to
   Discord's while nothing is on its way sends nothing. Before this session's READY (after a
   restore from the disk cache), and after a READY whose proto didn't decode, nothing is written
-  over settings Akari hasn't read: the pick shows and waits. A refusal (after the REST layer's
-  own 429 waits) shows Discord's value again unless the user picked again meanwhile; the log
-  names only the error's kind, never the token or the body. A 2xx makes the sent tone Discord's
-  value; the answer's settings aren't read: the gateway brings what others change.
-- The official client shows a pick at once too, but saves it 10 s later, merging later picks
-  into that save, and flushes it when the window goes. Akari's save at once needs no flush.
+  over settings Akari hasn't read: the pick shows and waits. READY within the 10 s keeps their
+  end; after them, READY starts 10 s of its own.
+  A refusal (after the REST layer's own 429 waits) shows Discord's value again unless the user
+  picked again meanwhile; the log names only the error's kind, never the token or the body. A
+  2xx makes the sent tone Discord's value; the answer's settings aren't read: the gateway brings
+  what others change.
+- **Quitting** saves a pick still waiting at once (`Account::flush_settings`, beside the cache's
+  flush and within its time limit), as the official client saves when its window goes. Closing
+  an account drops it.
 - The disk cache keeps Discord's tone (key `skin_tone`), never a pick on its way nor the bytes a
   write keeps.
+- **Partial updates** replace each top-level field they carry, as the official client applies
+  them (its merge drops the stored field and takes the update's, desktop 0.0.425), so a partial
+  update with field 6 replaces what a later write sends.
 - Not observed: whether Discord merges field 6 into what it has or replaces it (the official
   client sends the whole field, so both work), whether it echoes the update to the writing
   session, the route's rate limit, and the answer's shape (`{settings, out_of_date?}` in the

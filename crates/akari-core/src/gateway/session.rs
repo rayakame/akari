@@ -33,6 +33,8 @@ pub(crate) struct Timing {
     pub(crate) scan_jitter: Duration,
     /// How long an op 28's answer is waited for before its posts are asked again.
     pub(crate) forum_unreads_wait: Duration,
+    /// How long a skin tone pick waits before it's saved (the official client's 10 s).
+    pub(crate) skin_tone_save: Duration,
 }
 
 impl Default for Timing {
@@ -51,6 +53,7 @@ impl Default for Timing {
             scan_wait: Duration::from_secs(3),
             scan_jitter: Duration::from_millis(800),
             forum_unreads_wait: Duration::from_secs(30),
+            skin_tone_save: Duration::from_secs(10),
         }
     }
 }

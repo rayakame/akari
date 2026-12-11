@@ -1384,8 +1384,10 @@ final class EmojiPickerTests {
         #expect(picker.pick(at(0, 0), keepOpen: true))
         #expect(picker.pick(at(0, 1), keepOpen: true))
 
+        // Each pick's call leaves the main actor on its own, so the two can come in either order.
+        let picked: [CallLog.Call] = [.react(here, it, "👍🏿", .picker), .react(here, it, "🤝", .picker)]
         try await eventually {
-            self.calls == [.react(self.here, self.it, "👍🏿", .picker), .react(self.here, self.it, "🤝", .picker)]
+            self.calls.count == picked.count && picked.allSatisfy(self.calls.contains)
         }
     }
 

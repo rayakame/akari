@@ -90,6 +90,7 @@ async fn image_logs_name_keys_never_links_or_signatures() {
         .mount(&server)
         .await;
     let directory = std::env::temp_dir().join(format!("akari-media-logs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
     let endpoints = Endpoints {
         gateway: "ws://127.0.0.1:9/".to_owned(),
         api: format!("{}/api/v9/", server.uri()),

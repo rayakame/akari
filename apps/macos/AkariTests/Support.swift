@@ -134,6 +134,28 @@ func keyDown(_ characters: String, keyCode: UInt16, modifiers: NSEvent.ModifierF
         isARepeat: false, keyCode: keyCode)
 }
 
+/// Runs one press and its release while no other test's press is held: AppKit drops a press that
+/// comes while another is held, and the suites run side by side.
+@MainActor
+enum Presses {
+    private static var held = false
+    private static var waiting: [CheckedContinuation<Void, Never>] = []
+
+    static func one<T>(_ press: () async throws -> T) async rethrows -> T {
+        while held {
+            await withCheckedContinuation { waiting.append($0) }
+        }
+        held = true
+        defer {
+            held = false
+            if !waiting.isEmpty {
+                waiting.removeFirst().resume()
+            }
+        }
+        return try await press()
+    }
+}
+
 /// Returns once the event queue gives back a location in `window` as it was posted. On macOS 26
 /// a mouse event for a window made in the same run-loop turn comes back at a wrong location until
 /// AppKit learns from the window server where the window is (seen on CI's runner, not on 27).

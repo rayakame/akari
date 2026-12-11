@@ -305,6 +305,7 @@ pub(crate) fn timing() -> Timing {
         lookup_timeout: Duration::from_millis(300),
         scan_wait: Duration::from_millis(300),
         scan_jitter: Duration::from_millis(50),
+        skin_tone_save: Duration::from_millis(20),
         ..Timing::default()
     }
 }

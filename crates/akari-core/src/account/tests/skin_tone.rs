@@ -240,3 +240,119 @@ async fn a_pick_before_ready_is_saved_once_ready_came() {
     );
     assert_eq!(account.store().skin_tone(), SkinTone::Dark);
 }
+
+// An account whose picks wait `save` before they're written, as the official client's 10 s.
+fn waiting(fake: &FakeGateway, server: &MockServer, save: Duration) -> Account {
+    Account::start(
+        crate::gateway::fake::client_with(fake.url(), format!("{}/api/v9/", server.uri())),
+        Token::new(TOKEN.to_owned()),
+        crate::gateway::session::Timing {
+            skin_tone_save: save,
+            ..timing()
+        },
+        DEFAULT_LIMITS,
+    )
+    .unwrap()
+}
+
+const LONG: Duration = Duration::from_secs(600);
+
+async fn online_waiting(
+    fake: &mut FakeGateway,
+    server: &MockServer,
+) -> (Account, Subscription, FakeConnection) {
+    let account = waiting(fake, server, LONG);
+    let subscription = account.store().subscribe();
+    let connection = toned(fake, &account).await;
+    events_until(&subscription, "Online").await;
+    (account, subscription, connection)
+}
+
+#[tokio::test]
+async fn a_pick_waits_for_its_save_and_later_picks_join_it() {
+    let mut fake = FakeGateway::start().await;
+    let server = MockServer::start().await;
+    answering(&server, saved()).await;
+    let (account, subscription, mut connection) = online_waiting(&mut fake, &server).await;
+
+    account.set_skin_tone(SkinTone::Light);
+    account.set_skin_tone(SkinTone::Dark);
+    events_until(&subscription, "SkinToneChanged").await;
+    sync(&mut connection, &subscription, 2).await;
+    assert_eq!(writes(&server).await.len(), 0, "written before its wait");
+    account.flush_settings().await;
+
+    assert_eq!(
+        writes(&server).await,
+        [json!({"settings": skin_tone_settings(&text_and_images(), "\u{1f3ff}").unwrap()})]
+    );
+    assert_eq!(account.store().skin_tone(), SkinTone::Dark);
+}
+
+#[tokio::test]
+async fn a_pick_is_saved_on_its_own_once_its_wait_ends() {
+    let mut fake = FakeGateway::start().await;
+    let server = MockServer::start().await;
+    answering(&server, saved()).await;
+    let account = waiting(&fake, &server, Duration::from_millis(100));
+    let subscription = account.store().subscribe();
+    let _connection = toned(&mut fake, &account).await;
+    events_until(&subscription, "Online").await;
+
+    account.set_skin_tone(SkinTone::Dark);
+
+    let sent = writes_reach(&server, 1).await;
+    assert_eq!(
+        sent.iter().map(tone_of).collect::<Vec<_>>(),
+        [Some("\u{1f3ff}".to_owned())]
+    );
+}
+
+// Discord may replace text_and_images with what a write sends: the save carries the field as it
+// is when the write goes, with what another device changed during the wait.
+#[tokio::test]
+async fn the_save_carries_text_and_images_as_it_is_when_the_write_goes() {
+    let mut fake = FakeGateway::start().await;
+    let server = MockServer::start().await;
+    answering(&server, saved()).await;
+    let (account, subscription, mut connection) = online_waiting(&mut fake, &server).await;
+    account.set_skin_tone(SkinTone::Dark);
+    events_until(&subscription, "SkinToneChanged").await;
+    let elsewhere = [
+        field(
+            1,
+            Wire::Bytes(field(1, Wire::Bytes(MEDIUM.as_bytes().to_vec()))),
+        ),
+        field(11, Wire::Bytes(field(1, Wire::Varint(1)))),
+        field(42, Wire::Bytes(b"new".to_vec())),
+    ]
+    .concat();
+
+    connection
+        .send(json!({"op": 0, "s": 2, "t": "USER_SETTINGS_PROTO_UPDATE", "d": {
+            "settings": {"type": 1, "proto": STANDARD.encode(field(6, Wire::Bytes(elsewhere.clone())))},
+            "partial": true,
+        }}))
+        .await;
+    events_until(&subscription, "DisplaySettingsChanged").await;
+    account.flush_settings().await;
+
+    assert_eq!(
+        writes(&server).await,
+        [json!({"settings": skin_tone_settings(&elsewhere, "\u{1f3ff}").unwrap()})]
+    );
+}
+
+#[tokio::test]
+async fn a_flush_with_nothing_waiting_sends_nothing() {
+    let mut fake = FakeGateway::start().await;
+    let server = MockServer::start().await;
+    answering(&server, saved()).await;
+    let (account, _subscription, _connection) = online_waiting(&mut fake, &server).await;
+
+    timeout(WAIT, account.flush_settings())
+        .await
+        .expect("the flush never ended");
+
+    assert_eq!(writes(&server).await.len(), 0);
+}

@@ -356,13 +356,15 @@ struct UnreadBarScreenTests {
         #expect(try lineOffset(in: table) < 0, "the line is above the view")
         let click = try point(120, 4 + 16, in: table)
         try settleEvents(in: window)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            window.sendEvent(
-                try #require(
-                    NSEvent.mouseEvent(
-                        with: type, location: click, modifierFlags: [], timestamp: 0,
-                        windowNumber: window.windowNumber, context: nil, eventNumber: 0,
-                        clickCount: 1, pressure: 1)))
+        try await Presses.one {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(
+                    try #require(
+                        NSEvent.mouseEvent(
+                            with: type, location: click, modifierFlags: [], timestamp: 0,
+                            windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                            clickCount: 1, pressure: 1)))
+            }
         }
 
         try await screens.waitUntil(host) { abs(try lineOffset(in: table)) <= 0.5 }

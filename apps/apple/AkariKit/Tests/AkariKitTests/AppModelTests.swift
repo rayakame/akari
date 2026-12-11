@@ -516,6 +516,7 @@ final class AppModelTests {
         #expect(waited >= .milliseconds(200))
         #expect(waited < .seconds(2))
         #expect(account.log.actions.contains(.flushCache))
+        #expect(account.log.actions.contains(.flushSettings))
         account.flushes.send(())
 
         account.holdFlushes.withLock { $0 = false }

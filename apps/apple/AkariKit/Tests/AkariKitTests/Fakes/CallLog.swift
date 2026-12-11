@@ -50,6 +50,7 @@ final class CallLog: Sendable {
         case unpin(ChannelId, MessageId)
         case ackPins(ChannelId)
         case flushCache
+        case flushSettings
     }
 
     enum Read: Equatable {

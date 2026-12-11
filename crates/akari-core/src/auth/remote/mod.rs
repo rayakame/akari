@@ -265,44 +265,69 @@ struct ExchangeResponse {
     encrypted_token: String,
 }
 
+// The restart rules, apart from the clock so tests can check every wait.
+#[derive(Default)]
+struct Restarts {
+    failures: u32,
+    quick: u32,
+}
+
+#[derive(Debug)]
+enum Next {
+    Stop,
+    Fail(LoginError),
+    Now,
+    After(Duration),
+}
+
+impl Restarts {
+    fn after(&mut self, end: End, lasted: Duration, jitter: f64) -> Next {
+        let failure = match end {
+            End::Done | End::Cancelled => return Next::Stop,
+            End::CancelledOnPhone => {
+                self.failures = 0;
+                return Next::Now;
+            }
+            End::Fatal(err) => return Next::Fail(err),
+            End::Restart { failure } => failure,
+        };
+        match failure {
+            Some(err) => {
+                self.failures += 1;
+                if self.failures >= MAX_FAILURES {
+                    return Next::Fail(err);
+                }
+            }
+            None => self.failures = 0,
+        }
+        if lasted >= HEALTHY_SESSION {
+            self.quick = 0;
+            return Next::Now;
+        }
+        let delay = backoff::delay(self.quick, RETRY_BASE, RETRY_MAX, jitter);
+        self.quick += 1;
+        Next::After(delay)
+    }
+}
+
 impl Task {
     async fn run(mut self) {
         let _ending = Ending(self.shared.clone());
-        let mut failures = 0;
-        let mut quick_restarts = 0;
+        let mut restarts = Restarts::default();
         loop {
             let started = Instant::now();
-            let failure = match self.session().await {
-                End::Done | End::Cancelled => break,
-                End::CancelledOnPhone => {
-                    failures = 0;
-                    continue;
-                }
-                End::Fatal(err) => {
+            let end = self.session().await;
+            match restarts.after(end, started.elapsed(), random::unit()) {
+                Next::Stop => break,
+                Next::Fail(err) => {
                     self.shared.push(Err(err));
                     break;
                 }
-                End::Restart { failure } => failure,
-            };
-            match failure {
-                Some(err) => {
-                    failures += 1;
-                    if failures >= MAX_FAILURES {
-                        self.shared.push(Err(err));
-                        break;
-                    }
-                }
-                None => failures = 0,
-            }
-            if started.elapsed() >= HEALTHY_SESSION {
-                quick_restarts = 0;
-                continue;
-            }
-            let delay = backoff::delay(quick_restarts, RETRY_BASE, RETRY_MAX, random::unit());
-            quick_restarts += 1;
-            tokio::select! {
-                () = self.cancel.cancelled() => break,
-                () = tokio::time::sleep(delay) => {}
+                Next::Now => {}
+                Next::After(delay) => tokio::select! {
+                    () = self.cancel.cancelled() => break,
+                    () = tokio::time::sleep(delay) => {}
+                },
             }
         }
         self.shared.finish();
@@ -596,7 +621,8 @@ mod tests {
             DiscordClient::with_endpoints(properties, Arc::new(NoStore), endpoints).unwrap();
 
         let qr = QrLogin::start_with(client, Duration::from_millis(50)).unwrap();
-        let result = tokio::time::timeout(Duration::from_secs(5), qr.next()).await;
+        // Only a guard: three keys are made in a debug build, and a failure waits before the next.
+        let result = tokio::time::timeout(Duration::from_secs(60), qr.next()).await;
 
         assert!(
             matches!(result, Ok(Err(LoginError::RemoteAuth(_)))),
@@ -607,6 +633,81 @@ mod tests {
             silent.push(socket);
         }
         assert_eq!(silent.len(), MAX_FAILURES as usize);
+    }
+
+    fn failed() -> End {
+        End::Restart {
+            failure: Some(LoginError::RemoteAuth("no hello".to_owned())),
+        }
+    }
+
+    const QUICK: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn failures_in_a_row_end_the_login_after_short_waits() {
+        let mut restarts = Restarts::default();
+
+        let waits = [
+            restarts.after(failed(), QUICK, 1.0),
+            restarts.after(failed(), QUICK, 1.0),
+        ];
+        let end = restarts.after(failed(), QUICK, 1.0);
+
+        assert!(
+            matches!(waits, [Next::After(first), Next::After(second)]
+                if first.is_zero() && second <= RETRY_BASE),
+            "{waits:?}"
+        );
+        assert!(
+            matches!(end, Next::Fail(LoginError::RemoteAuth(_))),
+            "{end:?}"
+        );
+    }
+
+    #[test]
+    fn a_cancel_on_the_phone_restarts_at_once_however_often() {
+        let mut restarts = Restarts::default();
+        restarts.after(End::Restart { failure: None }, QUICK, 1.0);
+        restarts.after(End::Restart { failure: None }, QUICK, 1.0);
+
+        for _ in 0..5 {
+            let next = restarts.after(End::CancelledOnPhone, QUICK, 1.0);
+            assert!(matches!(next, Next::Now), "{next:?}");
+        }
+        // Cancels aren't quick restarts: the next one waits as the third would have.
+        let next = restarts.after(End::Restart { failure: None }, QUICK, 1.0);
+        assert!(
+            matches!(next, Next::After(wait) if wait == 2 * RETRY_BASE),
+            "{next:?}"
+        );
+    }
+
+    #[test]
+    fn a_cancel_on_the_phone_forgets_earlier_failures() {
+        let mut restarts = Restarts::default();
+        restarts.after(failed(), QUICK, 1.0);
+        restarts.after(failed(), QUICK, 1.0);
+
+        restarts.after(End::CancelledOnPhone, QUICK, 1.0);
+
+        let next = restarts.after(failed(), QUICK, 1.0);
+        assert!(matches!(next, Next::After(_)), "{next:?}");
+    }
+
+    #[test]
+    fn a_healthy_session_restarts_at_once_and_starts_the_waits_over() {
+        let mut restarts = Restarts::default();
+        restarts.after(End::Restart { failure: None }, QUICK, 1.0);
+        restarts.after(End::Restart { failure: None }, QUICK, 1.0);
+
+        let next = restarts.after(End::Restart { failure: None }, HEALTHY_SESSION, 1.0);
+        let after = restarts.after(End::Restart { failure: None }, QUICK, 1.0);
+
+        assert!(matches!(next, Next::Now), "{next:?}");
+        assert!(
+            matches!(after, Next::After(wait) if wait.is_zero()),
+            "{after:?}"
+        );
     }
 
     #[tokio::test]
