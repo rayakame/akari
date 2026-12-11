@@ -720,4 +720,17 @@ struct MessageListModelTests {
         model.apply(EventBatch([.replyTargetChanged(channelId: here, targetId: id(1))]))
         #expect(model.actionsVersion == before + 1)
     }
+
+    @Test
+    func pinsChangeBumpsActionsVersionOnlyForOwnChannel() {
+        shown(window([1]))
+        let model = loaded()
+        let before = model.actionsVersion
+
+        model.apply(EventBatch([.pinsChanged(channelId: id(99))]))
+        #expect(model.actionsVersion == before)
+
+        model.apply(EventBatch([.pinsChanged(channelId: here)]))
+        #expect(model.actionsVersion == before + 1)
+    }
 }

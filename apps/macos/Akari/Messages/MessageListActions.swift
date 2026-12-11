@@ -29,6 +29,7 @@ protocol MessageListActions: AnyObject {
     func openThread(_ id: ChannelId, from parent: ChannelId)
     // "threads" in a "started a thread" line: the channel's Threads modal.
     func openThreads(of channel: ChannelId)
+    func togglePins(of channel: ChannelId)
     // "a message" in a pin's line; the table scrolls once the model has jumped.
     func jump(to message: MessageId)
     // A click on a reply's line: to the message it answers.
@@ -81,6 +82,7 @@ protocol MessageListActions: AnyObject {
     func openMedia(_ key: ImageKey)
     // The viewer on a row's media from `index` (D146); nil leaves it to the browser.
     func viewer(_ items: [ViewerModel.Item], at index: Int, of row: MessageListModel.Row) -> ViewerModel?
+    func mediaViewerOpen(_ open: Bool)
     // A spoilered attachment's click, for the session.
     func revealMedia(_ key: MediaKey)
     // A sensitive attachment's eye.
@@ -104,6 +106,7 @@ protocol MessageListActions: AnyObject {
 }
 
 extension MessageListActions {
+    func togglePins(of channel: ChannelId) {}
     func jumpToTarget(of row: MessageListModel.Row) {}
     func jumpShown(_ number: Int) {}
     func lastShownJump() -> Int { .max }
@@ -141,6 +144,7 @@ extension MessageListActions {
     func viewer(_ items: [ViewerModel.Item], at index: Int, of row: MessageListModel.Row) -> ViewerModel? {
         nil
     }
+    func mediaViewerOpen(_ open: Bool) {}
     func revealMedia(_ key: MediaKey) {}
     func toggleSensitive(_ key: MediaKey) {}
     func mediaURL(_ key: ImageKey) async -> URL? { nil }

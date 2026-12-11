@@ -46,7 +46,7 @@ async fn mock(server: &MockServer, route: String, body: Value) {
 
 #[tokio::test]
 async fn the_lookups_and_the_emoji_index_cross() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     mock(
         &server,
         format!("emojis/{EMOJI}/source"),

@@ -12,9 +12,9 @@ use crate::names::{Names, Speaker};
 use crate::records::{
     AgeGate, Badge, Channel, ChannelBadge, ConnectionState, ContentStats, DisplaySettings,
     ForumPosts, ForumView, Guild, GuildBadge, GuildSettings, Message, MessageActions,
-    MessageReactions, MessageWindow, Nitro, PostCreation, PostNewCount, PostPreview, Reaction,
-    ReadState, RepliedTo, ReplyTarget, ServerListItem, Slowmode, StarterMessage, ThreadBrowser,
-    ThreadCreation, User,
+    MessageReactions, MessageWindow, Nitro, PinnedMessage, PinsPage, PostCreation, PostNewCount,
+    PostPreview, Reaction, ReadState, RepliedTo, ReplyTarget, ServerListItem, Slowmode,
+    StarterMessage, ThreadBrowser, ThreadCreation, User, system_time,
 };
 use crate::runtime::run;
 use crate::subscription::StoreSubscription;
@@ -462,9 +462,11 @@ impl Store {
 
     /// What the user may do with the message, by the official client's rules: its type, flags
     /// and delivery, the user's permissions and timeout, a thread's archived and locked state.
-    /// Nothing for a message the store doesn't have. Read it again when the message, its channel
-    /// or the user's permissions change. Nothing for a thread's starter row: its one control is
-    /// a Jump to `starter_message`'s message.
+    /// Nothing for a message the store doesn't have; a message only `pins` has answers there.
+    /// The list decides Pin and Unpin where this connection listed the message, or lacks it while
+    /// complete; otherwise the message's copy does. Read it again when the message, its channel,
+    /// the user's permissions or the channel's pins (`PinsChanged`) change. Nothing for a thread's
+    /// starter row: its one control is a Jump to `starter_message`'s message.
     pub fn message_actions(&self, channel_id: ChannelId, message_id: MessageId) -> MessageActions {
         self.core.message_actions(channel_id, message_id).into()
     }
@@ -583,6 +585,35 @@ impl Store {
     /// `GuildSettingsChanged` or `ChannelUpdated`.
     pub fn pins_unread(&self, channel_id: ChannelId) -> bool {
         self.core.pins_unread(channel_id)
+    }
+
+    /// The channel's pinned messages, the newest pin first; read again on `PinsChanged`. A
+    /// message's actions and reactions are read by its own IDs, as a list's are.
+    pub fn pins(&self, channel_id: ChannelId) -> PinsPage {
+        let page = self.core.pins(channel_id);
+        let names = Names::new(&self.core, channel_id);
+        let mut misses = 0;
+        let page = PinsPage {
+            items: page
+                .items
+                .iter()
+                .map(|item| PinnedMessage {
+                    message: self.message(&item.message, &names, &mut misses),
+                    pinned_at: system_time(item.pinned_at),
+                })
+                .collect(),
+            has_more: page.has_more,
+            state: page.state.into(),
+        };
+        if misses > 0 {
+            tracing::debug!(
+                target: "akari_ffi::content",
+                channel_id = channel_id.get(),
+                misses,
+                "parsed on read"
+            );
+        }
+        page
     }
 
     /// Whether `Account.fetch_thread` or `check_thread` found this session that the user can't

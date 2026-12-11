@@ -27,6 +27,7 @@ use crate::state::{
 use crate::{DiscordClient, LoadReport, MessagePreparer, Token, ms};
 pub use acks::MarkOutcome;
 use acks::{AckSender, Echo, Pace, Refusal};
+pub use pins::{PIN_LIMIT, PinError};
 pub use reactions::{REACTORS_PAGE, ReactionError, ReactionKind, ReactionLocation, ReactorsPage};
 
 const REFRESH_LIMIT: u8 = 100;
@@ -51,7 +52,7 @@ const SERVER_ERROR_RETRY: Duration = if cfg!(test) {
     Duration::from_secs(1)
 };
 // A failed ack's first retry, short in tests too; later ones wait longer.
-const ACK_RETRY: Duration = if cfg!(test) {
+const ACK_RETRY: Duration = if cfg!(any(test, feature = "insecure-test-endpoints")) {
     Duration::from_millis(10)
 } else {
     Duration::from_secs(2)
@@ -298,6 +299,7 @@ pub(crate) struct Shared {
     previews: Arc<previews::Wake>,
     wishes: reactions::Wishes,
     editing: edits::Editing,
+    pin_acks: pins::PinAcks,
 }
 
 // A new session starts at `unknown`, so the chosen status is sent after every READY; after
@@ -1389,6 +1391,7 @@ impl Shared {
         self.rest.close();
         self.store.release_replies();
         self.acks.close();
+        self.pin_acks.close();
         self.previews.close();
         if let Some(flusher) = &self.flusher {
             if self.expired() {
@@ -1513,6 +1516,7 @@ impl Account {
                 previews: Arc::default(),
                 wishes: reactions::Wishes::default(),
                 editing: edits::Editing::default(),
+                pin_acks: pins::PinAcks::default(),
             }
         });
         // Built before the task starts, so it runs even if the task is never polled.
@@ -2388,6 +2392,7 @@ mod acks;
 mod deadlines;
 mod edits;
 mod expressions;
+mod pins;
 mod previews;
 mod reactions;
 mod scans;

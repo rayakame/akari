@@ -18,6 +18,8 @@ final class MediaViewer {
     var reducesMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     /// Whether GIFs and GIFVs play in the panel: key, in the active app.
     var plays: (NSWindow) -> Bool = { $0.isKeyWindow && NSApp.isActive }
+    /// Called when the panel opens (`true`) or closes (`false`).
+    var onOpenChange: ((Bool) -> Void)?
 
     static let label = "Media Viewer"
     // F-10: Discord's 200 ms fade, the media growing from 0.9.
@@ -50,6 +52,7 @@ final class MediaViewer {
         parent.addChildWindow(panel, ordered: .above)
         self.panel = panel
         self.view = view
+        onOpenChange?(true)
         focus.makeKey(panel)
         watch(parent, panel: panel)
         updateMotion()
@@ -98,6 +101,7 @@ final class MediaViewer {
         }
         self.panel = nil
         self.view = nil
+        onOpenChange?(false)
         if let sheet = panel.attachedSheet {
             panel.endSheet(sheet)
         }

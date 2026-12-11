@@ -292,6 +292,9 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         Self.created += 1
         number = Self.created
         super.init()
+        viewer.onOpenChange = { [weak self] open in
+            self?.actions?.mediaViewerOpen(open)
+        }
         configure()
         ScrollLog.log(
             "table \(number) created, elasticity "
@@ -612,6 +615,10 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         }
         if url.host() == "threads" {
             actions?.openThreads(of: row.message.channelId)
+            return
+        }
+        if url.host() == "pins" {
+            actions?.togglePins(of: row.message.channelId)
             return
         }
         if url.host() == "masked" {

@@ -3324,3 +3324,61 @@ async fn forgetting_the_account_mid_stream_leaves_nothing_behind() {
     assert!(late.is_err(), "{late:?}");
     assert!(!directory.exists());
 }
+
+#[tokio::test]
+async fn a_pinned_message_outside_the_window_loads_its_attachment_and_embed_media() {
+    let online = connected().await;
+    let ex = now_seconds() + 3_600;
+    let mut pinned = message(0, MESSAGE)["d"].clone();
+    pinned.as_object_mut().unwrap().remove("nonce");
+    pinned["pinned"] = true.into();
+    pinned["attachments"] = json!([attachment_json(&online, ex)]);
+    let embed_url = format!("{}/external/abc/https/example.com/card.png", online.uri());
+    pinned["embeds"] = json!([{
+        "type": "rich",
+        "image": {
+            "url": "https://example.com/card.png",
+            "proxy_url": embed_url,
+            "width": 1024,
+            "height": 538,
+        },
+    }]);
+    let pins_path = format!("/api/v9/channels/{GENERAL}/messages/pins");
+    Mock::given(method("GET"))
+        .and(path(pins_path))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "items": [{
+                "pinned_at": "2026-10-02T09:30:00.250000+00:00",
+                "message": pinned,
+            }],
+            "has_more": false,
+        })))
+        .mount(&online.server)
+        .await;
+    serve(&online.server, &attachment_path(), png(200, 200)).await;
+    serve(
+        &online.server,
+        "/external/abc/https/example.com/card.png",
+        png(1024, 538),
+    )
+    .await;
+
+    online.account.load_pins(general()).await.unwrap();
+
+    let attachment = online.account.image(request(attachment_key(), 200)).await;
+    assert!(attachment.is_ok(), "attachment failed: {attachment:?}");
+
+    let embed = online
+        .account
+        .image(request(
+            ImageKey::EmbedMedia {
+                channel: general(),
+                message: Snowflake::new(MESSAGE),
+                embed: 0,
+                slot: EmbedSlot::Image,
+            },
+            400,
+        ))
+        .await;
+    assert!(embed.is_ok(), "embed failed: {embed:?}");
+}

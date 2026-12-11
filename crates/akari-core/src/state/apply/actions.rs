@@ -196,6 +196,15 @@ impl State {
 
         let reply = self.takes_replies(channel, permissions, kind)
             && !self.refused_as_deleted(message.channel_id, message.id);
+        // The pins list is Discord's newer word than a copy loaded before the pin or the unpin.
+        let pinned = self
+            .windows
+            .listed_as_pinned(
+                message.channel_id,
+                message.id,
+                self.last_pin(message.channel_id),
+            )
+            .unwrap_or(message.pinned);
         let pinnable = !system_dm
             && user_message
             && can(Permissions::PIN_MESSAGES | Permissions::READ_MESSAGE_HISTORY)
@@ -224,8 +233,8 @@ impl State {
                 && writable
                 && !UNDELETABLE.contains(&kind)
                 && (kind != AUTO_MODERATION_ACTION || moderator),
-            pin: pinnable && !message.pinned,
-            unpin: pinnable && message.pinned,
+            pin: pinnable && !pinned,
+            unpin: pinnable && pinned,
             react: reactions && can(Permissions::ADD_REACTIONS),
             toggle_reaction: reactions && !self.is_silenced(channel, now_millis),
             remove_reactions: moderator && writable,

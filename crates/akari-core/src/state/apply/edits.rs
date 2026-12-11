@@ -158,7 +158,11 @@ impl State {
     // The official client's rule (module 138399): a reply whose loaded target's author it
     // doesn't mention was sent without the ping.
     fn quiet_reply(&self, channel: ChannelId, message: MessageId) -> bool {
-        let Some(shown) = self.windows.shown(channel, message) else {
+        let shown = self
+            .windows
+            .shown(channel, message)
+            .or_else(|| self.windows.pinned(channel, message));
+        let Some(shown) = shown else {
             return false;
         };
         let Some((target_channel, target)) = shown.replied_to() else {
@@ -272,11 +276,13 @@ impl State {
         if self.update_latest(&update) {
             self.reread_boxes(update.channel_id, events);
         }
+        let channel = update.channel_id;
         let row_changed = self.windows.update(&update, &self.entities.users, events);
         self.update_first_message(&update, row_changed, events);
+        self.name_pin(channel, events);
     }
 
-    pub(super) fn remove_messages(
+    pub(crate) fn remove_messages(
         &mut self,
         channel: ChannelId,
         ids: &[MessageId],
@@ -317,6 +323,15 @@ impl State {
             if !told {
                 events.push(StoreEvent::MessageUpdated(row));
             }
+        }
+        let listed = self.windows.pinned(channel, message).is_some();
+        let told = events.iter().any(|event| {
+            matches!(event, StoreEvent::PinsChanged { channel_id } if *channel_id == channel)
+        });
+        if listed && !told {
+            events.push(StoreEvent::PinsChanged {
+                channel_id: channel,
+            });
         }
     }
 

@@ -251,6 +251,8 @@ public final class MessageListModel {
     public private(set) var postBar: PostBar?
     /// What a forum post's beginning shows; `nil` in any other channel.
     public private(set) var postStart: PostStart?
+    /// Whether this list's media viewer panel is open.
+    public private(set) var mediaViewerOpen = false
     /// What the post's "Copy Link" gives.
     public var postLink: String? {
         guard postBar != nil, let guildId else {
@@ -615,9 +617,16 @@ public final class MessageListModel {
         return badge.map { $0.unread || $0.mentions > 0 } ?? false
     }
 
+    public func setMediaViewerOpen(_ open: Bool) {
+        if mediaViewerOpen != open {
+            mediaViewerOpen = open
+        }
+    }
+
     // A jump landing after the user left would reopen the channel in history, without its scroll.
     func retire() {
         retired = true
+        mediaViewerOpen = false
         reactions.picker?.close()
         reactions.pointerLeft()
         if aroundLoadRunning {
@@ -892,6 +901,7 @@ public final class MessageListModel {
         }
         if justPlaced || batch.everythingChanged || namesChanged(batch) || guildDropped
             || batch.replyTargetsChanged[channelId] != nil
+            || batch.pinsChanged.contains(channelId)
             || (guildId == nil && batch.channelsChanged[nil]?.contains(channelId) == true)
             || !batch.emojisChanged.isEmpty || batch.guildListChanged
             || !batch.membersChanged.isEmpty

@@ -231,3 +231,64 @@ async fn a_401_on_a_scan_closes_the_account() {
     assert_eq!(connection.client_close_code().await, Some(1000));
     events_until(&subscription, "Closed(AuthenticationFailed)").await;
 }
+
+#[tokio::test]
+async fn pinned_unscanned_media_is_scanned_without_viewing_the_channel_and_does_not_retry_failed_asks()
+ {
+    let mut fake = FakeGateway::start().await;
+    let server = MockServer::start().await;
+    // First PATCH fails (for message 9 in the window); later PATCHes succeed (for pinned 10).
+    Mock::given(method("PATCH"))
+        .and(path(SCAN))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(SCAN))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    let mut pinned = dm_message(0, 10, false)["d"].clone();
+    pinned["pinned"] = true.into();
+    Mock::given(method("GET"))
+        .and(path("/api/v9/channels/300000000000000010/messages/pins"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "items": [{
+                "pinned_at": "2026-10-02T09:30:00.250000+00:00",
+                "message": pinned,
+            }],
+            "has_more": false,
+        })))
+        .mount(&server)
+        .await;
+    let account = start_with(&fake, &server);
+    let subscription = account.store().subscribe();
+    let mut connection = online(&mut fake, &account).await;
+    events_until(&subscription, "Online").await;
+
+    // Message 9 fails its scan while DM is viewed, then DM is closed by viewing another channel.
+    account.view_channel(Snowflake::new(DM));
+    connection.send(dm_message(2, 9, false)).await;
+    events_until(&subscription, "MessageUpdated(9)").await;
+
+    // Load pins for DM: must scan pinned message 10 via PinsChanged without retrying failed 9.
+    account.load_pins(Snowflake::new(DM)).await.unwrap();
+    events_until(&subscription, &format!("PinsChanged({DM})")).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        let store = account.store();
+        let page = store.pins(Snowflake::new(DM));
+        if let Some(item) = page.items.first()
+            && store.shown_attachments(&item.message)[0].cover.is_none()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let store = account.store();
+    let item = &store.pins(Snowflake::new(DM)).items[0];
+    assert_eq!(store.shown_attachments(&item.message)[0].cover, None);
+    let asked_ids: Vec<Vec<String>> = scans(&server).await.iter().map(asked).collect();
+    assert_eq!(asked_ids, [["9"], ["10"]]);
+}

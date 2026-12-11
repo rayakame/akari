@@ -654,6 +654,30 @@ extension SessionScreenTests {
         #expect(focused == FormattedStore.threadId, "focused: \(String(describing: focused))")
     }
 
+    // Pin's and Unpin's questions, answered either way, leave the keyboard where it was too.
+    @Test(arguments: [MessageAction.pin, .unpin], [false, true])
+    func aPinQuestionAskedInTheSplitLeavesTheFocusInTheSplitsComposer(_ action: MessageAction, confirms: Bool)
+        async throws
+    {
+        let account = FormattedAccount(contents: ["test"], thread: true)
+        account.formattedStore.pinnable.withLock { $0 = true }
+        let session = formattedSession(account)
+        let host = NSHostingView(rootView: SessionScreen(session: session))
+        let window = keyWindow(host, width: 1440)
+        defer { window.orderOut(nil) }
+        let split = try await openFocusedSplit(session, in: host, of: window)
+        let row = try #require(split.rows.last)
+
+        session.messageActions(for: split) { _ in }.perform(action, on: row, shift: false, from: .menu)
+        try await waitUntil(host) { keyPanel(of: window) != nil }
+        #expect(session.pinQuestion?.pins == (action == .pin))
+        session.answerPinQuestion(confirms)
+
+        try await waitUntil(host) { keyPanel(of: window) == nil && !session.focusChannel }
+        let focused = focusedPane(in: host, of: window)
+        #expect(focused == FormattedStore.threadId, "focused: \(String(describing: focused))")
+    }
+
     func keyWindow(_ host: NSView, width: CGFloat) -> NSWindow {
         // A test's window never becomes key on its own.
         let window = TestWindow.hide(
@@ -788,10 +812,9 @@ extension SessionScreenTests {
         let shown = tables(in: host)
         try #require(shown.count == 2)
 
-        // Where both headers draw nothing above their lines: the channel's right end, left of
-        // its Threads button, and the split's middle (a floating split covers the channel's
-        // right end).
-        let channelX = min(frame(of: shown[0]).maxX, frame(of: shown[1]).minX) - 80
+        // Where both headers draw nothing above their lines: left of the channel's Threads and pins
+        // buttons, and the split's middle (a floating split covers the channel's right end).
+        let channelX = min(frame(of: shown[0]).maxX, frame(of: shown[1]).minX) - 120
         let channel = try headerLine(at: channelX, in: host)
         let split = try headerLine(at: frame(of: shown[1]).midX, in: host)
 

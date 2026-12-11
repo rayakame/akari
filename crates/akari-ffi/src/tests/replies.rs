@@ -116,7 +116,7 @@ fn reply_with(content: &str) -> Value {
 
 #[tokio::test]
 async fn a_reply_is_queued_as_one_and_delivered_with_its_reference() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     let bodies = created(&server).await;
     let viewing = viewing(server).await;
     let store = viewing.account.store();
@@ -180,7 +180,7 @@ async fn a_reply_is_queued_as_one_and_delivered_with_its_reference() {
 
 #[tokio::test]
 async fn a_pinging_reply_has_its_at_before_the_answer() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     let bodies = created(&server).await;
     let viewing = viewing(server).await;
     let reply = ReplyTo {
@@ -215,7 +215,7 @@ async fn a_pinging_reply_has_its_at_before_the_answer() {
 
 #[tokio::test]
 async fn a_reply_to_a_message_the_store_doesnt_have_is_refused() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     let bodies = created(&server).await;
     let viewing = viewing(server).await;
     let reply = ReplyTo {
@@ -244,7 +244,7 @@ async fn a_reply_to_a_message_the_store_doesnt_have_is_refused() {
 
 #[tokio::test]
 async fn a_deleted_target_crosses_as_its_own_error() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     Mock::given(method("POST"))
         .and(path(MESSAGES))
         .respond_with(ResponseTemplate::new(400).set_body_json(json!({
@@ -285,7 +285,7 @@ async fn a_deleted_target_crosses_as_its_own_error() {
 #[tokio::test]
 async fn a_preview_has_its_content_on_one_line() {
     let content = "# Title\n> **bold** <@100000000000000001>\n```\nlet a;\nlet b;\n```";
-    let mut viewing = viewing(MockServer::start().await).await;
+    let mut viewing = viewing(super::support::mock_server().await).await;
     viewing
         .dispatch("MESSAGE_CREATE", reply_with(content))
         .await;
@@ -335,7 +335,7 @@ async fn a_preview_has_its_content_on_one_line() {
 
 #[tokio::test]
 async fn a_preview_is_parsed_once_and_again_after_an_edit() {
-    let mut viewing = viewing(MockServer::start().await).await;
+    let mut viewing = viewing(super::support::mock_server().await).await;
     viewing
         .dispatch("MESSAGE_CREATE", reply_with("**first**"))
         .await;
@@ -416,7 +416,7 @@ fn known(name: &str) -> MentionName {
 
 #[tokio::test]
 async fn a_loaded_messages_line_names_whom_the_message_mentions() {
-    let mut viewing = viewing(MockServer::start().await).await;
+    let mut viewing = viewing(super::support::mock_server().await).await;
     let mut answered = fixture(include_str!(
         "../../../akari-core/tests/fixtures/message_create.json"
     ));
@@ -446,7 +446,7 @@ async fn a_loaded_messages_line_names_whom_the_message_mentions() {
 
 #[tokio::test]
 async fn a_line_without_its_message_names_the_users_the_store_has() {
-    let mut viewing = viewing(MockServer::start().await).await;
+    let mut viewing = viewing(super::support::mock_server().await).await;
     let content = format!("<@100000000000000002> and <@{NORA}>");
     viewing
         .dispatch("MESSAGE_CREATE", reply_with(&content))
@@ -464,7 +464,7 @@ async fn a_line_without_its_message_names_the_users_the_store_has() {
 // Discord sends a reply's target without the users it mentions; its author is known.
 #[tokio::test]
 async fn a_line_without_its_message_names_its_author_but_not_a_webhooks() {
-    let mut viewing = viewing(MockServer::start().await).await;
+    let mut viewing = viewing(super::support::mock_server().await).await;
     let mut by_nora = reply_with(&format!("<@{NORA}> here"));
     by_nora["referenced_message"]["author"] =
         json!({"id": NORA, "username": "nora", "global_name": "Nora"});
@@ -498,7 +498,7 @@ async fn a_line_without_its_message_names_its_author_but_not_a_webhooks() {
 
 #[tokio::test]
 async fn many_targets_have_each_its_own_line() {
-    let mut viewing = viewing(MockServer::start().await).await;
+    let mut viewing = viewing(super::support::mock_server().await).await;
     let other = MessageId::new(400_000_000_000_000_010);
     viewing
         .dispatch("MESSAGE_CREATE", reply_with("first <@100000000000000001>"))
@@ -548,7 +548,7 @@ async fn many_targets_have_each_its_own_line() {
 
 #[tokio::test]
 async fn a_held_message_is_answered_after_a_jump_left_it_behind() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     let bodies = created(&server).await;
     let mut far = fixture(include_str!(
         "../../../akari-core/tests/fixtures/message_create.json"
@@ -607,7 +607,7 @@ async fn a_held_message_is_answered_after_a_jump_left_it_behind() {
 
 #[tokio::test]
 async fn a_released_message_is_refused_after_a_jump_left_it_behind() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     let bodies = created(&server).await;
     let mut far = fixture(include_str!(
         "../../../akari-core/tests/fixtures/message_create.json"

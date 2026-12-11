@@ -61,7 +61,7 @@ struct Online {
 }
 
 async fn online_with(body: Value) -> Online {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     mock_page(&server, body, Duration::ZERO).await;
     let gateway = FakeGateway::start().await;
     let account = gateway
@@ -304,7 +304,7 @@ struct Restoring {
 // (the same messages) answers after `delay`.
 async fn restoring(body: Value, delay: Duration) -> Restoring {
     let dir = super::cache::TempDir::new();
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     let gateway = FakeGateway::start().await;
     let endpoints = akari_core::Endpoints {
         api: format!("{}/api/v9/", server.uri()),

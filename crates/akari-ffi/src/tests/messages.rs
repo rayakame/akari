@@ -72,7 +72,7 @@ async fn mount_sends(server: &MockServer, statuses: &'static [u16], delay: Durat
 
 #[tokio::test]
 async fn loading_latest_fills_the_window() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     Mock::given(path(MESSAGES))
         .and(query_param("limit", "50"))
         .respond_with(
@@ -112,7 +112,7 @@ async fn loading_latest_fills_the_window() {
 
 #[tokio::test]
 async fn an_around_page_superseded_while_it_loads_is_dropped() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     Mock::given(path(MESSAGES))
         .and(query_param("around", "400000000000000011"))
         .respond_with(
@@ -178,7 +178,7 @@ async fn an_around_page_superseded_while_it_loads_is_dropped() {
 // The host takes the jump's placing where the user clicked; Escape comes before the load runs.
 #[tokio::test]
 async fn an_around_page_superseded_before_its_load_ran_is_dropped() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     Mock::given(path(MESSAGES))
         .and(query_param("around", "400000000000000011"))
         .respond_with(
@@ -219,7 +219,7 @@ async fn an_around_page_superseded_before_its_load_ran_is_dropped() {
 
 #[tokio::test]
 async fn sending_shows_a_pending_message_then_replaces_it() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     mount_sends(&server, &[200], Duration::from_millis(300)).await;
     let online = online_with(&server).await;
     online.account.view_channel(GENERAL);
@@ -267,7 +267,7 @@ async fn sending_shows_a_pending_message_then_replaces_it() {
 
 #[tokio::test]
 async fn a_failed_send_stays_until_retried_or_discarded() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     mount_sends(&server, &[403, 200, 403], Duration::ZERO).await;
     let online = online_with(&server).await;
     online.account.view_channel(GENERAL);
@@ -412,7 +412,7 @@ async fn a_load_without_network_reports_the_kind() {
 
 #[tokio::test]
 async fn message_actions_work_without_a_tokio_context() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     mount_sends(&server, &[200], Duration::ZERO).await;
     Mock::given(path(MESSAGES))
         .and(query_param("limit", "50"))
@@ -470,7 +470,7 @@ async fn slowmode_online(server: &MockServer) -> Online {
 
 #[tokio::test]
 async fn slowmode_and_the_limit_cross_the_boundary() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     mount_sends(&server, &[200], Duration::from_millis(300)).await;
     let Online {
         account,
@@ -501,7 +501,7 @@ async fn slowmode_and_the_limit_cross_the_boundary() {
 
 #[tokio::test]
 async fn a_too_long_message_is_refused() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     mount_sends(&server, &[200], Duration::ZERO).await;
     let online = online_with(&server).await;
 
@@ -521,7 +521,7 @@ fn message_length_counts_like_the_core() {
 
 #[tokio::test]
 async fn queueing_and_delivering_cross_the_boundary() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     mount_sends(&server, &[200], Duration::ZERO).await;
     let online = online_with(&server).await;
     online.account.view_channel(GENERAL);
@@ -550,7 +550,7 @@ async fn queueing_and_delivering_cross_the_boundary() {
 
 #[tokio::test]
 async fn load_reports_cross_the_boundary() {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     Mock::given(path(MESSAGES))
         .and(query_param("limit", "50"))
         .respond_with(

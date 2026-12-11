@@ -231,7 +231,7 @@ async fn posting(
     MockServer,
     tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
 ) {
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     Mock::given(method("POST"))
         .and(path(POSTS_PATH))
         .respond_with(answer)

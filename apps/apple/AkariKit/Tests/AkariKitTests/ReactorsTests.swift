@@ -611,6 +611,57 @@ final class ReactorsTests {
     }
 
     @Test
+    func aPinsChangeRereadsTheTabsAndRefreshesLoadedReactors() async throws {
+        react(reaction("👍", 1))
+        people(2...2)
+        let model = window()
+        await model.open()
+        #expect(ids(model) == [2])
+
+        react(reaction("👍", 2), reaction("🎉", 1))
+        people(2...3)
+        model.apply(EventBatch([.pinsChanged(channelId: here)]))
+
+        #expect(model.tabs.map(\.name) == [":thumbsup:", ":tada:"])
+        try await eventually { self.ids(model) == [2, 3] }
+    }
+
+    @Test
+    func removingLastReactionOnAnUnwindowedPinnedMessageClosesTheWindow() {
+        store.update { state in
+            state.messages[id(100)] = nil
+            state.pins[here] = pinned([message(100, in: 11, by: user(2))])
+        }
+        react(reaction("👍", 1))
+        let model = window()
+        #expect(!model.isEmpty)
+
+        react()
+        model.apply(EventBatch([.pinsChanged(channelId: here)]))
+
+        #expect(model.isEmpty)
+    }
+
+    @Test
+    func sameCountPinsChangeOnAnUnwindowedPinnedMessageRefreshesLoadedReactors() async throws {
+        store.update { state in
+            state.messages[id(100)] = nil
+            state.pins[here] = pinned([message(100, in: 11, by: user(2))])
+        }
+        react(reaction("👍", 1))
+        people(2...2)
+        let model = window()
+        await model.open()
+        #expect(ids(model) == [2])
+
+        people(3...3)
+        store.log.forget()
+        model.apply(EventBatch([.pinsChanged(channelId: here)]))
+
+        try await eventually { self.ids(model) == [3] }
+    }
+
+    @Test
     func aNewSessionRereadsTheTabs() {
         react(reaction("👍", 1))
         let model = window()
@@ -1372,6 +1423,7 @@ final class SessionReactionsTests {
 
         model.perform(.removeAllReactions, on: try row())
         #expect(session.messageConfirmation?.title == "Remove All Reactions")
+        #expect(session.messageConfirmation?.destructive == true)
         session.answerMessageConfirmation(false)
         #expect(session.messageConfirmation == nil)
 

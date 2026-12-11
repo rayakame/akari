@@ -18,6 +18,12 @@ extension NSWindow {
     var holdsKey: Bool {
         NSApp.keyWindow?.isFamily(of: self) ?? isKeyWindow
     }
+
+    var keyPanelAbove: NSWindow? {
+        (NSWindow.windowNumbers(options: []) ?? []).lazy
+            .compactMap { NSApp.window(withWindowNumber: $0.intValue) }
+            .first { $0 !== self && $0 is ContainerPanel && $0.canBecomeKey && $0.isVisible && $0.isFamily(of: self) }
+    }
 }
 
 /// How a window takes the key, which one has it, how Akari comes forward and where window
@@ -420,7 +426,12 @@ final class ChildWindows {
         panel = nil
         shield = nil
         host = nil
-        if refocus, hadKey, let parent, parent.isVisible, !parent.isMiniaturized {
+        guard refocus, hadKey, let parent, parent.isVisible, !parent.isMiniaturized else {
+            return
+        }
+        if let above = parent.keyPanelAbove {
+            focus.makeKey(above)
+        } else {
             focus.makeKey(parent)
             if !restoresFocus || (parent.firstResponder as? NSView)?.window !== parent {
                 self.refocus()

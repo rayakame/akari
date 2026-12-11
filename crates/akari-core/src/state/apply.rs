@@ -827,8 +827,10 @@ impl State {
     }
 
     pub(crate) fn apply(&mut self, event: DispatchEvent, events: &mut Vec<StoreEvent>) -> Applied {
+        let behind = self.lists_behind();
         let mut applied = Applied::default();
         self.apply_event(event, events, &mut applied);
+        self.tell_lists_behind(behind, events);
         self.settle(self.now_millis(), events);
         applied
     }
@@ -1037,6 +1039,7 @@ impl State {
                         Arc::make_mut(stored).last_pin_timestamp = update.last_pin_timestamp;
                     }
                 });
+                self.name_pin(update.channel_id, events);
             }
             E::ChannelPinsAck(ack) => {
                 self.changing_pins(ack.channel_id, events, |state| {
@@ -1153,6 +1156,7 @@ impl State {
         self.mark_channel(&channel);
         self.threads.add(&channel);
         let id = channel.id;
+        let behind = self.list_behind(id);
         match self.entities.channels.get(&id) {
             Some(known) if *known == channel => {}
             Some(_) => {
@@ -1172,6 +1176,8 @@ impl State {
                 events.push(StoreEvent::ChannelAdded(channel));
             }
         }
+        // A request's answer brings thread objects too, outside any dispatch's check.
+        self.tell_lists_behind([(id, behind)], events);
         if self.drop_stale_latest(id, newest_before) {
             self.reread_boxes(id, events);
         }
@@ -1238,6 +1244,7 @@ impl State {
         let next = Arc::new(known.patch(update));
         if next != known {
             let id = next.id;
+            let behind = self.list_behind(id);
             self.mark_channel(&next);
             self.threads.remove(&known);
             self.threads.add(&next);
@@ -1245,6 +1252,7 @@ impl State {
             self.changing_pins(id, events, |state| {
                 state.entities.channels.insert(id, stored);
             });
+            self.tell_lists_behind([(id, behind)], events);
             events.push(StoreEvent::ChannelUpdated(next.clone()));
             if self.drop_stale_latest(id, known.last_message_id) {
                 self.reread_boxes(id, events);
@@ -1443,8 +1451,11 @@ impl State {
         self.add_guild(next, events);
     }
 
+    // The store merges an available GUILD_CREATE here without `apply`.
     pub(crate) fn add_guild(&mut self, next: Entities, events: &mut Vec<StoreEvent>) {
+        let behind = self.lists_behind();
         self.tracking_server_list(events, |state, events| state.merge_guild(next, events));
+        self.tell_lists_behind(behind, events);
         self.settle(self.now_millis(), events);
     }
 
@@ -2025,11 +2036,12 @@ impl State {
         self.windows.pending(channel, id)
     }
 
-    // A post's first message can be here from post-data alone: its card's media asks for it.
+    // A post's first message or a pin can be here outside the channel's window: media asks for it.
     pub(crate) fn message(&self, channel: ChannelId, id: MessageId) -> Option<Arc<Message>> {
         self.windows
             .message(channel, id)
             .or_else(|| self.preview_message(channel, id))
+            .or_else(|| self.windows.pinned(channel, id))
     }
 
     pub(crate) fn current_user(&self) -> Option<Arc<CurrentUser>> {
@@ -2488,6 +2500,7 @@ mod edits;
 mod forum;
 mod media;
 mod picker;
+mod pins;
 mod reactions;
 mod reading;
 

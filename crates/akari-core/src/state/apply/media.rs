@@ -129,8 +129,8 @@ impl State {
         }
     }
 
-    /// Per channel, the messages of viewed windows and threads' starters whose media waits for a
-    /// scan nobody asked for yet; with `retry`, also those whose ask failed and that Discord
+    /// Per channel, the messages of viewed windows, threads' starters and pins lists whose media
+    /// waits for a scan nobody asked for yet; with `retry`, also those whose ask failed and that Discord
     /// still hasn't scanned.
     pub(crate) fn scans_due(&self, retry: bool) -> Vec<(ChannelId, Vec<MessageId>)> {
         let mut due: BTreeMap<ChannelId, BTreeSet<MessageId>> = BTreeMap::new();
@@ -162,6 +162,9 @@ impl State {
                 consider(&starter);
             }
         }
+        for message in self.windows.pinned_messages() {
+            consider(message);
+        }
         due.into_iter()
             .map(|(channel, ids)| (channel, ids.into_iter().collect()))
             .collect()
@@ -186,26 +189,36 @@ impl State {
         ids: &[MessageId],
         events: &mut Vec<StoreEvent>,
     ) {
+        let mut pins_changed = false;
         for id in ids {
             if !self.scans.settled.insert(*id) {
                 continue;
             }
-            let Some(message) = self.windows.shown(channel, *id) else {
-                continue;
-            };
             let unsettled = Scan {
                 settled: false,
                 ..self.scan(*id)
             };
-            if self.waits(&message, unsettled) {
+            if let Some(message) = self.windows.shown(channel, *id)
+                && self.waits(&message, unsettled)
+            {
                 let rows = self.windows.message(channel, *id).into_iter();
                 let starters = self.windows.starter_rows_showing(channel, *id);
                 events.extend(rows.chain(starters).map(StoreEvent::MessageUpdated));
             }
+            if let Some(pinned) = self.windows.pinned(channel, *id)
+                && self.waits(&pinned, unsettled)
+            {
+                pins_changed = true;
+            }
+        }
+        if pins_changed {
+            events.push(StoreEvent::PinsChanged {
+                channel_id: channel,
+            });
         }
     }
 
-    // A READY: the scans of messages no window or starter shows any more go.
+    // A READY: the scans of messages no window, starter or pins list shows any more go.
     pub(crate) fn forget_gone_scans(&mut self) {
         let mut shown = HashSet::new();
         for channel in self.windows.channels() {
@@ -219,6 +232,7 @@ impl State {
                 shown.insert(starter.id);
             }
         }
+        shown.extend(self.windows.pinned_messages().map(|message| message.id));
         let scans = &mut self.scans;
         for ids in [&mut scans.asked, &mut scans.settled, &mut scans.failed] {
             ids.retain(|id| shown.contains(id));
@@ -230,28 +244,40 @@ impl State {
         if self.entities.read_states.is_friend(user) == was {
             return;
         }
-        for channel in self.windows.channels() {
-            let private = self.entities.channels.get(&channel).is_some_and(|channel| {
+        let has_media = |message: &Message| {
+            message.author.id == user
+                && (message
+                    .attachments
+                    .iter()
+                    .any(|attachment| attachment.is_visual())
+                    || !message.embeds.is_empty())
+        };
+        let is_private = |channel: ChannelId| {
+            self.entities.channels.get(&channel).is_some_and(|channel| {
                 matches!(channel.kind, ChannelType::Dm | ChannelType::GroupDm)
-            });
-            if !private {
+            })
+        };
+        for channel in self.windows.channels() {
+            if !is_private(channel) {
                 continue;
             }
             events.extend(
                 self.windows
                     .messages(channel)
                     .iter()
-                    .filter(|message| {
-                        message.author.id == user
-                            && (message
-                                .attachments
-                                .iter()
-                                .any(|attachment| attachment.is_visual())
-                                || !message.embeds.is_empty())
-                    })
+                    .filter(|message| has_media(message))
                     .cloned()
                     .map(StoreEvent::MessageUpdated),
             );
+        }
+        let pin_channels: BTreeSet<ChannelId> = self
+            .windows
+            .pinned_messages()
+            .filter(|message| is_private(message.channel_id) && has_media(message))
+            .map(|message| message.channel_id)
+            .collect();
+        for channel_id in pin_channels {
+            events.push(StoreEvent::PinsChanged { channel_id });
         }
     }
 

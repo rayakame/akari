@@ -58,7 +58,7 @@ impl Online {
 
 async fn connected(slow_first: bool) -> Online {
     let gateway = FakeGateway::start().await;
-    let server = MockServer::start().await;
+    let server = super::support::mock_server().await;
     let answer = ResponseTemplate::new(200)
         .insert_header("content-type", "image/webp")
         .set_body_bytes(webp());

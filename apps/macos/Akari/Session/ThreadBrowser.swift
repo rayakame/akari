@@ -639,6 +639,7 @@ struct ThreadBrowserEmptyState: View {
 /// scrolls and as its content changes.
 struct ScrollEnd: NSViewRepresentable {
     let distance: CGFloat
+    var onContentWidth: ((CGFloat) -> Void)?
     let near: () -> Void
 
     func makeNSView(context: Context) -> Probe {
@@ -647,7 +648,9 @@ struct ScrollEnd: NSViewRepresentable {
 
     func updateNSView(_ probe: Probe, context: Context) {
         probe.distance = distance
+        probe.onContentWidth = onContentWidth
         probe.near = near
+        probe.ensureFrameObserver()
         probe.check()
     }
 
@@ -657,7 +660,10 @@ struct ScrollEnd: NSViewRepresentable {
 
     final class Probe: NSView {
         var distance: CGFloat = 0
+        var onContentWidth: ((CGFloat) -> Void)?
         var near: () -> Void = {}
+        private var lastReportedWidth: CGFloat = 0
+        private var observingFrame = false
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -671,12 +677,30 @@ struct ScrollEnd: NSViewRepresentable {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification,
                 object: clip)
+            ensureFrameObserver()
             check()
+        }
+
+        func ensureFrameObserver() {
+            guard onContentWidth != nil, !observingFrame, window != nil,
+                let clip = enclosingScrollView?.contentView
+            else {
+                return
+            }
+            clip.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(scrolled), name: NSView.frameDidChangeNotification,
+                object: clip)
+            observingFrame = true
         }
 
         func stop() {
             NotificationCenter.default.removeObserver(
                 self, name: NSView.boundsDidChangeNotification, object: nil)
+            NotificationCenter.default.removeObserver(
+                self, name: NSView.frameDidChangeNotification, object: nil)
+            observingFrame = false
+            lastReportedWidth = 0
         }
 
         @objc private func scrolled(_ notification: Notification) {
@@ -688,6 +712,16 @@ struct ScrollEnd: NSViewRepresentable {
                 return
             }
             let shown = scroll.contentView.bounds
+            if onContentWidth != nil, shown.width > 0, shown.width != lastReportedWidth {
+                let width = shown.width
+                lastReportedWidth = width
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.window != nil else {
+                        return
+                    }
+                    self.onContentWidth?(width)
+                }
+            }
             let below = document.isFlipped ? document.frame.height - shown.maxY : shown.minY
             if below <= distance {
                 near()
