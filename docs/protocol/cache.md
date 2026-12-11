@@ -48,7 +48,8 @@ every other target builds rusqlite's bundled copy.
   `channels`, `windows` (a cached channel and when it was last viewed), `messages` (per
   channel and ID), `guild_settings` (per guild; `guild_id` 0 holds the DM settings),
   `user_settings` (per key: `folders`, absent when the settings proto had none,
-  `notification_flags`, `display`, `age_agreements`, the servers whose age-restricted
+  `notification_flags`, `display`, `skin_tone` (Discord's, never a pick on its way),
+  `age_agreements`, the servers whose age-restricted
   channels the user agreed to see, and `reaction_uses`, the emoji the user reacted with (per
   emoji how often and when last, at most 42); READY carries neither of the last two, so every
   READY keeps the store's, and one that came before the restore takes the cached ones in too,

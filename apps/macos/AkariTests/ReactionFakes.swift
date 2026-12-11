@@ -12,6 +12,8 @@ nonisolated final class ReactionsStore: Store, @unchecked Sendable {
         var icons: [GuildId: ImageKey] = [:]
         /// What a search for each text finds.
         var found: [String: [PickerEmoji]] = [:]
+        var tone = SkinTone.default
+        var quick = ["💯", "😆", "💖"].map(pickerEmoji)
     }
 
     let reacted = OSAllocatedUnfairLock<[Reaction]>(initialState: [])
@@ -29,6 +31,8 @@ nonisolated final class ReactionsStore: Store, @unchecked Sendable {
     }
 
     override func displaySettings() -> DisplaySettings { displayDefaults() }
+
+    override func skinTone() -> SkinTone { picker.withLock { $0.tone } }
 
     override func ageGate(channelId: ChannelId) -> AgeGate { .open }
 
@@ -57,7 +61,7 @@ nonisolated final class ReactionsStore: Store, @unchecked Sendable {
     }
 
     override func quickReactions(channelId: ChannelId, newest: EmojiVersion) -> [PickerEmoji] {
-        ["💯", "😆", "💖"].map(pickerEmoji)
+        picker.withLock { $0.quick }
     }
 
     override func customEmojiSections(channelId: ChannelId) -> [EmojiSection] {
@@ -131,6 +135,11 @@ nonisolated final class ReactionsAccount: Account, @unchecked Sendable {
         removed.withLock { $0.append(userId) }
     }
 
+    // As the core: the store has it at once.
+    override func setSkinTone(tone: SkinTone) {
+        reactionsStore.picker.withLock { $0.tone = tone }
+    }
+
     /// A session whose reactions window is open on the message.
     @MainActor
     func window() -> SessionModel {
@@ -162,7 +171,7 @@ nonisolated func pickerEmoji(_ emoji: String) -> PickerEmoji {
         emoji: catalog.first { $0.emoji == emoji }
             ?? UnicodeEmoji(
                 emoji: emoji, name: emoji, shortcodes: [], cldrName: emoji, group: .symbols,
-                skinTones: false, version: EmojiVersion(major: 6, minor: 0)))
+                skinTones: [], version: EmojiVersion(major: 6, minor: 0)))
 }
 
 nonisolated func pickerCustom(

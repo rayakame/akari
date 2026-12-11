@@ -127,7 +127,9 @@ Voice, notifications and settings come later.
   button per section and lights the one at the grid's top, `EmojiGridView` lays out
   `EmojiGridLayout` with views only for the cells that show (`EmojiGlyphView` for Unicode, an
   `ImageLayerView` for custom emoji), the selection, the headers and the pinned one, and
-  `EmojiFooterView` names the selected emoji. `EmojiPickerRenders` draws it at 2x with
+  `EmojiFooterView` names the selected emoji. `SkinToneButton`, right of the field, opens
+  `SkinToneListView` over itself, with a `ToneShield` under it for a press elsewhere; the field
+  hands it the keys while it is open. `EmojiPickerRenders` draws it at 2x with
   `TEST_RUNNER_AKARI_RENDERS=1`.
 - **History:** older pages load before the top is reached and newer ones near the bottom while
   older messages are shown; the text being read never moves when a page lands, an edit

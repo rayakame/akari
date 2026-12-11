@@ -364,7 +364,7 @@ struct TagEmojiView: View {
         case .unicode(let text):
             Text(text)
                 .font(.system(size: size))
-        case .custom(_, let key):
+        case .custom(_, _, _, let key):
             RemoteImage(key: key, place: .emoji, fit: .contain)
                 .frame(width: size, height: size)
         }

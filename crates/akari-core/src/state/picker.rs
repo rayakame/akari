@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use super::reactions::ReactionEmoji;
 use super::types::GuildEmoji;
-use crate::emoji::{EmojiVersion, Match, Query, UnicodeEmoji, searchable};
+use crate::emoji::{EmojiVersion, Match, Query, SkinTone, UnicodeEmoji, searchable};
 use crate::model::{EmojiId, GuildId};
 
 /// The most recently used reactions the account keeps, as Discord's client keeps 42 frequently
@@ -46,6 +46,11 @@ impl EmojiAccess {
     // Discord's picker leaves these out where they apply, and shows the rest dimmed.
     pub(crate) fn listed(self) -> bool {
         !matches!(self, Self::External | Self::RoleLocked)
+    }
+
+    // Frequently Used and search also omit unavailable emoji.
+    pub(crate) fn offered(self) -> bool {
+        matches!(self, Self::Usable | Self::NitroLocked)
     }
 }
 
@@ -89,9 +94,18 @@ impl PickerEmoji {
         }
     }
 
+    /// The emoji in the user's skin tone: a Unicode emoji of one person in `tone`, anything
+    /// else as it is.
+    pub fn with_skin_tone(&self, tone: SkinTone) -> Self {
+        match self {
+            Self::Unicode(emoji) => Self::Unicode(emoji.with_skin_tone(tone)),
+            Self::Custom(_) => self.clone(),
+        }
+    }
+
     /// The emoji [`Account::react`](crate::Account::react) takes for it: a Unicode emoji as it
-    /// is (Akari has no default skin tone), ©, ®, ™, ⚧ and 👁‍🗨 without U+FE0F as Discord's
-    /// client sends them, a custom one by its ID with its name.
+    /// is (in the user's tone after [`with_skin_tone`](Self::with_skin_tone)), ©, ®, ™, ⚧ and
+    /// 👁‍🗨 without U+FE0F as Discord's client sends them, a custom one by its ID with its name.
     pub fn reaction(&self) -> ReactionEmoji {
         match self {
             Self::Unicode(emoji) if SENT_WITHOUT_SELECTOR.contains(&emoji.as_str()) => {
@@ -105,6 +119,20 @@ impl PickerEmoji {
             ),
         }
     }
+}
+
+// The user's skin tone pick until Discord has it, and the one on its way. Never cached.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ToneWish {
+    pub(crate) wanted: Option<SkinTone>,
+    pub(crate) sending: Option<SkinTone>,
+}
+
+// A skin tone write: the tone, and the settings proto that carries it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ToneAsk {
+    pub(crate) tone: SkinTone,
+    pub(crate) settings: String,
 }
 
 // Where a match comes from: the channel's server, Unicode, then the user's other servers.

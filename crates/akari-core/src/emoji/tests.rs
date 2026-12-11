@@ -50,8 +50,8 @@ fn skin_toned_variants_arent_listed() {
 
     assert!(all.iter().any(|emoji| emoji.as_str() == "👍"));
     assert!(!all.iter().any(|emoji| emoji.as_str() == "👍🏽"));
-    assert!(emoji("👍").has_skin_tones());
-    assert!(!emoji("😀").has_skin_tones());
+    assert!(emoji("👍").takes_skin_tone());
+    assert!(!emoji("😀").takes_skin_tone());
 }
 
 // A host leaves out what its font can't draw: emoji newer than the version it gives.
@@ -167,6 +167,23 @@ fn a_shortcode_is_the_shown_name_of_one_emoji() {
         "⚠",
     ] {
         assert_eq!(shortcode(text), None, "{text:?}");
+    }
+}
+
+#[test]
+fn a_reaction_shortcode_matches_unqualified_unicode_reactions() {
+    for (text, name) in [
+        ("👍", "thumbsup"),
+        ("🇦", "regional_indicator_a"),
+        ("⚧", "transgender_symbol"),
+        ("👁\u{200d}🗨", "eye_speech_bubble"),
+        ("❤", "heart"),
+        ("✔", "heavy_check_mark"),
+    ] {
+        assert_eq!(reaction_shortcode(text).as_deref(), Some(name), "{text:?}");
+    }
+    for text in ["a", "", "©", "©\u{fe0f}", "®", "™", "😀😀"] {
+        assert_eq!(reaction_shortcode(text), None, "{text:?}");
     }
 }
 
@@ -298,7 +315,11 @@ fn the_worked_out_names_rank_as_the_names_themselves() {
         "smile",
         "heart eyes",
         "hearteyes",
+        "+",
         "+1",
+        "-",
+        "-1",
+        "1",
         "flag: germany",
         "flag_de",
         "slight_smile",
@@ -317,6 +338,146 @@ fn the_worked_out_names_rank_as_the_names_themselves() {
                 .filter_map(|name| query.rank(&name))
                 .min();
             assert_eq!(query.rank_unicode(names), one_by_one, "{typed} {emoji:?}");
+        }
+    }
+}
+
+#[test]
+fn signed_shortcodes_match_without_flooding_or_false_exact_matches() {
+    let rank = |query: &str, key: &str| Query::new(query).and_then(|query| query.rank(key));
+
+    assert!(Query::new("?").is_none());
+    assert_eq!(rank("+", "+1"), Some(Match::Prefix));
+    assert_eq!(rank("+", "heart_eyes"), None);
+    assert_eq!(rank("+1", "+1"), Some(Match::Exact));
+    assert_eq!(rank("+1", "100"), None);
+    assert_eq!(rank("+1", "-1"), None);
+    assert_eq!(rank("-", "-1"), Some(Match::Prefix));
+    assert_eq!(rank("-", "heart_eyes"), None);
+    assert_eq!(rank("-1", "-1"), Some(Match::Exact));
+    assert_eq!(rank("-1", "100"), None);
+    assert_eq!(rank("-1", "+1"), None);
+    assert_eq!(rank("1", "-1"), Some(Match::Contains));
+    assert_eq!(rank("1", "+1"), Some(Match::Contains));
+    assert_eq!(rank("blob-w", "blob_wave"), Some(Match::Prefix));
+    assert_eq!(rank("man-frowning", "man_frowning"), Some(Match::Exact));
+}
+
+#[test]
+fn rank_into_finds_a_prefix_among_repeated_words_and_reuses_its_buffer() {
+    let key = "a_".repeat(5_000);
+    let miss = format!("{}b", "a".repeat(2_500));
+    let hit = format!("{}a", "a".repeat(2_500));
+    let mut bare_buf = String::new();
+
+    let miss_query = Query::new(&miss).unwrap();
+    assert_eq!(miss_query.rank_into(&key, &mut bare_buf), None);
+
+    let hit_query = Query::new(&hit).unwrap();
+    assert_eq!(
+        hit_query.rank_into(&key, &mut bare_buf),
+        Some(Match::Prefix)
+    );
+    assert_eq!(hit_query.rank_into("heart_eyes", &mut bare_buf), None);
+
+    let reused = Query::new("hearteyes").unwrap();
+    assert_eq!(
+        reused.rank_into("heart_eyes", &mut bare_buf),
+        Some(Match::Exact)
+    );
+}
+
+#[test]
+fn leading_and_trailing_separators_preserve_match_tiers() {
+    let rank = |query: &str, key: &str| Query::new(query).and_then(|query| query.rank(key));
+
+    for key in [
+        "_heart_eyes",
+        "heart_eyes_",
+        "___heart_eyes___",
+        "__heart__eyes__",
+    ] {
+        assert_eq!(rank("hearteyes", key), Some(Match::Exact), "{key}");
+        assert_eq!(rank("hearte", key), Some(Match::Prefix), "{key}");
+        assert_eq!(rank("eyes", key), Some(Match::WordPrefix), "{key}");
+        assert_eq!(rank("rtey", key), Some(Match::Contains), "{key}");
+    }
+}
+
+#[test]
+fn a_skin_tone_is_its_modifier_and_back() {
+    let modifiers: Vec<&str> = SkinTone::ALL.iter().map(|tone| tone.modifier()).collect();
+    assert_eq!(
+        modifiers,
+        [
+            "",
+            "\u{1f3fb}",
+            "\u{1f3fc}",
+            "\u{1f3fd}",
+            "\u{1f3fe}",
+            "\u{1f3ff}"
+        ]
+    );
+    for tone in SkinTone::ALL {
+        assert_eq!(SkinTone::from_modifier(tone.modifier()), Some(tone));
+    }
+    assert_eq!(SkinTone::from_modifier("x"), None);
+    assert_eq!(SkinTone::from_modifier("\u{1f3fb}\u{1f3fb}"), None);
+    assert_eq!(SkinTone::default(), SkinTone::Default);
+}
+
+#[test]
+fn an_emoji_that_takes_a_tone_comes_in_it() {
+    let medium = SkinTone::Medium;
+
+    assert_eq!(emoji("👍").with_skin_tone(medium).as_str(), "👍🏽");
+    assert_eq!(emoji("✋").with_skin_tone(medium).as_str(), "✋🏽");
+    // The toned form of a text-default emoji has no variation selector.
+    assert_eq!(emoji("☝\u{fe0f}").with_skin_tone(medium).as_str(), "☝🏽");
+    assert_eq!(
+        emoji("🏌\u{fe0f}\u{200d}♂\u{fe0f}")
+            .with_skin_tone(medium)
+            .as_str(),
+        "🏌🏽\u{200d}♂\u{fe0f}"
+    );
+    assert_eq!(emoji("👍🏽").with_skin_tone(SkinTone::Default).as_str(), "👍");
+    assert_eq!(emoji("👍🏽").with_skin_tone(SkinTone::Dark).as_str(), "👍🏿");
+}
+
+// As in Discord's picker: two-person emoji keep their default form, whatever the tone.
+#[test]
+fn two_person_emoji_and_toneless_ones_stay_as_they_are() {
+    for text in ["🤝", "🧑\u{200d}🤝\u{200d}🧑", "👫", "💏", "😀", "🇩🇪"] {
+        let found = emoji(text);
+        assert!(!found.takes_skin_tone(), "{text}");
+        assert_eq!(found.with_skin_tone(SkinTone::Dark), found, "{text}");
+    }
+}
+
+// Older emoji got their tones by Emoji 4.0, which every host's font draws.
+#[test]
+fn every_one_person_emoji_has_its_five_tones_named_after_it() {
+    let listed = listed(EmojiVersion::NEWEST);
+    let toned: Vec<UnicodeEmoji> = listed
+        .iter()
+        .copied()
+        .filter(|emoji| emoji.takes_skin_tone())
+        .collect();
+    let two_people = listed
+        .iter()
+        .filter(|emoji| emoji.0.skin_tones().is_some() && !emoji.takes_skin_tone())
+        .count();
+
+    assert_eq!(toned.len(), 313);
+    assert_eq!(two_people, 19);
+    for base in toned {
+        for (number, tone) in SkinTone::ALL.into_iter().enumerate().skip(1) {
+            let form = base.with_skin_tone(tone);
+            assert_ne!(form, base);
+            assert_eq!(form.default_tone(), base);
+            assert_eq!(form.name(), format!("{}_tone{number}", base.name()));
+            let dated = base.version().max(EmojiVersion::new(4, 0));
+            assert!(form.version() <= dated, "{}", form.as_str());
         }
     }
 }

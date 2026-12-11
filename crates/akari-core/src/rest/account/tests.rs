@@ -674,6 +674,52 @@ async fn an_ack_hands_a_502_back_instead_of_retrying_it() {
     assert_eq!(requests(&server).await.len(), 1);
 }
 
+const SETTINGS_PROTO: &str = "/api/v9/users/@me/settings-proto/1";
+
+// Only `settings`: the official client adds `required_data_version` to replay an offline edit.
+#[tokio::test]
+async fn a_settings_write_patches_the_proto_alone() {
+    let server = MockServer::start().await;
+    Mock::given(method("PATCH"))
+        .and(path(SETTINGS_PROTO))
+        .and(header("authorization", TOKEN))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"settings": "MgA="})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    rest(&server)
+        .await
+        .patch_settings_proto(1, "MgIKAA==")
+        .await
+        .unwrap();
+
+    let sent: Value = requests(&server).await[0].body_json().unwrap();
+    assert_eq!(sent, json!({"settings": "MgIKAA=="}));
+}
+
+#[tokio::test]
+async fn a_settings_write_waits_out_a_429() {
+    let server = MockServer::start().await;
+    Mock::given(path(SETTINGS_PROTO))
+        .respond_with(rate_limited(Some(0.05)))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(path(SETTINGS_PROTO))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"settings": ""})))
+        .mount(&server)
+        .await;
+
+    rest(&server)
+        .await
+        .patch_settings_proto(1, "MgA=")
+        .await
+        .unwrap();
+
+    assert_eq!(requests(&server).await.len(), 2);
+}
+
 #[test]
 fn a_deleted_reply_target_is_logged_as_its_own_kind() {
     assert_eq!(

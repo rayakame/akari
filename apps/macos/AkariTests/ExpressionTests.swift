@@ -304,7 +304,8 @@ final class ExpressionTests {
         let account = ReactionsAccount([], people: [:])
         actions.picking = ReactionsModel(store: account.reactionsStore, account: account)
         actions.bars[1] = ([.addReaction, .more], [.addReaction, .more])
-        list.controller.emojiPicker.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil })
+        list.controller.emojiPicker.windows.focus = WindowFocus(
+            makeKey: { _ in }, keyWindow: { nil }, notifications: list.notifications)
         show("hi <:wave:5> there")
         let view = try text()
         list.pointer.location = try point(at: 3, in: view)

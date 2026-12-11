@@ -23,6 +23,7 @@ final class CallLog: Sendable {
         case joinThread(ChannelId, ThreadLocation)
         case leaveThread(ChannelId, ThreadLocation)
         case markUnread(ChannelId, MessageId)
+        case setSkinTone(SkinTone)
         // The emoji as the path names it: itself, or `name:id`.
         case react(ChannelId, MessageId, String, ReactionLocation)
         case unreact(ChannelId, MessageId, String, ReactionLocation)
@@ -50,6 +51,7 @@ final class CallLog: Sendable {
         case serverList
         case guildSettings(GuildId?)
         case displaySettings
+        case skinTone
         case mutedChannels([ChannelId])
         case guild(GuildId)
         case unavailableGuildIds

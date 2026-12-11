@@ -1521,6 +1521,12 @@ impl Account {
             scan_timing,
             unauthorized.clone(),
         ));
+        runtime.spawn(settings::run_skin_tone_writes(
+            shared.store.clone(),
+            shared.rest.clone(),
+            shared.store.subscribe(),
+            unauthorized.clone(),
+        ));
         runtime.spawn(previews::run_post_data(
             shared.store.clone(),
             shared.rest.clone(),
@@ -2368,6 +2374,7 @@ mod expressions;
 mod previews;
 mod reactions;
 mod scans;
+mod settings;
 
 #[cfg(test)]
 mod tests;

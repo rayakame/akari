@@ -488,6 +488,29 @@ final class EmojiPickerTests {
     }
 
     @Test
+    func clearingAnUnansweredSearchAfterEmojiChangedShowsFreshBrowsingSections() async throws {
+        let held = store.holdSearch("w")
+        let picker = try picker()
+        picker.search("w")
+
+        store.update { state in
+            state.emojiSections[id(11)]?[0].emojis.insert(customEmoji(6, "new"), at: 0)
+        }
+        reactions.apply(EventBatch([.guildEmojisChanged(guildId: id(1))]))
+        changes = []
+
+        picker.search("")
+        #expect(picker.sections[1].items.map(\.name) == [":new:", ":wave:", ":cat:", ":gone:"])
+        #expect(changes == [.sections(fromTop: true)])
+
+        // Subsequent blank keystrokes do not re-emit section changes.
+        changes = []
+        picker.search(" ")
+        #expect(changes.isEmpty)
+        held.fire()
+    }
+
+    @Test
     func aNewSearchSelectsItsFirstResultAndEndingItTheFirstEmoji() async throws {
         store.update { $0.emojiSearch = { _ in [pickerEmoji(7, "wave"), pickerEmoji("👋"), pickerEmoji("🌊")] } }
         let picker = try picker()
@@ -611,6 +634,31 @@ final class EmojiPickerTests {
         #expect(picker.isOpen)
         #expect(picker.selected?.glyph == "🚒")
         #expect(picker.reacting == nil)
+    }
+
+    @Test
+    func aWaitingShiftPickWaitsForTheCurrentQueryAndKeepsThePickerOpen() async throws {
+        store.update {
+            $0.emojiSearch = { query in [pickerEmoji(query == "fire" ? "🔥" : "🐸")] }
+        }
+        let first = store.holdSearch("f")
+        let second = store.holdSearch("fire")
+        let model = try picker()
+        model.search("f")
+        model.search("fire")
+        #expect(model.pick(keepOpen: true))
+
+        first.fire()
+        try await eventually { model.answersHandled == 1 }
+        #expect(model.isOpen)
+        #expect(model.reacting == nil)
+        #expect(!calls.contains { if case .react = $0 { true } else { false } })
+
+        second.fire()
+        try await eventually { model.answersHandled == 2 }
+        await model.reacting?.value
+        #expect(model.isOpen)
+        #expect(calls.last == .react(here, it, "🔥", .picker))
     }
 
     @Test
@@ -907,6 +955,19 @@ final class EmojiPickerTests {
     }
 
     @Test
+    func removingTheLastEmojiInASectionClampsSelectionToTheNewEnd() throws {
+        let picker = try picker()
+        let last = picker.sections[1].items.count - 1
+        picker.select(at(1, last))
+        store.update { $0.emojiSections[id(11)]?[0].emojis.removeLast() }
+
+        reactions.apply(EventBatch([.guildEmojisChanged(guildId: id(1))]))
+
+        #expect(picker.selection == at(1, last - 1))
+        #expect(picker.selected?.name == ":cat:")
+    }
+
+    @Test
     func aChangeWhileSearchingKeepsTheSelectionAndTheScroll() async throws {
         store.update { $0.emojiSearch = { _ in [pickerEmoji(7, "wave"), pickerEmoji("👋")] } }
         let picker = try picker()
@@ -945,6 +1006,30 @@ final class EmojiPickerTests {
     }
 
     @Test
+    func aChangeWhileANewQueryIsInFlightStillResetsTheScrollForTheNewQuery() async throws {
+        store.update { $0.emojiSearch = { _ in [pickerEmoji("🌊")] } }
+        let model = try picker()
+        model.search("w")
+        try await eventually { model.sections.first?.kind == .results }
+        let first = store.holdSearch("wa")
+        model.search("wa")
+        try await eventually {
+            calls.contains(.searchEmoji(here, "wa", EmojiCatalog.newest, limit: EmojiPickerModel.searchLimit))
+        }
+        let refresh = store.holdSearch("wa")
+        refresh.fire()
+        store.update { $0.emojiSections[id(11)]?[0].emojis.insert(customEmoji(6, "new"), at: 0) }
+        changes = []
+
+        reactions.apply(EventBatch([.guildEmojisChanged(guildId: id(1))]))
+        try await eventually { model.answersHandled == 2 }
+        first.fire()
+        try await eventually { model.answersHandled == 3 }
+
+        #expect(changes == [.sections(fromTop: true)])
+    }
+
+    @Test
     func aServerWithoutAnyEmojiLeftLeavesTheSelectionOnTheFirst() throws {
         let picker = try picker()
         picker.select(at(2, 1))
@@ -954,5 +1039,469 @@ final class EmojiPickerTests {
 
         #expect(picker.sections.map(\.kind).prefix(3) == [.recent, .server(id(1)), .unicode(.smileysAndEmotion)])
         #expect(picker.selection == at(0, 0))
+    }
+
+    @Test
+    func renamingACustomEmojiUpdatesItsNameInFrequentlyUsed() throws {
+        store.update { state in
+            state.recentReactions[id(11)] = [pickerEmoji(7, "wave")]
+        }
+        let model = try picker()
+        #expect(model.sections[0].items.first?.name == ":wave:")
+        #expect(model.sections[1].items.first?.name == ":wave:")
+
+        store.update { state in
+            state.emojiSections[id(11)]?[0].emojis[0].name = "greet"
+        }
+        reactions.apply(EventBatch([.guildEmojisChanged(guildId: id(1))]))
+
+        #expect(model.sections[1].items.first?.name == ":greet:")
+        #expect(model.sections[0].items.first?.name == ":greet:")
+    }
+
+    @Test
+    func pickerClosesWhenItsMessageLeavesTheList() throws {
+        store.update { state in
+            state.show(message(100, in: 11), message(200, in: 11))
+            state.windows[id(11)] = window([100])
+        }
+        let list = MessageListModel(channelId: here, userId: id(1), account: account, store: store)
+        let first = try #require(list.rows.first)
+        let model = try #require(list.reactions.openPicker(for: first, from: .picker))
+        #expect(model.isOpen)
+
+        store.update { $0.windows[id(11)] = window([200]) }
+        list.apply(EventBatch([.messagesCleared(channelId: here)]))
+
+        #expect(!model.isOpen)
+        #expect(list.reactions.picker == nil)
+    }
+
+    @Test
+    func forumToolbarPickerStaysOpenWhenItsMessageLeavesTheList() throws {
+        store.update { state in
+            state.show(message(100, in: 11), message(200, in: 11))
+            state.windows[id(11)] = window([100])
+        }
+        let list = MessageListModel(channelId: here, userId: id(1), account: account, store: store)
+        let first = try #require(list.rows.first)
+        let model = try #require(list.reactions.openPicker(for: first, from: .forumToolbar))
+        #expect(model.isOpen)
+
+        store.update { $0.windows[id(11)] = window([200]) }
+        list.apply(EventBatch([.messagesCleared(channelId: here)]))
+
+        #expect(model.isOpen)
+        #expect(list.reactions.picker === model)
+    }
+
+    @Test
+    func forumToolbarPickerClosesWhenWindowRefreshRemovesUnreactableFirstMessage() throws {
+        store.update { state in
+            state.show(message(100, in: 11), message(200, in: 11))
+            state.windows[id(11)] = window([100])
+        }
+        let list = MessageListModel(channelId: here, userId: id(1), account: account, store: store)
+        let first = try #require(list.rows.first)
+        let model = try #require(list.reactions.openPicker(for: first, from: .forumToolbar))
+        #expect(model.isOpen)
+
+        store.update { state in
+            state.windows[id(11)] = window([200])
+            state.allow(reacting(react: false), message: 100, in: 11)
+        }
+        list.apply(
+            EventBatch([
+                .messagesCleared(channelId: here),
+                .messagesLoaded(channelId: here, first: id(200), last: id(200)),
+            ]))
+
+        #expect(!model.isOpen)
+        #expect(list.reactions.picker == nil)
+    }
+
+    @Test
+    func forumToolbarPickerClosesWhenPostPreviewDisappearsAfterEviction() throws {
+        store.update { state in
+            state.show(message(100, in: 11))
+            state.windows[id(11)] = window([100])
+        }
+        let list = MessageListModel(channelId: here, userId: id(1), account: account, store: store)
+        let first = try #require(list.rows.first)
+        let model = try #require(list.reactions.openPicker(for: first, from: .forumToolbar))
+        #expect(model.isOpen)
+
+        // Evicted window while a post preview still backs the first message keeps the picker open.
+        store.update { $0.windows[id(11)] = nil }
+        list.apply(EventBatch([.messagesCleared(channelId: here)]))
+        #expect(model.isOpen)
+
+        // Once the backing preview goes away, the forum toolbar picker must close.
+        store.update { $0.allow(reacting(react: false), message: 100, in: 11) }
+        list.apply(EventBatch([.postPreviewChanged(postId: here)]))
+
+        #expect(!model.isOpen)
+        #expect(list.reactions.picker == nil)
+    }
+
+    @Test
+    func retiringTheListClosesItsOpenPicker() throws {
+        store.update { state in
+            state.show(message(100, in: 11))
+            state.windows[id(11)] = window([100])
+        }
+        let list = MessageListModel(channelId: here, userId: id(1), account: account, store: store)
+        let first = try #require(list.rows.first)
+        let model = try #require(list.reactions.openPicker(for: first, from: .message))
+        var closed = 0
+        let previousClose = model.onClose
+        model.onClose = {
+            closed += 1
+            previousClose()
+        }
+        #expect(model.isOpen)
+
+        list.retire()
+
+        #expect(!model.isOpen)
+        #expect(closed == 1)
+        #expect(list.reactions.picker == nil)
+    }
+
+    @Test
+    func retiringTheListCancelsArmedReactionTooltipHover() async throws {
+        store.update { state in
+            state.show(message(100, in: 11))
+            state.windows[id(11)] = window([100])
+            state.reactions[id(100)] = [reaction("👍", 1)]
+        }
+        let list = MessageListModel(channelId: here, userId: id(1), account: account, store: store)
+        let entered = AsyncQueue<Void>()
+        let gate = AsyncQueue<Void>()
+        let cancelled = Locked(false)
+        list.reactions.wait = { _ in
+            entered.send(())
+            await withTaskCancellationHandler {
+                _ = await gate.next()
+            } onCancel: {
+                cancelled.withLock { $0 = true }
+            }
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+        }
+        let first = try #require(list.rows.first)
+        let pill = try #require(first.reactions?.pills.first)
+
+        list.reactions.pointerEntered(pill, on: first)
+        _ = await entered.next()
+
+        list.retire()
+        #expect(cancelled.withLock { $0 })
+
+        gate.send(())
+        await Task.yield()
+        #expect(!calls.contains { if case .reactors = $0 { true } else { false } })
+    }
+
+    @Test(arguments: [
+        StoreEvent.channelUpdated(channelId: id(11), guildId: id(1)),
+        .guildUpdated(guildId: id(1)),
+        .currentMemberUpdated(guildId: id(1)),
+        .serverListChanged,
+        .currentUserUpdated,
+        .ready,
+    ])
+    func losingReactionPermissionClosesThePicker(event: StoreEvent) throws {
+        store.update { state in
+            state.show(message(100, in: 11))
+            state.windows[id(11)] = window([100])
+        }
+        let list = MessageListModel(channelId: here, userId: id(1), account: account, store: store)
+        let first = try #require(list.rows.first)
+        let model = try #require(list.reactions.openPicker(for: first, from: .message))
+        #expect(model.isOpen)
+
+        store.update { $0.allow(reacting(react: false), message: 100, in: 11) }
+        list.apply(EventBatch([event]))
+
+        #expect(!model.isOpen)
+        #expect(list.reactions.picker == nil)
+    }
+
+    @Test
+    func losingReactionPermissionOnAThreadsParentClosesThePicker() throws {
+        store.update { state in
+            state.channels[id(13)] = thread(13, in: 11)
+            state.allow(reacting(), message: 100, in: 13)
+            state.emojiSections[id(13)] = state.emojiSections[id(11)]
+            state.show(message(100, in: 13))
+            state.windows[id(13)] = window([100])
+        }
+        let list = MessageListModel(channelId: id(13), userId: id(1), account: account, store: store)
+        let first = try #require(list.rows.first)
+        let model = try #require(list.reactions.openPicker(for: first, from: .message))
+        #expect(model.isOpen)
+
+        store.update { $0.allow(reacting(react: false), message: 100, in: 13) }
+        list.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+
+        #expect(!model.isOpen)
+        #expect(list.reactions.picker == nil)
+    }
+
+    @Test
+    func footerDetailNamesTheServerAndFollowsARename() throws {
+        let picker = try picker()
+        let homeItem = try #require(picker.sections[1].items.first)
+        let otherItem = try #require(picker.sections[2].items.last)
+
+        #expect(picker.detail(of: homeItem) == "Home")
+        #expect(picker.detail(of: otherItem) == "Other")
+
+        store.update { $0.add(guild(1, name: "Renamed")) }
+        reactions.apply(EventBatch([.guildUpdated(guildId: id(1))]))
+        #expect(picker.detail(of: homeItem) == "Renamed")
+    }
+
+    @Test
+    func waitingPickIgnoresStaleAnswerWhenSameQueryRefreshIsInFlight() async throws {
+        let count = Locked(0)
+        store.update { state in
+            state.emojiSearch = { _ in
+                let n = count.withLock {
+                    $0 += 1
+                    return $0
+                }
+                return [pickerEmoji(n == 1 ? "🌊" : "🔥")]
+            }
+        }
+        let model = try picker()
+        let first = store.holdSearch("wa")
+        model.search("wa")
+        try await eventually {
+            calls.contains(.searchEmoji(here, "wa", EmojiCatalog.newest, limit: EmojiPickerModel.searchLimit))
+        }
+
+        // A live emoji update starts a newer search for the exact same query "wa".
+        let second = store.holdSearch("wa")
+        store.update { $0.emojiSections[id(11)]?[0].emojis.insert(customEmoji(6, "new"), at: 0) }
+        reactions.apply(EventBatch([.guildEmojisChanged(guildId: id(1))]))
+
+        // Return while both are in flight queues a pick for the latest search.
+        #expect(model.pick(keepOpen: false))
+        #expect(model.isOpen)
+
+        // The stale first search answers first: it must NOT fire waitingPick on "🌊".
+        first.fire()
+        try await eventually { model.answersHandled == 1 }
+        #expect(model.isOpen)
+        #expect(model.selected?.glyph == "🌊")
+        #expect(calls.filter { if case .react = $0 { true } else { false } }.isEmpty)
+
+        // The newer refresh answers: now waitingPick fires with "🔥" and closes.
+        second.fire()
+        try await eventually { !model.isOpen }
+        try await eventually { calls.contains(.react(here, it, "🔥", .picker)) }
+    }
+
+    @Test
+    func ageGateBlocksOpeningPickerAndClosesOpenPicker() async throws {
+        store.update { $0.ageGates[here] = .ask(server: false) }
+        #expect(reactions.openPicker(for: row(), from: .picker) == nil)
+        store.update { $0.ageGates[here] = .tooYoung(server: true) }
+        #expect(reactions.openPicker(for: row(), from: .picker) == nil)
+
+        store.update { $0.ageGates[here] = .open }
+        let model = try picker()
+        let held = store.holdSearch("wa")
+        model.search("wa")
+        try await eventually {
+            calls.contains(.searchEmoji(here, "wa", EmojiCatalog.newest, limit: EmojiPickerModel.searchLimit))
+        }
+        #expect(model.pick(keepOpen: false))
+        #expect(model.isOpen)
+
+        store.update { $0.ageGates[here] = .ask(server: false) }
+        reactions.apply(EventBatch([.channelUpdated(channelId: here, guildId: id(1))]))
+        #expect(!model.isOpen)
+        #expect(reactions.picker == nil)
+
+        held.fire()
+        await Task.yield()
+        #expect(calls.filter { if case .react = $0 { true } else { false } }.isEmpty)
+
+        // Guild-level and age-gate-event activations close the picker too.
+        store.update { $0.ageGates[here] = .open }
+        let second = try picker()
+        store.update { $0.ageGates[here] = .ask(server: true) }
+        reactions.apply(EventBatch([.guildUpdated(guildId: id(1))]))
+        #expect(!second.isOpen)
+
+        store.update { $0.ageGates[here] = .open }
+        let third = try picker()
+        store.update { $0.ageGates[here] = .tooYoung(server: true) }
+        reactions.apply(EventBatch([.ageGateChanged(guildId: id(1))]))
+        #expect(!third.isOpen)
+    }
+
+    // MARK: Skin tone
+
+    func section(_ picker: EmojiPickerModel, _ group: EmojiGroup) throws -> EmojiPickerModel.Section {
+        try #require(picker.sections.first { $0.kind == .unicode(group) })
+    }
+
+    @Test
+    func emojiOfOnePersonShowInTheTonesFormEverywhereElseAsTheyAre() async throws {
+        store.update { state in
+            state.skinTone = .medium
+            state.recentReactions[id(11)] = ["👍", "🤝", "😀"].map(pickerEmoji)
+            state.emojiSearch = { _ in [pickerEmoji("👍")] }
+        }
+        let picker = try picker()
+        let people = try section(picker, .peopleAndBody).items
+
+        #expect(picker.skinTone == .medium)
+        #expect(picker.sections[0].items.map(\.glyph) == ["👍🏽", "🤝", "😀"])
+        #expect(people.first { $0.name == ":thumbsup:" }?.glyph == "👍🏽")
+        #expect(people.first { $0.name == ":handshake:" }?.glyph == "🤝")
+        #expect(picker.sections[1].items[0].glyph == nil)
+        #expect(picker.sections[0].items[0].spokenName == "thumbsup")
+
+        picker.search("thumbs")
+        try await eventually { picker.sections.first?.kind == .results }
+        #expect(picker.sections[0].items.first?.glyph == "👍🏽")
+    }
+
+    @Test
+    func aPickReactsInTheTone() async throws {
+        store.update { state in
+            state.skinTone = .dark
+            state.recentReactions[id(11)] = ["👍", "🤝"].map(pickerEmoji)
+        }
+        let picker = try picker()
+
+        #expect(picker.pick(at(0, 0), keepOpen: true))
+        #expect(picker.pick(at(0, 1), keepOpen: true))
+
+        try await eventually {
+            self.calls == [.react(self.here, self.it, "👍🏿", .picker), .react(self.here, self.it, "🤝", .picker)]
+        }
+    }
+
+    @Test
+    func theToneListStartsWithTheCurrentToneThenTheOfficialOrder() throws {
+        store.update { $0.skinTone = .medium }
+        let picker = try picker()
+
+        #expect(picker.toneChoices.map(\.tone) == [.medium, .default, .light, .mediumLight, .mediumDark, .dark])
+        #expect(picker.toneChoices.map(\.glyph) == ["👏🏽", "👏", "👏🏻", "👏🏼", "👏🏾", "👏🏿"])
+        #expect(
+            picker.toneChoices.map(\.label) == [
+                "Medium skin tone", "None", "Light skin tone", "Medium-light skin tone",
+                "Medium dark skin tone", "Dark skin tone",
+            ])
+        #expect(picker.toneGlyph == "👏🏽")
+        #expect(picker.toneButtonLabel == "Select emoji skin tone, Medium skin tone")
+        #expect(!picker.isChoosingTone)
+        #expect(EmojiPickerModel.ToneChoice.label(of: .default) == "None")
+    }
+
+    @Test
+    func choosingAToneSavesItShowsItAndClosesTheList() throws {
+        let picker = try picker()
+
+        picker.openTones()
+        #expect(picker.isChoosingTone)
+        #expect(picker.toneHighlight == 0)
+        #expect(changes == [.tones])
+
+        changes = []
+        picker.chooseTone(.dark)
+
+        #expect(!picker.isChoosingTone)
+        #expect(picker.skinTone == .dark)
+        #expect(picker.toneGlyph == "👏🏿")
+        #expect(picker.toneButtonLabel == "Select emoji skin tone, Dark skin tone")
+        #expect(calls == [.setSkinTone(.dark)])
+        #expect(changes == [.sections(fromTop: false), .tones])
+        #expect(try section(picker, .peopleAndBody).items.first { $0.name == ":thumbsup:" }?.glyph == "👍🏿")
+
+        changes = []
+        picker.openTones()
+        picker.chooseTone(.dark)
+        #expect(calls == [.setSkinTone(.dark)])
+        #expect(changes == [.tones, .tones])
+        #expect(!picker.isChoosingTone)
+    }
+
+    @Test
+    func theSelectionStaysAcrossAToneChange() throws {
+        let picker = try picker()
+        picker.select(at(4, 3))
+        let selected = picker.selected?.id
+
+        picker.chooseTone(.light)
+
+        #expect(picker.selection == at(4, 3))
+        #expect(picker.selected?.id == selected)
+    }
+
+    @Test
+    func upAndDownMoveTheListsHighlightAndReturnChoosesIt() throws {
+        let picker = try picker()
+        picker.openTones()
+
+        picker.moveTone(.up)
+        #expect(picker.toneHighlight == 0)
+        picker.moveTone(.down)
+        picker.moveTone(.down)
+        #expect(picker.toneHighlight == 2)
+        picker.moveTone(.left)
+        picker.moveTone(.right)
+        #expect(picker.toneHighlight == 2)
+        for _ in 0..<6 {
+            picker.moveTone(.down)
+        }
+        #expect(picker.toneHighlight == 5)
+        picker.moveTone(.up)
+        picker.chooseHighlightedTone()
+
+        #expect(picker.skinTone == .mediumDark)
+        #expect(calls == [.setSkinTone(.mediumDark)])
+        #expect(picker.selection == at(0, 0))
+    }
+
+    @Test
+    func typingOrClosingTheListLeavesTheTone() throws {
+        let picker = try picker()
+
+        picker.openTones()
+        picker.search("w")
+        #expect(!picker.isChoosingTone)
+
+        picker.openTones()
+        picker.closeTones()
+        #expect(!picker.isChoosingTone)
+        #expect(picker.toneHighlight == nil)
+        #expect(picker.skinTone == .default)
+        #expect(!calls.contains(.setSkinTone(.default)))
+    }
+
+    // Another device's pick, a refused one going back, a new session.
+    @Test
+    func theStoresToneShowsOnItsEvent() throws {
+        let picker = try picker()
+        store.update { $0.skinTone = .light }
+
+        reactions.apply(EventBatch([.skinToneChanged]))
+
+        #expect(picker.skinTone == .light)
+        #expect(changes == [.sections(fromTop: false), .tones])
+        #expect(try section(picker, .peopleAndBody).items.first { $0.name == ":thumbsup:" }?.glyph == "👍🏻")
+        changes = []
+        reactions.apply(EventBatch([.skinToneChanged]))
+        #expect(changes.isEmpty)
+        #expect(!calls.contains(.setSkinTone(.light)))
     }
 }

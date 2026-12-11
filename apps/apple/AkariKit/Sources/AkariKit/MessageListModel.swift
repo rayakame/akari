@@ -231,7 +231,8 @@ public final class MessageListModel {
     public private(set) var unreadBar: UnreadBar?
     /// Counts the jumps to the first unread message; on each the view scrolls the line to its top.
     public private(set) var unreadJumps = 0
-    /// Goes up with a batch that may change what the messages allow (their actions).
+    /// Goes up with a batch that may change what the messages allow (their actions) or the quick
+    /// reactions the bar offers (their servers, emoji and roles).
     public private(set) var actionsVersion = 0
     /// The last jump to a message that landed.
     public private(set) var messageJump: MessageJump?
@@ -260,6 +261,8 @@ public final class MessageListModel {
 
     @ObservationIgnored private let account: Account
     @ObservationIgnored private let store: Store
+    // The forum's default reaction is a custom emoji, offered or not.
+    @ObservationIgnored private var customDefaultReaction = false
     @ObservationIgnored private let userId: UserId
     // Taken when the list opens: the core acks the open channel at once, which would leave
     // nothing new to mark.
@@ -550,6 +553,8 @@ public final class MessageListModel {
     // A jump landing after the user left would reopen the channel in history, without its scroll.
     func retire() {
         retired = true
+        reactions.picker?.close()
+        reactions.pointerLeft()
         if aroundLoadRunning {
             account.supersedeAroundLoads(channelId: channelId)
         }
@@ -823,6 +828,8 @@ public final class MessageListModel {
         if justPlaced || batch.everythingChanged || namesChanged(batch) || guildDropped
             || batch.replyTargetsChanged[channelId] != nil
             || (guildId == nil && batch.channelsChanged[nil]?.contains(channelId) == true)
+            || !batch.emojisChanged.isEmpty || batch.guildListChanged
+            || !batch.membersChanged.isEmpty
         {
             actionsVersion += 1
         }
@@ -844,7 +851,11 @@ public final class MessageListModel {
         }
         if place == .forumPost {
             let first = MessageId(rawValue: channelId.rawValue)
-            if !wasPlaced || postBar == nil || everyRow
+            let customDefaultChanged =
+                customDefaultReaction
+                && (!batch.emojisChanged.isEmpty || batch.guildListChanged
+                    || !batch.membersChanged.isEmpty || !batch.guildsChanged.isEmpty)
+            if !wasPlaced || postBar == nil || everyRow || customDefaultChanged
                 || composerState != (composer.canSend, composer.locked)
                 || batch.windowsChanged.contains(channelId)
                 || updated.contains(first)
@@ -875,6 +886,7 @@ public final class MessageListModel {
             return
         }
         let forum = post.parentId.flatMap { store.channel(id: $0) }
+        customDefaultReaction = forum?.forum?.defaultReactionId != nil
         let first = MessageId(rawValue: channelId.rawValue)
         let loaded = rows.contains { $0.id == first }
         let allowed = loaded ? store.messageActions(channelId: channelId, messageId: first) : nil

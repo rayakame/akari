@@ -58,6 +58,45 @@ impl From<emoji::EmojiGroup> for EmojiGroup {
     }
 }
 
+/// The skin tone the picker applies to emoji of one person, which Discord keeps with the user's
+/// settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SkinTone {
+    /// Yellow: the emoji as listed.
+    Default,
+    Light,
+    MediumLight,
+    Medium,
+    MediumDark,
+    Dark,
+}
+
+impl From<SkinTone> for emoji::SkinTone {
+    fn from(tone: SkinTone) -> Self {
+        match tone {
+            SkinTone::Default => Self::Default,
+            SkinTone::Light => Self::Light,
+            SkinTone::MediumLight => Self::MediumLight,
+            SkinTone::Medium => Self::Medium,
+            SkinTone::MediumDark => Self::MediumDark,
+            SkinTone::Dark => Self::Dark,
+        }
+    }
+}
+
+impl From<emoji::SkinTone> for SkinTone {
+    fn from(tone: emoji::SkinTone) -> Self {
+        match tone {
+            emoji::SkinTone::Default => Self::Default,
+            emoji::SkinTone::Light => Self::Light,
+            emoji::SkinTone::MediumLight => Self::MediumLight,
+            emoji::SkinTone::Medium => Self::Medium,
+            emoji::SkinTone::MediumDark => Self::MediumDark,
+            emoji::SkinTone::Dark => Self::Dark,
+        }
+    }
+}
+
 /// A Unicode emoji as the picker shows it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct UnicodeEmoji {
@@ -70,8 +109,9 @@ pub struct UnicodeEmoji {
     /// Unicode's English name (`thumbs up`).
     pub cldr_name: String,
     pub group: EmojiGroup,
-    /// It comes in skin tones; the picker lists the default only.
-    pub skin_tones: bool,
+    /// Its forms in the five skin tones, light to dark, which the picker draws in the user's
+    /// tone; empty for an emoji the tone doesn't apply to (no person, or two).
+    pub skin_tones: Vec<String>,
     pub version: EmojiVersion,
 }
 
@@ -83,7 +123,14 @@ impl From<emoji::UnicodeEmoji> for UnicodeEmoji {
             shortcodes: emoji.shortcodes().map(str::to_owned).collect(),
             cldr_name: emoji.cldr_name().to_owned(),
             group: emoji.group().into(),
-            skin_tones: emoji.has_skin_tones(),
+            skin_tones: if emoji.takes_skin_tone() {
+                emoji::SkinTone::ALL[1..]
+                    .iter()
+                    .map(|tone| emoji.with_skin_tone(*tone).as_str().to_owned())
+                    .collect()
+            } else {
+                Vec::new()
+            },
             version: emoji.version().into(),
         }
     }
@@ -203,13 +250,23 @@ pub fn newest_emoji_version() -> EmojiVersion {
     emoji::EmojiVersion::NEWEST.into()
 }
 
-/// The emoji `Account.react` takes for a picked one: a Unicode emoji as it is (©, ®, ™, ⚧ and 👁‍🗨
-/// without U+FE0F, as Discord's client sends them), a custom one by its ID with its name.
+/// A Unicode reaction's name as tooltips, menus and the reactions window show it, without colons
+/// (`grinning`, `thumbsup_tone3`, `flag_de`), matching unqualified forms such as `⚧`, `👁‍🗨` and `❤`.
 #[uniffi::export]
-pub fn picker_reaction(emoji: PickerEmoji) -> ReactionEmoji {
+pub fn emoji_reaction_shortcode(emoji: String) -> Option<String> {
+    emoji::reaction_shortcode(&emoji)
+}
+
+/// The emoji `Account.react` takes for a picked one: a Unicode emoji in `tone` when it is of one
+/// person (its `skin_tones` form), else as it is (©, ®, ™, ⚧ and 👁‍🗨 without U+FE0F, as Discord's
+/// client sends them), a custom one by its ID with its name.
+#[uniffi::export]
+pub fn picker_reaction(emoji: PickerEmoji, tone: SkinTone) -> ReactionEmoji {
     let reaction = match &emoji {
         PickerEmoji::Unicode { emoji } => match emoji::UnicodeEmoji::get(&emoji.emoji) {
-            Some(found) => state::PickerEmoji::Unicode(found).reaction(),
+            Some(found) => state::PickerEmoji::Unicode(found)
+                .with_skin_tone(tone.into())
+                .reaction(),
             None => state::ReactionEmoji::unicode(&emoji.emoji),
         },
         PickerEmoji::Custom { emoji } => {

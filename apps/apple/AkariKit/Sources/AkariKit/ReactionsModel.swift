@@ -90,9 +90,12 @@ public final class ReactionsModel {
             return []
         }
         let quick = store.quickReactions(channelId: own.channelId, newest: EmojiCatalog.newest)
+        let tone = tone(of: quick)
         let mine = Set(pills.filter(\.mine).map(\.id))
-        return quick.map { pickerReaction(emoji: $0) }.map {
-            QuickReaction(emoji: $0, mine: mine.contains(ReactionPill.ID($0)))
+        return quick.map { picked in
+            let emoji = pickerReaction(emoji: picked, tone: tone)
+            return QuickReaction(
+                emoji: emoji, mine: mine.contains(ReactionPill.ID(emoji)), toned: .init(picked, tone))
         }
     }
 
@@ -101,11 +104,24 @@ public final class ReactionsModel {
             && store.messageActions(channelId: message.channelId, messageId: message.id).react
     }
 
-    private func quickReactions(_ emoji: [ReactionEmoji], on message: Message) -> [QuickReaction] {
+    private func quickReactions(
+        _ emoji: [(picked: PickerEmoji, emoji: ReactionEmoji)], in tone: SkinTone, on message: Message
+    ) -> [QuickReaction] {
         let mine = Set(
             ReactionPill.merged(store.reactions(channelId: message.channelId, messageId: message.id))
                 .filter(\.mine).map(\.id))
-        return emoji.map { QuickReaction(emoji: $0, mine: mine.contains(ReactionPill.ID($0))) }
+        return emoji.map {
+            QuickReaction(
+                emoji: $0.emoji, mine: mine.contains(ReactionPill.ID($0.emoji)), toned: .init($0.picked, tone))
+        }
+    }
+
+    // The store is asked only where the tone matters: the bar's usual three take none.
+    private func tone(of picked: [PickerEmoji]) -> SkinTone {
+        let toned = picked.contains { emoji in
+            if case .unicode(let unicode) = emoji { !unicode.skinTones.isEmpty } else { false }
+        }
+        return toned ? store.skinTone() : .default
     }
 
     static func usable(_ emoji: PickerEmoji) -> Bool {
@@ -126,9 +142,10 @@ public final class ReactionsModel {
         let recent = store.recentReactions(channelId: own.channelId, newest: EmojiCatalog.newest)
             .filter { Self.usable($0) }
         let quick = store.quickReactions(channelId: own.channelId, newest: EmojiCatalog.newest)
-        let emoji = (recent + quick).map { pickerReaction(emoji: $0) }
-            .filter { seen.insert(ReactionPill.ID($0)).inserted }
-        return quickReactions(Array(emoji.prefix(Self.menuLimit)), on: own)
+        let tone = tone(of: recent + quick)
+        let emoji = (recent + quick).map { (picked: $0, emoji: pickerReaction(emoji: $0, tone: tone)) }
+            .filter { seen.insert(ReactionPill.ID($0.emoji)).inserted }
+        return quickReactions(Array(emoji.prefix(Self.menuLimit)), in: tone, on: own)
     }
 
     /// The emoji picker for the row's message, in place of one already open; `nil` where Add
@@ -138,7 +155,9 @@ public final class ReactionsModel {
         for row: MessageListModel.Row, from location: ReactionLocation
     ) -> EmojiPickerModel? {
         let own = row.message
-        guard offersReactions(on: own, from: location) else {
+        guard offersReactions(on: own, from: location),
+            store.ageGate(channelId: own.channelId) == .open
+        else {
             return nil
         }
         picker?.close()
@@ -147,6 +166,9 @@ public final class ReactionsModel {
             channelId: channel, messageId: message, location: location, store: store
         ) { [weak self] emoji, location in
             await self?.add(emoji, channelId: channel, messageId: message, from: location)
+        }
+        picker.saveTone = { [weak self] tone in
+            self?.account.setSkinTone(tone: tone)
         }
         picker.closed = { [weak self, weak picker] in
             if let self, self.picker === picker {
@@ -313,6 +335,12 @@ public final class ReactionsModel {
 
     // A message that leaves the list may come back with other reactions and no event of its own.
     func keepNames(of shown: Set<MessageId>) {
+        if let picker, !shown.contains(picker.messageId),
+            picker.location != .forumToolbar
+                || !store.messageActions(channelId: picker.channelId, messageId: picker.messageId).react
+        {
+            picker.close()
+        }
         let gone = { (key: NamesKey) in !shown.contains(key.message) }
         names = names.filter { !gone($0.key) }
         asking = asking.filter { !gone($0.key) }

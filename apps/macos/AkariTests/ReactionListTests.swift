@@ -868,6 +868,43 @@ struct ReactionBarTests {
     }
 
     @Test
+    func hiddenHoverBarStopsQuickReactionAnimationAndResumesWhenShown() throws {
+        let party = customPill(7, "party", animated: true).emoji
+        list.actions.bars[2] = ([.addReaction, .more], [.copyLink, .addReaction, .more])
+        list.actions.quick[2] = [QuickReaction(emoji: party, mine: false)]
+        var state = MessageTableState(rows: [
+            row(1, by: author(2, "Ray"), at: list.noon, content: "first"),
+            row(2, by: author(2, "Ray"), at: list.noon + 10, content: "second"),
+        ])
+        state.reachedOldest = true
+        state.focused = true
+        state.motion = MotionPolicy(settings: displayDefaults(), reduceMotion: false)
+        list.controller.show(state)
+        list.window.layoutIfNeeded()
+
+        try list.hover(2)
+        let button = list.bar.quickButtons[0]
+        #expect(!list.bar.isHidden)
+        #expect(button.picture.animates)
+
+        list.pointer.location = nil
+        list.controller.pointerMoved()
+        #expect(list.bar.isHidden)
+        #expect(!button.picture.animates)
+
+        state.focused = false
+        list.controller.show(state)
+        state.focused = true
+        list.controller.show(state)
+        #expect(list.bar.isHidden)
+        #expect(!button.picture.animates, "focus returning while the bar is hidden does not start animation")
+
+        try list.hover(2)
+        #expect(!list.bar.isHidden)
+        #expect(list.bar.quickButtons[0].picture.animates)
+    }
+
+    @Test
     func aQuickReactionsClickReactsFromTheHoverBar() throws {
         show()
         try list.hover(2)

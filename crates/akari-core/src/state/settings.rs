@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::emoji::SkinTone;
 use crate::gateway::settings_proto::{
     GuildFolder, GuildFolders, Redactions, TextAndImages, decode_preloaded,
 };
@@ -339,6 +340,11 @@ pub(crate) struct UserSettings {
     pub(crate) notification_flags: u64,
     // READY's proto didn't decode, so the store keeps the folders and display settings it had.
     pub(crate) unreadable: bool,
+    // As Discord has it; an absent or unknown value is the default.
+    pub(crate) skin_tone: SkinTone,
+    // This session's text_and_images as Discord sent it, which a skin tone write keeps; `None`
+    // before this session's READY, or after one whose settings didn't decode. Never cached.
+    pub(crate) text_and_images: Option<Arc<[u8]>>,
     // Akari's own, kept across READY: guilds whose age-restricted channels the user agreed to see.
     pub(crate) age_agreements: Arc<super::media::AgeAgreements>,
     // Akari's own, kept across READY: the emoji the user reacts with.
@@ -367,6 +373,9 @@ impl UserSettings {
                     settings.folders = preloaded.guild_folders.map(folder_entries);
                     settings.display =
                         DisplaySettings::from_proto(preloaded.text_and_images.as_ref());
+                    settings.skin_tone = skin_tone(preloaded.text_and_images.as_ref());
+                    settings.text_and_images =
+                        Some(preloaded.text_and_images_bytes.unwrap_or_default().into());
                 }
                 Err(err) => {
                     tracing::warn!(error = %err, "READY's settings proto not read");
@@ -421,10 +430,21 @@ impl UserSettings {
                     (None, true) => {}
                 }
                 let display = match (preloaded.text_and_images, update.partial) {
-                    (Some(display), _) => DisplaySettings::from_proto(Some(&display)),
-                    (None, false) => DisplaySettings::default(),
+                    (Some(display), _) => {
+                        self.skin_tone = skin_tone(Some(&display));
+                        DisplaySettings::from_proto(Some(&display))
+                    }
+                    (None, false) => {
+                        self.skin_tone = SkinTone::Default;
+                        DisplaySettings::default()
+                    }
                     (None, true) => self.display,
                 };
+                if let Some(bytes) = preloaded.text_and_images_bytes {
+                    self.text_and_images = Some(bytes.into());
+                } else if !update.partial {
+                    self.text_and_images = Some(Arc::from([]));
+                }
                 let changed = display != self.display;
                 self.display = display;
                 changed
@@ -435,6 +455,13 @@ impl UserSettings {
             }
         }
     }
+}
+
+fn skin_tone(proto: Option<&TextAndImages>) -> SkinTone {
+    proto
+        .and_then(|proto| proto.diversity_surrogate.as_deref())
+        .and_then(SkinTone::from_modifier)
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

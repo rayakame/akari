@@ -41,6 +41,9 @@ pub enum StoreEvent {
     /// The display settings changed: read
     /// [`Store::display_settings`](super::Store::display_settings) again.
     DisplaySettingsChanged,
+    /// The skin tone the picker applies changed: read
+    /// [`Store::skin_tone`](super::Store::skin_tone) again.
+    SkinToneChanged,
     /// The guild's custom emoji changed: read its
     /// [`emojis`](super::Guild::emojis) again, and what the picker lists.
     GuildEmojisChanged {

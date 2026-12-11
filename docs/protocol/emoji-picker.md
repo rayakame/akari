@@ -26,24 +26,36 @@ name (`slight_smile`, `hugging`, `first_place`). The notices are in
   that is a word (`thumbsup`, not `+1`; `thinking`, not iamcal's `thinking_face`), a flag as
   `flag_de`, skin tones as `_tone1` to `_tone5` (two for a pair); without a gemoji word iamcal's
   first (`t_rex`, `phoenix`), else Unicode's name with underscores (`cracking_face`).
-  `emoji::shortcode`, which names an emoji in the hover card and a reaction's tooltips, gives the
-  same name to what the message parser counts as one emoji; ©, ® and ™ have none there, as
-  Discord leaves them as text in a message, while the picker calls them `copyright`,
-  `registered` and `tm`. `shortcodes()` are the further names search reads: iamcal's short
-  names, Akari's aliases and gemoji's other codes (`thinking_face`, `slight_smile`, `+1`), each
-  once and without the shown name; `cldr_name()` is Unicode's name (`thumbs up`). *Akari:* the
-  official client names emoji from a table of its own, which Akari doesn't carry: some shown
+  `emoji::shortcode`, which names an emoji in the hover card, gives the same name to what the
+  message parser counts as one emoji, and none to ©, ® and ™, which Discord leaves as text in a
+  message; the picker calls them `copyright`, `registered` and `tm`. `emoji::reaction_shortcode`,
+  which names a Unicode reaction in tooltips, menus and the reactions window, also accepts
+  unqualified forms (`⚧`, `👁‍🗨`, `❤`). *Akari:* it gives ©, ® and ™ no name either, so such a
+  reaction is named by the glyph itself; the official client names them `:copyright:`,
+  `:registered:` and `:tm:` there. `shortcodes()` are the further names search reads: iamcal's
+  short names, Akari's aliases and gemoji's other codes (`thinking_face`, `slight_smile`, `+1`),
+  each once and without the shown name; `cldr_name()` is Unicode's name (`thumbs up`). *Akari:*
+  the official client names emoji from a table of its own, which Akari doesn't carry: some shown
   names differ (🙂 is `slight_smile` there, `slightly_smiling_face` here), and some of its names
   find nothing here (the family forms such as `family_mwg`).
 - **What the host draws.** Every read that returns Unicode emoji takes `newest`, the newest emoji
   version the host's emoji font draws, and leaves out newer ones. *Akari:* Discord draws its own
   images (Twemoji) and lists every emoji; Akari draws the system's font, so the app decides the
   version for the system it runs on.
+- **Skin tones.** `UnicodeEmoji::takes_skin_tone` is true for the 313 emoji of one person, which
+  come in six forms; `with_skin_tone(tone)` gives such an emoji's form in a `SkinTone` (the
+  default, then light to dark) and any other emoji as it is. The 19 two-person emoji (🤝, 👫, 💏,
+  …), which the crate has in 26 forms, never take the tone: Discord's data marks them apart, and
+  its picker shows and sends their default form whatever the tone. Older emoji got their toned
+  forms by Emoji 4.0 at the latest, so a font that draws the base draws its tones. The ffi's
+  `UnicodeEmoji.skin_tones` are the five toned forms, light to dark, empty for the others.
 - **What a pick sends** (`PickerEmoji::reaction`): the emoji itself, fully qualified, but ©, ®,
   ™, ⚧ and 👁‍🗨 without U+FE0F. The official client reacts with an emoji as its own list writes
   it, and its list (desktop 0.0.425) writes these five without the selector; Discord tells
   reactions apart by the exact string, so a pick sent the same way joins its users' reaction.
-  Discord applies the user's default skin tone; Akari has none (skin tones are in the backlog).
+  An emoji of one person goes in the user's skin tone (`PickerEmoji::with_skin_tone` first; the
+  ffi's `picker_reaction(emoji, tone)`), as the official client sends it from the picker, the
+  hover bar and the menu ([user-settings.md](user-settings.md#the-skin-tone)).
 
 ## The user's servers' emoji
 
@@ -85,10 +97,14 @@ account, from its first reaction on, and has no favourites.
   theirs), wherever the click was: a pill, a quick reaction, the picker. Taking one back, a
   click on what is the user's already and a click the message's actions refuse count nothing; a
   reaction Discord refuses afterwards stays counted.
-- Each emoji keeps its count and its last use: a Unicode emoji by its fully qualified form (❤ and
-  ❤️ count as one), a custom one by ID with the name it last came with. At most 42
-  (`RECENT_REACTIONS`, the official client's 42 frequently used); a new emoji in a full list takes
-  the place of the weakest other one, so a use always shows.
+- Each emoji keeps its count and its last use: a Unicode emoji by its fully qualified form
+  without a skin tone (❤ and ❤️ count as one, 👍🏽 counts as 👍), a custom one by ID with the name
+  it last came with. At most 42 (`RECENT_REACTIONS`, the official client's 42 frequently used); a
+  new emoji in a full list takes the place of the weakest other one, so a use always shows. What
+  shows matches the official client (desktop 0.0.425), which shows a toned emoji as its base
+  emoji too. *Akari:* that client counts each tone on its own and shows the base emoji at the
+  place of its best-ranked tone; Akari sums the tones' counts, so a toned use takes no place of
+  its own.
 - **Rank:** the count times a weight for the last use's age, Discord's frecency weights: 100
   within 3 days, 70 within 15, 50 within 30, 30 within 45, 10 within 80, and 1 after that (Discord
   drops to 0); at the same score the later use first.
@@ -120,13 +136,15 @@ the bar reads them when it shows.
 
 - **The query:** spaces and colons around it are left out (`:smile:`), case doesn't matter, and
   it is compared both as typed (`+1`) and with its words joined by underscores and other
-  punctuation dropped (`flag: germany` is `flag_germany`, as Unicode's names are compared).
-  Spaces, hyphens and underscores don't count on either side, as in the official search:
-  `hearteyes` and `heart eyes` find `heart_eyes`, `blob_wave` finds a server's `BlobWave`. A word's
-  start is still told by the underscores.
+  punctuation dropped (`flag: germany` is `flag_germany`, as Unicode's names are compared). `+`,
+  and a `-` at the start, stay as they are: `+1` and `-1` find 👍 and 👎 by gemoji's codes, not
+  every name with a `1`. Spaces and underscores don't count on either side, as in the official
+  search: `hearteyes` and `heart eyes` find `heart_eyes`, `blob_wave` finds a server's `BlobWave`.
+  A word's start is still told by the underscores. *Akari:* a hyphen after the start counts as a
+  space, so `man-frowning` finds `man_frowning`; the official search keeps it and finds nothing.
 - **What it finds:** a Unicode emoji by its short name, its other short names (iamcal's, Akari's
   aliases, gemoji's) or Unicode's name; a custom emoji by its name, among those the servers'
-  lists show there.
+  lists show there except unavailable (boost-lost) ones.
 - **Order:** those the user may use first; then how well the best name matches: the whole name,
   its start, a word's start (after `_`), anywhere; then the channel's own server, Unicode, the
   other servers; then the picker's own order.
@@ -142,5 +160,5 @@ the bar reads them when it shows.
 
 ## Not done
 
-Skin tones, favourites, Discord's frecency proto, CLDR keywords, the picker in the composer and
-`+:name:` are in the backlog.
+Favourites, Discord's frecency proto, CLDR keywords, the picker in the composer (where the official
+client inserts `:thumbsup::skin-tone-3:`) and `+:name:` are in the backlog.

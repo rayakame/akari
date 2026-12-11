@@ -44,7 +44,7 @@ public struct ReactionPill: Equatable, Sendable, Identifiable {
             return ":\(emoji.name ?? "emoji"):"
         }
         let glyph = emoji.name ?? ""
-        return emojiShortcode(emoji: glyph).map { ":\($0):" } ?? glyph
+        return emojiReactionShortcode(emoji: glyph).map { ":\($0):" } ?? glyph
     }
 
     /// The name as VoiceOver reads it: without its colons, underscores as spaces.
@@ -102,21 +102,47 @@ public struct ReactionRow: Equatable, Sendable {
 
 /// An emoji the hover bar and the menu offer for one click.
 public struct QuickReaction: Equatable, Sendable, Identifiable {
+    /// A picked emoji in the user's skin tone: its own name and the tone's number.
+    struct Toned: Equatable, Sendable {
+        let name: String
+        let number: Int
+
+        init?(_ picked: PickerEmoji, _ tone: SkinTone) {
+            guard case .unicode(let unicode) = picked, tone.form(of: unicode) != nil,
+                let number = SkinTone.toned.firstIndex(of: tone)
+            else {
+                return nil
+            }
+            name = unicode.name
+            self.number = number + 1
+        }
+    }
+
     public let emoji: ReactionEmoji
     /// The user reacted with it already: the click takes it back.
     public let mine: Bool
+    private let toned: Toned?
 
     public init(emoji: ReactionEmoji, mine: Bool) {
+        self.init(emoji: emoji, mine: mine, toned: nil)
+    }
+
+    init(emoji: ReactionEmoji, mine: Bool, toned: Toned?) {
         self.emoji = emoji
         self.mine = mine
+        self.toned = toned
     }
 
     public var id: ReactionPill.ID { ReactionPill.ID(emoji) }
-    public var name: String { ReactionPill.name(of: emoji) }
+    /// As the official client names it here: `:thumbsup::skin-tone-3:` in a tone, else as its pill.
+    public var name: String {
+        toned.map { ":\($0.name)::skin-tone-\($0.number):" } ?? ReactionPill.name(of: emoji)
+    }
     /// The official client's tooltip under the emoji's name.
     public var hint: String { mine ? "Click to remove" : "Click to react" }
+    /// The emoji without its tone, as the official client's.
     public var accessibilityLabel: String {
-        let spoken = ReactionPill.spokenName(of: emoji)
+        let spoken = toned.map { ReactionPill.spoken(":\($0.name):") } ?? ReactionPill.spokenName(of: emoji)
         return mine ? "Click to remove \(spoken)" : "Click to react with \(spoken)"
     }
 }
@@ -178,11 +204,12 @@ extension ReactionEmoji {
         ReactionEmoji(id: nil, name: emoji, animated: false, key: nil)
     }
 
-    /// A forum's default reaction; a custom one comes without its name.
+    /// A forum's default reaction; a custom one carries its name and animation when its server is
+    /// known.
     public init(_ emoji: TagEmoji) {
         switch emoji {
-        case .custom(let id, let key):
-            self.init(id: id, name: nil, animated: false, key: key)
+        case .custom(let id, let name, let animated, let key):
+            self.init(id: id, name: name, animated: animated, key: key)
         case .unicode(let emoji):
             self.init(id: nil, name: emoji, animated: false, key: nil)
         }

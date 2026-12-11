@@ -139,6 +139,11 @@ by their token in [theme.md](theme.md). Who may react is in
 - A click adds the reaction; on an emoji the user already reacted with it takes it back. The
   tooltip is the emoji's name (`:100:`) over "Click to react" or "Click to remove"; VoiceOver
   reads "Click to react with 100" or "Click to remove 100".
+- **An emoji of one person comes in the user's skin tone** ([emoji-picker.md](emoji-picker.md#the-skin-tone)):
+  a click reacts with 👍🏽, and it is the user's when their 👍🏽 is on the message, not their 👍.
+  The tooltip names it as the official client does, `:thumbsup::skin-tone-3:`, VoiceOver without
+  the tone ("Click to react with thumbsup"); the pill it makes is `:thumbsup_tone3:`. Two-person
+  emoji keep their default form.
 - A custom emoji among them is its picture from Discord's CDN at 20, which plays by
   `animate_emoji` while the window is key, and under the pointer always.
 - **Which three:** the official client takes the user's most used reaction emoji and fills up
@@ -158,7 +163,10 @@ by their token in [theme.md](theme.md). Who may react is in
 - *In the message's menu Add Reaction's submenu lists up to twelve: the recently used emoji the
   user may use there, then the three quick reactions, each once, each as its picture beside its
   `:name:` with a checkmark on the user's own (a click takes it back), then a line and "View
-  More", which opens the picker. There is no row of emoji over the menu.*
+  More", which opens the picker. There is no row of emoji over the menu. Its emoji come in the
+  user's tone, as the official submenu's.*
+- *The bar draws an emoji in the user's tone; the official bar draws the default form while it
+  reacts with the toned one.*
 - *The official client's `+` on a message with keyboard focus and `+:name:` in the composer
   are left out.*
 
@@ -247,15 +255,17 @@ window to change it yet.
   order), or, while it has none, the forum's default reaction without a number where the user
   may react. A click reacts, or takes the user's reaction back. Where the user may not toggle
   reactions the chip only shows, and a click on it does nothing, not even open the post.
+- **A custom default reaction** is sent by its ID alone. Both places take its name and whether it
+  animates from the user's server that has it, and leave it out while the user may not use it:
+  from a server the user isn't in, deleted, or for roles the user lacks.
 
 *Akari:*
 
 - *The card's reaction is a chip of Akari's own, 20 high (the emoji at 14 and the count, the
   user's own in the brand's colors); the official client's wasn't measured.*
-- *A forum's custom default reaction is known by its ID alone: a reaction with it takes the
-  emoji's name from the user's server before the request. One from a server the user isn't in
-  is asked without a name (whether Discord takes that isn't known), and its pill has no name
-  until Discord's echo brings it.*
+- *The official client also offers a custom default reaction for roles the user lacks when one
+  of them is a role subscription on sale. Akari doesn't keep which roles those are and leaves it
+  out.*
 - *The official count takes every pill for 58 wide. Where the counts make the pills wider than
   that, fewer are shown, so that the button after them never reaches Follow.*
 - *"+N" is a pill of the count's width without an emoji. Under the pointer its fill and its

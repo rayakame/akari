@@ -233,7 +233,7 @@ final class ReactionActionsTests {
 
             #expect(combined.items == expectedItems)
             #expect(combined.quick == expectedQuick)
-            #expect(reads == 2, "one reactions read and one messageActions read")
+            #expect(reads == (expectedQuick.isEmpty ? 2 : 3))
         }
     }
 }

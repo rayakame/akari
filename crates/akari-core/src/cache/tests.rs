@@ -503,6 +503,7 @@ fn write_entities(cache: &mut Cache, entities: &Entities) {
             writer.put_folders(entities.settings.folders.as_deref())?;
             writer.put_notification_flags(entities.settings.notification_flags)?;
             writer.put_display_settings(&entities.settings.display)?;
+            writer.put_skin_tone(entities.settings.skin_tone)?;
             writer.put_age_agreements(&entities.settings.age_agreements)?;
             writer.put_reaction_uses(&entities.settings.reaction_uses)?;
             Ok(())
@@ -582,6 +583,8 @@ pub(crate) fn with_settings(mut entities: Entities) -> Entities {
         .into(),
         notification_flags: 16,
         unreadable: false,
+        skin_tone: SkinTone::MediumDark,
+        text_and_images: None,
         age_agreements: Arc::new([Snowflake::new(100), Snowflake::new(200)].into()),
         reaction_uses: Arc::new(ReactionUses::from_uses(vec![
             ReactionUse {
@@ -748,6 +751,57 @@ fn settings_survive_a_restart() {
 
     assert_eq!(read.skipped, 0);
     assert_eq!(read.value.settings, entities.settings);
+}
+
+// Discord's tone is kept; the bytes a write keeps are this session's only.
+#[test]
+fn the_skin_tone_survives_a_restart_without_its_settings_bytes() {
+    let dir = TempDir::new();
+    let mut cache = open(&dir);
+    let mut entities = with_settings(entities());
+    entities.settings.text_and_images = Some(Arc::from([0x0a, 0x00].as_slice()));
+
+    write_entities(&mut cache, &entities);
+    drop(cache);
+    let read = open(&dir).read_entities().unwrap().value.settings;
+
+    assert_eq!(read.skin_tone, SkinTone::MediumDark);
+    assert_eq!(read.text_and_images, None);
+}
+
+#[test]
+fn a_file_without_the_skin_tone_reads_the_default() {
+    let dir = TempDir::new();
+    let mut cache = open(&dir);
+    write_entities(&mut cache, &with_settings(entities()));
+    drop(cache);
+    raw(&dir.file(ME))
+        .execute("DELETE FROM user_settings WHERE key = 'skin_tone'", [])
+        .unwrap();
+
+    let read = open(&dir).read_entities().unwrap();
+
+    assert_eq!(read.skipped, 0);
+    assert_eq!(read.value.settings.skin_tone, SkinTone::Default);
+}
+
+#[test]
+fn an_unknown_skin_tone_is_skipped() {
+    let dir = TempDir::new();
+    let mut cache = open(&dir);
+    write_entities(&mut cache, &with_settings(entities()));
+    drop(cache);
+    raw(&dir.file(ME))
+        .execute(
+            "UPDATE user_settings SET data = '\"x\"' WHERE key = 'skin_tone'",
+            [],
+        )
+        .unwrap();
+
+    let read = open(&dir).read_entities().unwrap();
+
+    assert_eq!(read.skipped, 1);
+    assert_eq!(read.value.settings.skin_tone, SkinTone::Default);
 }
 
 #[test]
@@ -1940,4 +1994,56 @@ async fn a_reaction_used_writes_only_its_row() {
     );
     let read = open(&dir).read_entities().unwrap().value;
     assert_eq!(read.settings.reaction_uses, next.settings.reaction_uses);
+}
+
+#[tokio::test]
+async fn cached_guild_emojis_are_sorted_and_deduplicated_on_read() {
+    let dir = TempDir::new();
+    let thread = started(&dir).await;
+    let mut state = entities();
+    let guild = Arc::make_mut(state.guilds.get_mut(&Snowflake::new(100)).unwrap());
+    guild.emojis = [
+        GuildEmoji {
+            id: Snowflake::new(7003),
+            name: "third".into(),
+            animated: false,
+            available: true,
+            managed: false,
+            roles: Box::new([]),
+        },
+        GuildEmoji {
+            id: Snowflake::new(7001),
+            name: "first".into(),
+            animated: false,
+            available: true,
+            managed: false,
+            roles: Box::new([]),
+        },
+        GuildEmoji {
+            id: Snowflake::new(7003),
+            name: "dup".into(),
+            animated: true,
+            available: true,
+            managed: false,
+            roles: Box::new([]),
+        },
+    ]
+    .into();
+    thread.flush(snapshot_of(state)).await.unwrap();
+    drop(thread);
+
+    let read = open(&dir).read_entities().unwrap().value;
+    let restored = &read.guilds[&Snowflake::new(100)].emojis;
+    let ids: Vec<u64> = restored.iter().map(|e| e.id.get()).collect();
+    assert_eq!(ids, [7001, 7003]);
+    assert!(
+        restored
+            .binary_search_by_key(&Snowflake::new(7001), |e| e.id)
+            .is_ok()
+    );
+    assert!(
+        restored
+            .binary_search_by_key(&Snowflake::new(7003), |e| e.id)
+            .is_ok()
+    );
 }

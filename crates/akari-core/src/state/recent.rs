@@ -38,14 +38,15 @@ impl ReactionUse {
     }
 }
 
-// A Unicode emoji by its fully qualified form, so ❤ and ❤️ count as one.
+// A Unicode emoji by its fully qualified default-tone form, so ❤ and ❤️, or 👍 and 👍🏽, count as
+// one.
 fn key(emoji: &ReactionEmoji) -> Option<ReactionEmoji> {
     match emoji.id {
         Some(_) => Some(emoji.clone()),
         None => {
             let name = emoji.name.as_deref().filter(|name| !name.is_empty())?;
             Some(ReactionEmoji::unicode(
-                UnicodeEmoji::get(name).map_or(name, |found| found.as_str()),
+                UnicodeEmoji::get(name).map_or(name, |found| found.default_tone().as_str()),
             ))
         }
     }

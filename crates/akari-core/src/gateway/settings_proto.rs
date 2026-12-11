@@ -1,5 +1,6 @@
 //! The fields Akari reads from Discord's `PreloadedUserSettings` proto: `versions` (1),
-//! `text_and_images` (6) and `guild_folders` (14). Everything else is skipped unread.
+//! `text_and_images` (6) and `guild_folders` (14). Everything else is skipped unread. Akari
+//! writes only the skin tone, inside `text_and_images`.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -14,11 +15,15 @@ pub(crate) struct PreloadedSettings {
     pub(crate) guild_folders: Option<GuildFolders>,
     /// `None` when the proto has no `text_and_images`.
     pub(crate) text_and_images: Option<TextAndImages>,
+    /// `text_and_images` as sent, unknown fields too; a repeated field's parts in order.
+    pub(crate) text_and_images_bytes: Option<Vec<u8>>,
 }
 
 /// `text_and_images` (6) as sent: an absent field is `None` and means Discord's default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TextAndImages {
+    /// StringValue 1: the skin tone's modifier, empty for the default.
+    pub(crate) diversity_surrogate: Option<String>,
     /// StringValue 4: ALWAYS, ON_CLICK or IF_MODERATOR.
     pub(crate) render_spoilers: Option<String>,
     pub(crate) view_image_descriptions: Option<bool>,
@@ -87,12 +92,19 @@ pub(crate) fn decode_preloaded(base64: &str) -> Result<PreloadedSettings, ProtoE
                 reader.message()?,
                 settings.guild_folders.get_or_insert_with(Default::default),
             )?,
-            (6, Wire::Len) => text_and_images(
-                reader.message()?,
+            (6, Wire::Len) => {
+                let message = reader.message()?;
                 settings
-                    .text_and_images
-                    .get_or_insert_with(Default::default),
-            )?,
+                    .text_and_images_bytes
+                    .get_or_insert_with(Vec::new)
+                    .extend_from_slice(message.bytes);
+                text_and_images(
+                    message,
+                    settings
+                        .text_and_images
+                        .get_or_insert_with(Default::default),
+                )?;
+            }
             (1 | 6 | 14, _) => return Err(ProtoError::Malformed { offset: at }),
             (_, wire) => reader.skip(wire)?,
         }
@@ -148,12 +160,16 @@ fn guild_folder(mut reader: Reader<'_>) -> Result<GuildFolder, ProtoError> {
 
 fn text_and_images(mut reader: Reader<'_>, into: &mut TextAndImages) -> Result<(), ProtoError> {
     while let Some((number, wire, at)) = reader.tag()? {
-        let known = matches!(number, 4 | 7 | 9..=15 | 19 | 29 | 32 | 35);
+        let known = matches!(number, 1 | 4 | 7 | 9..=15 | 19 | 29 | 32 | 35);
         if known && wire != Wire::Len {
             return Err(ProtoError::Malformed { offset: at });
         }
         // A repeated sub-message merges into the earlier one, as protobuf reads it.
         match number {
+            1 => {
+                let prior = into.diversity_surrogate.take();
+                into.diversity_surrogate = Some(wrapped_string_over(reader.message()?, prior)?);
+            }
             4 => into.render_spoilers = Some(wrapped_string(reader.message()?)?),
             7 => merge_bool(&mut into.view_image_descriptions, reader.message()?)?,
             9 => merge_bool(&mut into.inline_attachment_media, reader.message()?)?,
@@ -224,8 +240,15 @@ fn wrapped_varint_over(mut reader: Reader<'_>, prior: Option<u64>) -> Result<u64
 }
 
 // StringValue: field 1, absent meaning "".
-fn wrapped_string(mut reader: Reader<'_>) -> Result<String, ProtoError> {
-    let mut value = String::new();
+fn wrapped_string(reader: Reader<'_>) -> Result<String, ProtoError> {
+    wrapped_string_over(reader, None)
+}
+
+fn wrapped_string_over(
+    mut reader: Reader<'_>,
+    prior: Option<String>,
+) -> Result<String, ProtoError> {
+    let mut value = prior.unwrap_or_default();
     while let Some((number, wire, at)) = reader.tag()? {
         match (number, wire) {
             (1, Wire::Len) => {
@@ -240,6 +263,50 @@ fn wrapped_string(mut reader: Reader<'_>) -> Result<String, ProtoError> {
         }
     }
     Ok(value)
+}
+
+/// A `PreloadedUserSettings` proto, base64, that holds only `text_and_images` (6): `sent` (that
+/// field as Discord last sent it) with `diversity_surrogate` (1) set to `modifier` and every
+/// other field, unknown ones too, as it was.
+pub(crate) fn skin_tone_settings(sent: &[u8], modifier: &str) -> Result<String, ProtoError> {
+    let mut fields = Vec::with_capacity(sent.len() + modifier.len() + 4);
+    let mut tone = Vec::with_capacity(modifier.len() + 2);
+    if !modifier.is_empty() {
+        put_len_field(&mut tone, 1, modifier.as_bytes());
+    }
+    put_len_field(&mut fields, 1, &tone);
+    let mut reader = Reader::new(sent, 0);
+    loop {
+        let start = reader.pos;
+        let Some((number, wire, _)) = reader.tag()? else {
+            break;
+        };
+        reader.skip(wire)?;
+        if number != 1 {
+            fields.extend_from_slice(&sent[start..reader.pos]);
+        }
+    }
+    let mut proto = Vec::with_capacity(fields.len() + 6);
+    put_len_field(&mut proto, 6, &fields);
+    Ok(STANDARD.encode(proto))
+}
+
+fn put_len_field(out: &mut Vec<u8>, number: u64, bytes: &[u8]) {
+    put_varint(out, number << 3 | 2);
+    put_varint(out, bytes.len() as u64);
+    out.extend_from_slice(bytes);
+}
+
+fn put_varint(out: &mut Vec<u8>, mut value: u64) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

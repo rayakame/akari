@@ -10,15 +10,22 @@ public enum EmojiCatalog {
     /// The newest emoji version offered here, which every read of Unicode emoji takes:
     /// `drawnEverywhere`, then each later version whose emoji the system's font all draws as one
     /// picture.
-    public static let newest = newest(of: catalog.flatMap(\.emojis), draws: drawsAsOnePicture)
+    public static var newest: EmojiVersion { loaded.newest }
 
     /// The picker's Unicode emoji up to `newest`, by group in Unicode's order.
-    public static let groups: [UnicodeEmojiGroup] = catalog.compactMap { group in
-        let kept = group.emojis.filter { $0.version <= newest }
-        return kept.isEmpty ? nil : UnicodeEmojiGroup(group: group.group, emojis: kept)
-    }
+    public static var groups: [UnicodeEmojiGroup] { loaded.groups }
 
-    private static let catalog = unicodeEmoji(newest: newestEmojiVersion())
+    private static let loaded: (newest: EmojiVersion, groups: [UnicodeEmojiGroup]) = {
+        let catalog = unicodeEmoji(newest: newestEmojiVersion())
+        let version = newest(of: catalog.flatMap(\.emojis), draws: drawsAsOnePicture)
+        let groups: [UnicodeEmojiGroup] = catalog.compactMap { group in
+            let kept = group.emojis.filter { $0.version <= version }
+            return kept.isEmpty ? nil : UnicodeEmojiGroup(group: group.group, emojis: kept)
+        }
+        return (version, groups)
+    }()
+
+    private nonisolated(unsafe) static let probeFont = CTFontCreateUIFontForLanguage(.system, 16, nil)
 
     static func newest(of catalog: [UnicodeEmoji], draws: (String) -> Bool) -> EmojiVersion {
         let later = Dictionary(grouping: catalog.filter { $0.version > drawnEverywhere }, by: \.version)
@@ -36,9 +43,8 @@ public enum EmojiCatalog {
     /// Whether the system's emoji font draws `emoji` as one picture: every glyph is the emoji
     /// font's and exists, and only one of them advances (Apple layers some sequences).
     public static func drawsAsOnePicture(_ emoji: String) -> Bool {
-        let font = CTFontCreateUIFontForLanguage(.system, 16, nil)
         let text = NSAttributedString(
-            string: emoji, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font as Any])
+            string: emoji, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): probeFont as Any])
         let line = CTLineCreateWithAttributedString(text)
         var pictures = 0
         for run in CTLineGetGlyphRuns(line) as? [CTRun] ?? [] {

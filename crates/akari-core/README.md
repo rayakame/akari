@@ -5,7 +5,9 @@ both logins, the gateway connection, the state store (`akari_core::state`), the 
 (`akari_core::cache`) and `Account`, which keeps the store current, loads history and sends
 messages, and the emoji picker's data (`akari_core::emoji`: Unicode's emoji and the short names
 Discord's users type; the store's reads of the user's servers' emoji, which may be used where,
-the recently used and quick reactions and search, in `docs/protocol/emoji-picker.md`). Hosts
+the recently used and quick reactions and search, in `docs/protocol/emoji-picker.md`; the skin
+tone, which `Account::set_skin_tone` saves to Discord's settings proto,
+`docs/protocol/user-settings.md`). Hosts
 reach it through `akari-ffi` (Swift, Kotlin) or link it directly (Linux, the
 CLI). How Discord's side behaves is in `docs/protocol`; how messages load is in
 `docs/protocol/messages.md`.

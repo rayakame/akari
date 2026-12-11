@@ -3885,3 +3885,47 @@ fn a_picked_trade_mark_joins_the_official_clients_reaction() {
 
     assert_eq!(reactions(&state, GENERAL, 10), one("™", 2, true));
 }
+
+#[test]
+fn custom_default_reaction_preserves_animated() {
+    let mut state = viewing(GENERAL);
+    let dance = 900_000_000_000_000_001u64;
+    apply(
+        &mut state,
+        "GUILD_EMOJIS_UPDATE",
+        json!({
+            "guild_id": G1.to_string(),
+            "emojis": [{
+                "id": dance.to_string(),
+                "name": "dance",
+                "animated": true,
+                "available": true,
+            }],
+        }),
+    );
+    apply(&mut state, "MESSAGE_CREATE", message(10, GENERAL));
+
+    let asked = ReactionEmoji::custom(Snowflake::new(dance), None, false);
+    let now = state.now_millis();
+    let wanted = state
+        .want_reaction(
+            Snowflake::new(GENERAL),
+            Snowflake::new(10),
+            &asked,
+            OwnChange::React,
+            now,
+            &mut Vec::new(),
+        )
+        .unwrap();
+
+    assert_eq!(wanted.emoji.name.as_deref(), Some("dance"));
+    assert!(
+        wanted.emoji.animated,
+        "wanted custom default reaction should preserve animated from guild emoji"
+    );
+    let stored = state.reactions(Snowflake::new(GENERAL), Snowflake::new(10));
+    assert!(
+        stored[0].emoji.animated,
+        "optimistic stored reaction should preserve animated from guild emoji"
+    );
+}

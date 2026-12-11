@@ -342,8 +342,13 @@ pub struct Channel {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ForumSettings {
     pub tags: Vec<ForumTag>,
-    /// The reaction a post's card offers before it has any.
+    /// The reaction a post's card offers before it has any; a custom one the user may not use is
+    /// left out.
     pub default_reaction: Option<TagEmoji>,
+    /// The default reaction's custom emoji, also when `default_reaction` leaves it out: the offer
+    /// then follows the user's servers, their emoji and the user's roles.
+    #[uniffi(default = None)]
+    pub default_reaction_id: Option<EmojiId>,
     /// The post list's order, view and tag matching until the user picks others.
     pub sort: ForumSort,
     pub layout: ForumLayout,
@@ -366,8 +371,15 @@ pub struct ForumTag {
 /// A tag's or a default reaction's emoji.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum TagEmoji {
-    Custom { id: EmojiId, key: ImageKey },
-    Unicode { emoji: String },
+    Custom {
+        id: EmojiId,
+        name: Option<String>,
+        animated: bool,
+        key: ImageKey,
+    },
+    Unicode {
+        emoji: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Enum)]
@@ -448,6 +460,8 @@ fn tag_emoji(emoji: &state::TagEmoji) -> Option<TagEmoji> {
     match emoji {
         state::TagEmoji::Custom(id) => Some(TagEmoji::Custom {
             id: *id,
+            name: None,
+            animated: false,
             key: emoji.image_key()?.into(),
         }),
         state::TagEmoji::Unicode(emoji) => Some(TagEmoji::Unicode {
@@ -457,7 +471,27 @@ fn tag_emoji(emoji: &state::TagEmoji) -> Option<TagEmoji> {
     }
 }
 
-fn forum_settings(settings: &state::ForumSettings) -> ForumSettings {
+fn offered_reaction(emoji: state::ReactionEmoji) -> Option<TagEmoji> {
+    match emoji.id {
+        Some(id) => Some(TagEmoji::Custom {
+            id,
+            name: emoji.name.map(String::from),
+            animated: emoji.animated,
+            key: ImageKey::Emoji {
+                emoji_id: id,
+                animated: emoji.animated,
+            },
+        }),
+        None => emoji.name.map(|emoji| TagEmoji::Unicode {
+            emoji: emoji.into(),
+        }),
+    }
+}
+
+fn forum_settings(
+    settings: &state::ForumSettings,
+    default_reaction: Option<state::ReactionEmoji>,
+) -> ForumSettings {
     ForumSettings {
         tags: settings
             .tags
@@ -469,7 +503,11 @@ fn forum_settings(settings: &state::ForumSettings) -> ForumSettings {
                 emoji: tag.emoji.as_ref().and_then(tag_emoji),
             })
             .collect(),
-        default_reaction: settings.default_reaction.as_ref().and_then(tag_emoji),
+        default_reaction: default_reaction.and_then(offered_reaction),
+        default_reaction_id: match settings.default_reaction {
+            Some(state::TagEmoji::Custom(id)) => Some(id),
+            _ => None,
+        },
         sort: match settings.sort {
             state::ForumSort::CreationDate => ForumSort::CreationDate,
             _ => ForumSort::LatestActivity,
@@ -571,8 +609,8 @@ fn older(older: state::OlderThreads) -> OlderThreads {
     }
 }
 
-impl From<&state::Channel> for Channel {
-    fn from(channel: &state::Channel) -> Self {
+impl Channel {
+    pub(crate) fn from_store(channel: &state::Channel, store: &state::Store) -> Self {
         Self {
             id: channel.id,
             kind: channel.kind,
@@ -601,7 +639,10 @@ impl From<&state::Channel> for Channel {
                 total_message_sent: info.total_message_sent,
                 pinned: channel.is_pinned(),
             }),
-            forum: channel.forum.as_deref().map(forum_settings),
+            forum: channel
+                .forum
+                .as_deref()
+                .map(|settings| forum_settings(settings, store.forum_default_reaction(channel.id))),
         }
     }
 }

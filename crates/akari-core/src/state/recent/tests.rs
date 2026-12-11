@@ -111,10 +111,11 @@ fn a_use_keeps_the_latest_time() {
     let mut uses = ReactionUses::default();
     uses.note(&unicode("😂"), days_ago(40));
     uses.note(&unicode("😂"), NOW);
+    uses.note(&unicode("😂"), days_ago(40));
 
     let ranked = uses.ranked(NOW);
     assert_eq!(ranked.len(), 1);
-    assert_eq!((ranked[0].count, ranked[0].last_used), (2, NOW));
+    assert_eq!((ranked[0].count, ranked[0].last_used), (3, NOW));
 }
 
 // ❤ without its variation selector is the same emoji to the picker.
@@ -135,10 +136,12 @@ fn a_custom_emoji_counts_by_its_id() {
     let id = EmojiId::new(7);
     uses.note(&ReactionEmoji::custom(id, None, false), NOW);
     uses.note(&ReactionEmoji::custom(id, Some("wave"), false), NOW);
+    uses.note(&ReactionEmoji::custom(id, None, false), NOW + 1);
 
-    let ranked = uses.ranked(NOW);
+    let ranked = uses.ranked(NOW + 1);
     assert_eq!(ranked.len(), 1);
-    assert_eq!(ranked[0].count, 2);
+    assert_eq!(ranked[0].count, 3);
+    assert_eq!(ranked[0].last_used, NOW + 1);
     assert_eq!(ranked[0].emoji.name.as_deref(), Some("wave"));
 }
 
@@ -263,4 +266,31 @@ fn uses_read_back_from_the_cache_are_kept_whole() {
 
     assert_eq!(names(&read), ["😂", "👍"]);
     assert_eq!(read.uses().len(), 2);
+}
+
+#[test]
+fn skin_toned_unicode_reactions_collapse_to_default_tone() {
+    let mut uses = ReactionUses::default();
+    uses.note(&unicode("👍🏽"), NOW);
+    uses.note(&unicode("👍"), NOW + 1);
+    uses.note(&unicode("👍🏻"), NOW + 2);
+
+    let ranked = uses.ranked(NOW + 2);
+    assert_eq!(names(&uses), ["👍"]);
+    assert_eq!(ranked[0].count, 3);
+
+    let cached = ReactionUses::from_uses(vec![
+        ReactionUse {
+            emoji: unicode("👍🏿"),
+            count: 2,
+            last_used: NOW,
+        },
+        ReactionUse {
+            emoji: unicode("👍"),
+            count: 1,
+            last_used: NOW + 1,
+        },
+    ]);
+    assert_eq!(names(&cached), ["👍"]);
+    assert_eq!(cached.ranked(NOW + 1)[0].count, 3);
 }

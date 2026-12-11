@@ -109,8 +109,11 @@ final class EmojiGridView: NSView {
     private(set) var headers: [Int: NSTextField] = [:]
     let selectionView = NSView()
     private var spareCells: [PickerEmojiCell] = []
+    private var displacedCells: [EmojiPickerModel.Item.ID: [PickerEmojiCell]] = [:]
     private var spareHeaders: [NSTextField] = []
+    private var scrolling = false
     private var area: NSTrackingArea?
+    private var hoveredAt: NSPoint?
     private var pressed: EmojiPickerModel.Position?
     var images: ImageCache? {
         didSet {
@@ -131,6 +134,7 @@ final class EmojiGridView: NSView {
     /// The list scrolled or changed: the section at the top and how far its sticky header is
     /// pushed up by the next one (0 or less); `nil` for a search's results.
     var onTop: ((section: Int, offset: CGFloat)?) -> Void = { _ in }
+    var setCursor: (NSCursor) -> Void = { $0.set() }
 
     init() {
         super.init(frame: .zero)
@@ -165,7 +169,11 @@ final class EmojiGridView: NSView {
         for (_, cell) in cells {
             cell.isHidden = true
             cell.picture.animates = false
-            spareCells.append(cell)
+            if let id = cell.item?.id {
+                displacedCells[id, default: []].append(cell)
+            } else {
+                retire(cell)
+            }
         }
         cells = [:]
         for (_, header) in headers {
@@ -173,10 +181,15 @@ final class EmojiGridView: NSView {
             spareHeaders.append(header)
         }
         headers = [:]
+        let wasScrolling = scrolling
+        scrolling = true
         setFrameSize(NSSize(width: max(frame.width, EmojiGridLayout.width), height: layout.height))
         select(selection)
         scroll(to: target)
-        tile()
+        scrolling = wasScrolling
+        if !wasScrolling {
+            tile()
+        }
     }
 
     // An emoji that went can't hold the reader's place: the next one that shows does.
@@ -267,29 +280,52 @@ final class EmojiGridView: NSView {
         guard target != clip.bounds.minY else {
             return
         }
+        let wasScrolling = scrolling
+        scrolling = true
         clip.scroll(to: NSPoint(x: 0, y: target))
         scrollView.reflectScrolledClipView(clip)
-        tile()
+        scrolling = wasScrolling
+        if !wasScrolling {
+            tile()
+        }
     }
 
     func tile() {
+        guard !scrolling else {
+            return
+        }
         let visible = visibleRect
         let wanted = Set(layout.positions(in: visible.insetBy(dx: 0, dy: -EmojiGridLayout.cell)))
         for (position, cell) in cells where !wanted.contains(position) {
-            cell.isHidden = true
-            cell.picture.animates = false
-            spareCells.append(cell)
+            retire(cell)
             cells[position] = nil
         }
+        var remaining: [EmojiPickerModel.Position] = []
         for position in wanted where cells[position] == nil {
+            let item = sections[position.section].items[position.item]
+            if var matching = displacedCells.removeValue(forKey: item.id),
+                let cell = matching.popLast()
+            {
+                if !matching.isEmpty {
+                    displacedCells[item.id] = matching
+                }
+                place(cell, item: item, at: position)
+            } else {
+                remaining.append(position)
+            }
+        }
+        if !displacedCells.isEmpty {
+            for leftover in displacedCells.values {
+                for cell in leftover {
+                    retire(cell)
+                }
+            }
+            displacedCells.removeAll(keepingCapacity: true)
+        }
+        for position in remaining {
+            let item = sections[position.section].items[position.item]
             let cell = spareCells.popLast() ?? makeCell()
-            cell.show(sections[position.section].items[position.item])
-            cell.frame = layout.rect(of: position)
-            cell.isHidden = false
-            cell.position = position
-            cell.onPress = { [weak self] in self?.onClick(position, false) }
-            cells[position] = cell
-            updateAnimation(of: cell)
+            place(cell, item: item, at: position)
         }
         let shownHeaders = Set(
             layout.sections.indices.filter { index in
@@ -308,6 +344,19 @@ final class EmojiGridView: NSView {
             headers[index] = header
         }
         onTop(top())
+        refreshCursor()
+    }
+
+    private func place(
+        _ cell: PickerEmojiCell, item: EmojiPickerModel.Item, at position: EmojiPickerModel.Position
+    ) {
+        cell.show(item)
+        cell.frame = layout.rect(of: position)
+        cell.isHidden = false
+        cell.position = position
+        cell.onPress = { [weak self] in self?.onClick(position, false) }
+        cells[position] = cell
+        updateAnimation(of: cell)
     }
 
     /// A header's title in its band: where the first emoji's picture starts, over the row.
@@ -362,7 +411,8 @@ final class EmojiGridView: NSView {
             removeTrackingArea(area)
         }
         let area = NSTrackingArea(
-            rect: .zero, options: [.mouseMoved, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
             owner: self)
         addTrackingArea(area)
         self.area = area
@@ -385,7 +435,7 @@ final class EmojiGridView: NSView {
 
     /// `point` in the grid's coordinates.
     func pointerMoved(to point: NSPoint) {
-        cursor(at: point).set()
+        setCursor(cursor(at: point))
         onPoint(position(at: point))
     }
 
@@ -407,12 +457,50 @@ final class EmojiGridView: NSView {
         release(at: point, shift: shift)
     }
 
+    override func mouseEntered(with event: NSEvent) {
+        hoveredAt = event.locationInWindow
+        setCursor(cursor(at: convert(event.locationInWindow, from: nil)))
+    }
+
     override func mouseMoved(with event: NSEvent) {
+        hoveredAt = event.locationInWindow
         pointerMoved(to: convert(event.locationInWindow, from: nil))
     }
 
+    override func mouseExited(with event: NSEvent) {
+        hoveredAt = nil
+        setCursor(.arrow)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil, hoveredAt != nil {
+            hoveredAt = nil
+            setCursor(.arrow)
+        }
+    }
+
     override func cursorUpdate(with event: NSEvent) {
-        cursor(at: convert(event.locationInWindow, from: nil)).set()
+        hoveredAt = event.locationInWindow
+        setCursor(cursor(at: convert(event.locationInWindow, from: nil)))
+    }
+
+    private func refreshCursor() {
+        guard let hoveredAt else {
+            return
+        }
+        if let clip = enclosingScrollView?.contentView {
+            guard clip.bounds.contains(clip.convert(hoveredAt, from: nil)) else {
+                return
+            }
+            setCursor(cursor(at: convert(hoveredAt, from: nil)))
+        } else {
+            let point = convert(hoveredAt, from: nil)
+            guard visibleRect.contains(point) else {
+                return
+            }
+            setCursor(cursor(at: point))
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -432,6 +520,12 @@ final class EmojiGridView: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             selectionView.layer?.backgroundColor = Palette.hoverBackground.cgColor
         }
+    }
+
+    private func retire(_ cell: PickerEmojiCell) {
+        cell.isHidden = true
+        cell.clear()
+        spareCells.append(cell)
     }
 
     override func accessibilityChildren() -> [Any]? {
@@ -493,6 +587,17 @@ final class PickerEmojiCell: NSView {
         setAccessibilityLabel(item.spokenName)
         setAccessibilityHelp(item.reason)
         setAccessibilityEnabled(!item.isLocked)
+    }
+
+    func clear() {
+        item = nil
+        position = nil
+        onPress = {}
+        picture.animates = false
+        picture.show(nil)
+        picture.isHidden = true
+        glyph.isHidden = true
+        glyph.emoji = ""
     }
 
     override func accessibilityPerformPress() -> Bool {

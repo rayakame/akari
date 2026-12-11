@@ -394,8 +394,13 @@ final class ForumModelTests {
         }
     }
 
-    func offer(_ emoji: TagEmoji?) {
-        store.update { $0.channels[id(13)]?.forum?.defaultReaction = emoji }
+    // `hidden`: a custom default the core leaves out, as the user may not use it.
+    func offer(_ emoji: TagEmoji?, hidden: EmojiId? = nil) {
+        store.update { state in
+            state.channels[id(13)]?.forum?.defaultReaction = emoji
+            state.channels[id(13)]?.forum?.defaultReactionId =
+                if case .custom(let custom, _, _, _) = emoji { custom } else { hidden }
+        }
     }
 
     @Test
@@ -549,12 +554,16 @@ final class ForumModelTests {
     }
 
     @Test
-    func aCustomDefaultReactionComesWithoutItsName() {
-        let key = ImageKey.emoji(emojiId: id(9), animated: false)
-
+    func aCustomDefaultReactionCarriesItsKnownMetadata() {
+        let still = ImageKey.emoji(emojiId: id(9), animated: false)
         #expect(
-            ReactionEmoji(.custom(id: id(9), key: key))
-                == ReactionEmoji(id: id(9), name: nil, animated: false, key: key))
+            ReactionEmoji(.custom(id: id(9), name: nil, animated: false, key: still))
+                == ReactionEmoji(id: id(9), name: nil, animated: false, key: still))
+
+        let animated = ImageKey.emoji(emojiId: id(10), animated: true)
+        #expect(
+            ReactionEmoji(.custom(id: id(10), name: "dance", animated: true, key: animated))
+                == ReactionEmoji(id: id(10), name: "dance", animated: true, key: animated))
     }
 
     @Test
@@ -1227,5 +1236,80 @@ final class ForumModelTests {
         #expect(cards[1].reaction?.emoji == .unicode("👍"))
         #expect(cards[1].reaction?.count == 3)
         session.close()
+    }
+
+    @Test(arguments: [
+        StoreEvent.guildEmojisChanged(guildId: id(2)),
+        .guildAdded(guildId: id(2)),
+    ])
+    func customDefaultReactionRefreshesOnEmojiAndGuildListChanges(event: StoreEvent) throws {
+        let initialKey = ImageKey.emoji(emojiId: id(9), animated: false)
+        let renamedKey = ImageKey.emoji(emojiId: id(9), animated: true)
+        offer(.custom(id: id(9), name: "old", animated: false, key: initialKey))
+        list([41])
+        store.update { state in
+            state.postPreviews[id(41)] = .loaded(message: message(41, in: 41))
+            state.allow(reacting(), message: 41, in: 41)
+        }
+        let session = inForum()
+        let forum = try forum(session)
+        #expect(forum.posts.first?.reaction?.emoji.name == "old")
+        #expect(forum.posts.first?.reaction?.emoji.animated == false)
+
+        offer(.custom(id: id(9), name: "party", animated: true, key: renamedKey))
+        forum.apply(EventBatch([event]))
+
+        #expect(forum.posts.first?.reaction?.emoji.name == "party")
+        #expect(forum.posts.first?.reaction?.emoji.animated == true)
+        session.close()
+    }
+
+    @Test(arguments: [
+        StoreEvent.guildEmojisChanged(guildId: id(2)),
+        .guildAdded(guildId: id(2)),
+        .currentMemberUpdated(guildId: id(2)),
+    ])
+    func hiddenCustomDefaultReactionRefreshesWhenItBecomesUsable(event: StoreEvent) throws {
+        let key = ImageKey.emoji(emojiId: id(9), animated: true)
+        offer(nil, hidden: id(9))
+        list([41])
+        store.update { state in
+            state.postPreviews[id(41)] = .loaded(message: message(41, in: 41))
+            state.allow(reacting(), message: 41, in: 41)
+        }
+        let session = inForum()
+        let forum = try forum(session)
+        #expect(forum.posts.first?.reaction == nil)
+
+        offer(.custom(id: id(9), name: "party", animated: true, key: key))
+        forum.apply(EventBatch([event]))
+
+        #expect(forum.posts.first?.reaction?.emoji.name == "party")
+        #expect(forum.posts.first?.reaction?.emoji.animated == true)
+        session.close()
+    }
+
+    @Test(arguments: [
+        StoreEvent.guildEmojisChanged(guildId: id(2)),
+        .guildAdded(guildId: id(2)),
+        .currentMemberUpdated(guildId: id(2)),
+        .guildUpdated(guildId: id(2)),
+    ])
+    func aForumWithoutACustomDefaultReactionIgnoresOtherServersEmojiAndRoles(event: StoreEvent)
+        throws
+    {
+        for offered in [nil, TagEmoji.unicode(emoji: "🔥")] {
+            offer(offered)
+            list([41])
+            let session = inForum()
+            let forum = try forum(session)
+            account.log.forget()
+
+            forum.apply(EventBatch([event]))
+
+            #expect(
+                !account.log.reads.contains { if case .forumPosts = $0 { true } else { false } })
+            session.close()
+        }
     }
 }

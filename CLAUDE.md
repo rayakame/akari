@@ -69,7 +69,7 @@ told apart), removes others' for moderators and lists who reacted, page by page;
 picker's data (Unicode's emoji from the `emojis` crate with the short names Discord's users type,
 up to what the host's font draws, the user's servers' emoji and whether and why not they may be
 used in a channel, the user's own count of recently used reactions in the cache, the three quick
-reactions and search); the messages replies answer in a store of their
+reactions and search, and the user's skin tone, saved to Discord's settings proto at once); the messages replies answer in a store of their
 own (loaded, deleted or not loaded, bounded per channel, kept current by edits and deletes);
 whether a channel has pins the user hasn't seen (the pins dot); and says what the user may do
 with a message (`MessageActions`: reply, edit, delete, pin, react, mark unread, copy its link,
@@ -98,7 +98,7 @@ reaction back and list who reacted, list what the emoji picker offers in a chann
 mentions and pins dot come from, and get an image as the app would for a box of a given size. `akari-ffi` exposes the client, both logins, `Account`, store reads, change events
 and the message APIs, including the send rules, the read calls and `end_session`, and images
 (`PendingImage`, placeholders, layout, the records' image keys, a message's stickers and each custom
-emoji span's key, the display settings, attachments with their kind, size, placeholder, key,
+emoji span's key, the display settings, the skin tone and its write, attachments with their kind, size, placeholder, key,
 place and cover, embeds with their text formatted by Discord's embed rules, the age gate and the
 agreement, the hidden download options, forums: their settings, post lists, first messages, the
 row's post count, the posts' new-message counts, what the user may post and creating a post, a
@@ -164,7 +164,7 @@ rolling in the key window, the user's own in the brand's colors, an add button a
 changed in place without rebuilding the row), a click adds or takes back, the hover bar has three
 quick reactions, Add Reaction (the bar's, a row's add button, a post's React to Post, the menu's
 "View More") opens the emoji picker beside it (search, a strip of sections, the grid with pinned
-headers, the arrows, Return and Shift, the row kept lit while it is open), the menu has
+headers, the skin tone's hand, the arrows, Return and Shift, the row kept lit while it is open), the menu has
 View Reactions (a window with the emoji by count and who reacted, a hundred at a time, with a ✕
 where allowed) and, for moderators, Remove Reactions and Remove All Reactions after a question,
 "Show emoji reactions" off hides the pills, the quick reactions and Add Reaction, and forum cards

@@ -112,6 +112,8 @@ pub enum StoreEvent {
     /// The display settings changed; read `display_settings` again, and the messages: their
     /// attachments may show otherwise.
     DisplaySettingsChanged,
+    /// The picker's skin tone changed; read `skin_tone` again.
+    SkinToneChanged,
     /// The guild's custom emoji changed: read `custom_emoji_sections` again where the picker
     /// shows.
     GuildEmojisChanged {
@@ -268,6 +270,7 @@ impl StoreEvent {
             },
             E::ServerListChanged => Self::ServerListChanged,
             E::DisplaySettingsChanged => Self::DisplaySettingsChanged,
+            E::SkinToneChanged => Self::SkinToneChanged,
             E::GuildEmojisChanged { guild_id } => Self::GuildEmojisChanged { guild_id },
             E::AgeGateChanged { guild_id } => Self::AgeGateChanged { guild_id },
             E::GuildSettingsChanged { guild_id } => Self::GuildSettingsChanged { guild_id },

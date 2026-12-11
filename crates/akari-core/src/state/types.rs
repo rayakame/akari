@@ -315,7 +315,8 @@ pub struct PostNewCount {
 #[non_exhaustive]
 pub struct ForumSettings {
     pub tags: Box<[ForumTag]>,
-    /// The reaction a post's card offers before it has any.
+    /// The default reaction as Discord sets it; what a post's card offers is
+    /// [`Store::forum_default_reaction`](super::Store::forum_default_reaction).
     pub default_reaction: Option<TagEmoji>,
     /// The post list's order until the user picks another.
     pub sort: ForumSort,

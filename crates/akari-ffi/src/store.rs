@@ -169,6 +169,12 @@ impl Store {
         self.core.display_settings().into()
     }
 
+    /// The skin tone the picker applies: the user's pick at once, else Discord's;
+    /// `SkinToneChanged` says to read it again.
+    pub fn skin_tone(&self) -> crate::emoji::SkinTone {
+        self.core.skin_tone().into()
+    }
+
     /// Whether the channel's messages wait behind the age gate; `AgeGateChanged` says to read
     /// it again.
     pub fn age_gate(&self, channel_id: ChannelId) -> AgeGate {
@@ -405,7 +411,7 @@ impl Store {
     pub fn channel(&self, id: ChannelId) -> Option<Channel> {
         self.core
             .channel(id)
-            .map(|channel| Channel::from(&*channel))
+            .map(|channel| Channel::from_store(&channel, &self.core))
     }
 
     /// The channels among `ids` the store knows, in the order given.

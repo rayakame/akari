@@ -55,6 +55,59 @@ impl EmojiGroup {
     ];
 }
 
+/// The skin tone the user picks for emoji of one person, Discord's five and the default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum SkinTone {
+    /// Yellow: no modifier.
+    #[default]
+    Default,
+    Light,
+    MediumLight,
+    Medium,
+    MediumDark,
+    Dark,
+}
+
+impl SkinTone {
+    /// The default, then light to dark.
+    pub const ALL: [Self; 6] = [
+        Self::Default,
+        Self::Light,
+        Self::MediumLight,
+        Self::Medium,
+        Self::MediumDark,
+        Self::Dark,
+    ];
+
+    /// Its modifier (U+1F3FB to U+1F3FF), as Discord's settings keep it; empty for the default.
+    pub fn modifier(self) -> &'static str {
+        match self {
+            Self::Default => "",
+            Self::Light => "\u{1f3fb}",
+            Self::MediumLight => "\u{1f3fc}",
+            Self::Medium => "\u{1f3fd}",
+            Self::MediumDark => "\u{1f3fe}",
+            Self::Dark => "\u{1f3ff}",
+        }
+    }
+
+    /// The tone whose [`modifier`](Self::modifier) `text` is.
+    pub fn from_modifier(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tone| tone.modifier() == text)
+    }
+
+    fn form(self) -> emojis::SkinTone {
+        match self {
+            Self::Default => emojis::SkinTone::Default,
+            Self::Light => emojis::SkinTone::Light,
+            Self::MediumLight => emojis::SkinTone::MediumLight,
+            Self::Medium => emojis::SkinTone::Medium,
+            Self::MediumDark => emojis::SkinTone::MediumDark,
+            Self::Dark => emojis::SkinTone::Dark,
+        }
+    }
+}
+
 /// A Unicode emoji the catalog knows.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct UnicodeEmoji(&'static emojis::Emoji);
@@ -149,9 +202,25 @@ impl UnicodeEmoji {
         }
     }
 
-    /// Whether it comes in skin tones (Akari lists the default only).
-    pub fn has_skin_tones(self) -> bool {
-        self.0.skin_tone().is_some()
+    /// Whether the user's skin tone applies to it: an emoji of one person. Two-person emoji (🤝,
+    /// 👫) never take it, as in Discord's picker.
+    pub fn takes_skin_tone(self) -> bool {
+        self.0.skin_tones().is_some_and(|forms| forms.count() == 6)
+    }
+
+    /// Its form in `tone` when it [takes one](Self::takes_skin_tone), else itself.
+    pub fn with_skin_tone(self, tone: SkinTone) -> Self {
+        if !self.takes_skin_tone() {
+            return self;
+        }
+        self.0.with_skin_tone(tone.form()).map_or(self, Self)
+    }
+
+    /// Its default (yellow) skin-tone form, or itself if it has no skin tones.
+    pub fn default_tone(self) -> Self {
+        self.0
+            .with_skin_tone(emojis::SkinTone::Default)
+            .map_or(self, Self)
     }
 
     pub fn version(self) -> EmojiVersion {
@@ -169,6 +238,18 @@ impl UnicodeEmoji {
 /// as exactly one emoji (akari-markdown's rule): text-presentation symbols without their variation
 /// selector, and ©, ® and ™, which it leaves as text.
 pub fn shortcode(text: &str) -> Option<String> {
+    shortcode_lookup(text, true)
+}
+
+/// A Unicode reaction's name as tooltips, menus and the reactions window show it, without colons
+/// (`grinning`, `thumbsup_tone3`, `flag_de`), a lone regional indicator as `regional_indicator_a`.
+/// Unlike [`shortcode`], accepts unqualified forms (such as `⚧`, `👁‍🗨` and `❤`) that Discord
+/// sends in reactions without U+FE0F; ©, ® and ™ still return `None`.
+pub fn reaction_shortcode(text: &str) -> Option<String> {
+    shortcode_lookup(text, false)
+}
+
+fn shortcode_lookup(text: &str, exact: bool) -> Option<String> {
     let mut chars = text.chars();
     if let (Some(first), None) = (chars.next(), chars.next())
         && let Some(letter) = regional_letter(first)
@@ -179,7 +260,7 @@ pub fn shortcode(text: &str) -> Option<String> {
         return None;
     }
     UnicodeEmoji::get(text)
-        .filter(|emoji| emoji.as_str() == text)
+        .filter(|emoji| !exact || emoji.as_str() == text)
         .map(|emoji| emoji.name().into_owned())
 }
 
@@ -282,25 +363,37 @@ pub(crate) struct Query {
     separated: bool,
 }
 
-// `flag: Germany` is `flag_germany`.
+// `flag: Germany` is `flag_germany`. `+` and a leading `-` stay literal so `+`, `+1`, `-` and `-1`
+// search by those codes instead of becoming empty or a word separator.
 pub(crate) fn search_key(name: &str) -> String {
-    name.chars()
-        .filter_map(|c| match c {
-            ' ' | '-' | '_' => Some('_'),
-            c if c.is_alphanumeric() => Some(c),
-            _ => None,
-        })
-        .flat_map(char::to_lowercase)
-        .collect()
+    let mut out = String::with_capacity(name.len());
+    for (idx, c) in name.char_indices() {
+        match c {
+            ' ' | '_' => out.push('_'),
+            '-' if idx > 0 => out.push('_'),
+            '-' | '+' => out.push(c),
+            c if c.is_alphanumeric() => out.extend(c.to_lowercase()),
+            _ => {}
+        }
+    }
+    out
 }
 
-fn is_separator(c: char) -> bool {
-    matches!(c, ' ' | '-' | '_')
+fn is_separator_at(at: usize, c: char) -> bool {
+    matches!(c, ' ' | '_') || (c == '-' && at > 0)
+}
+
+fn has_separators(text: &str) -> bool {
+    text.char_indices().any(|(at, c)| is_separator_at(at, c))
 }
 
 fn bare(text: &str) -> Cow<'_, str> {
-    if text.contains(is_separator) {
-        Cow::Owned(text.chars().filter(|&c| !is_separator(c)).collect())
+    if has_separators(text) {
+        Cow::Owned(
+            text.char_indices()
+                .filter_map(|(at, c)| (!is_separator_at(at, c)).then_some(c))
+                .collect(),
+        )
     } else {
         Cow::Borrowed(text)
     }
@@ -322,9 +415,17 @@ impl Query {
     }
 
     // `key` is lowercase. The underscored forms alone decide a word's start.
+    #[cfg(test)]
     pub(crate) fn rank(&self, key: &str) -> Option<Match> {
-        self.rank_with(key, key.contains(is_separator), |query| {
-            rank_bare(key, query)
+        let mut bare_buf = String::new();
+        self.rank_into(key, &mut bare_buf)
+    }
+
+    // `key` is lowercase.
+    pub(crate) fn rank_into(&self, key: &str, bare_buf: &mut String) -> Option<Match> {
+        self.rank_with(key, has_separators(key), |query| {
+            fill_bare(key, bare_buf);
+            rank_plain(bare_buf, query)
         })
     }
 
@@ -333,7 +434,9 @@ impl Query {
             .0
             .iter()
             .filter_map(|SearchName { name, bare }| {
-                self.rank_with(name, bare.is_some(), |query| rank(bare.as_deref()?, query))
+                self.rank_with(name, bare.is_some(), |query| {
+                    rank_plain(bare.as_deref()?, query)
+                })
             })
             .min()
     }
@@ -376,13 +479,7 @@ struct SearchName {
 impl SearchNames {
     fn of(emoji: UnicodeEmoji) -> Self {
         let mut names: Vec<String> = vec![emoji.name().into_owned(), search_key(emoji.cldr_name())];
-        let listed = emoji.as_str();
-        for name in short_names(listed)
-            .iter()
-            .chain(aliases::of(listed))
-            .copied()
-            .chain(emoji.0.shortcodes())
-        {
+        for name in emoji.shortcodes() {
             if !names.iter().any(|known| known == name) {
                 names.push(name.to_owned());
             }
@@ -391,9 +488,8 @@ impl SearchNames {
             names
                 .into_iter()
                 .map(|name| {
-                    let bare = name
-                        .contains(is_separator)
-                        .then(|| bare(&name).into_owned().into_boxed_str());
+                    let bare =
+                        has_separators(&name).then(|| bare(&name).into_owned().into_boxed_str());
                     SearchName {
                         name: name.into_boxed_str(),
                         bare,
@@ -410,53 +506,25 @@ pub(crate) fn searchable() -> impl Iterator<Item = (UnicodeEmoji, &'static Searc
     listed().zip(NAMES.get_or_init(|| listed().map(SearchNames::of).collect()))
 }
 
-// `query` (without separators) in `key` with the key's separators skipped, in place: search runs
-// it for every custom emoji on every keystroke. Bytes compare as characters do, separators being
-// ASCII.
-fn rank_bare(key: &str, query: &str) -> Option<Match> {
-    let (key, query) = (key.as_bytes(), query.as_bytes());
-    let first = *query.first()?;
-    let mut leading = true;
-    for (at, &byte) in key.iter().enumerate() {
-        if is_separator_byte(byte) {
-            continue;
-        }
-        if byte == first
-            && let Some(rest) = key.get(at..).and_then(|from| follows(from, query))
-        {
-            return Some(
-                match (leading, rest.iter().all(|&byte| is_separator_byte(byte))) {
-                    (true, true) => Match::Exact,
-                    (true, false) => Match::Prefix,
-                    (false, _) => Match::Contains,
-                },
-            );
-        }
-        leading = false;
-    }
-    None
+fn fill_bare(key: &str, buf: &mut String) {
+    buf.clear();
+    buf.extend(
+        key.char_indices()
+            .filter_map(|(at, c)| (!is_separator_at(at, c)).then_some(c)),
+    );
 }
 
-// What is left of `key` after `query`, if `key` starts with it once its separators are skipped.
-fn follows<'a>(key: &'a [u8], query: &[u8]) -> Option<&'a [u8]> {
-    let mut rest = key;
-    for &wanted in query {
-        loop {
-            let (&byte, tail) = rest.split_first()?;
-            rest = tail;
-            if !is_separator_byte(byte) {
-                if byte != wanted {
-                    return None;
-                }
-                break;
-            }
-        }
+// `key` has no separators, so word prefixes do not apply and linear substring search suffices.
+fn rank_plain(key: &str, query: &str) -> Option<Match> {
+    if key == query {
+        Some(Match::Exact)
+    } else if key.starts_with(query) {
+        Some(Match::Prefix)
+    } else if key.contains(query) {
+        Some(Match::Contains)
+    } else {
+        None
     }
-    Some(rest)
-}
-
-fn is_separator_byte(byte: u8) -> bool {
-    matches!(byte, b' ' | b'-' | b'_')
 }
 
 fn rank(key: &str, query: &str) -> Option<Match> {

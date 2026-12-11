@@ -281,6 +281,9 @@ impl From<&Guild> for GuildRow {
 
 impl GuildRow {
     pub(super) fn into_guild(self, id: GuildId) -> Guild {
+        let mut emojis: Vec<GuildEmoji> = self.emojis.into_iter().map(GuildEmoji::from).collect();
+        emojis.sort_by_key(|emoji| emoji.id);
+        emojis.dedup_by_key(|emoji| emoji.id);
         Guild {
             id,
             name: self.name,
@@ -303,7 +306,7 @@ impl GuildRow {
             large: self.large,
             default_message_notifications: level(self.default_level),
             community: self.community,
-            emojis: self.emojis.into_iter().map(GuildEmoji::from).collect(),
+            emojis: emojis.into(),
             age_restricted: self.age_restricted,
         }
     }

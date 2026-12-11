@@ -27,6 +27,7 @@ const THREADS: &str = "channels/{}/threads";
 const MESSAGE_THREADS: &str = "channels/{}/messages/{}/threads";
 const REFRESH_URLS: &str = "attachments/refresh-urls";
 const EXPLICIT_MEDIA: &str = "channels/{}/explicit-media";
+const SETTINGS_PROTO: &str = "users/@me/settings-proto/{}";
 const EMOJI_SOURCE: &str = "emojis/{}/source";
 const STICKER: &str = "stickers/{}";
 const STICKER_GUILD: &str = "stickers/{}/guild";
@@ -896,6 +897,26 @@ impl AccountRest {
             .into_iter()
             .map(|refreshed| (refreshed.original, refreshed.refreshed))
             .collect())
+    }
+
+    // Discord answers with the settings it has now; the gateway brings what others changed.
+    pub(crate) async fn patch_settings_proto(
+        &self,
+        kind: u32,
+        settings: &str,
+    ) -> Result<(), RequestError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            settings: &'a str,
+        }
+        let body = Body { settings };
+        let path = format!("users/@me/settings-proto/{kind}");
+        let route = RouteKey::new(Method::Patch, SETTINGS_PROTO, 0);
+        self.send(route, Waiting::Allowed, || {
+            Ok(self.request(HttpMethod::PATCH, &path)?.json(&body))
+        })
+        .await?;
+        Ok(())
     }
 
     pub(crate) fn server_now_millis(&self) -> Option<i64> {

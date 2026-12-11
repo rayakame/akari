@@ -47,8 +47,12 @@ struct EmojiPickerRenders {
         print("RENDER \(file.path) \(note)")
     }
 
-    func picker(_ appearance: NSAppearance.Name, found: [String: [PickerEmoji]] = [:]) throws -> PickerHarness {
-        let harness = try PickerHarness(found: found, icons: [GuildId(rawValue: 1): .guildIcon(guildId: GuildId(rawValue: 1), hash: "abc")])
+    func picker(
+        _ appearance: NSAppearance.Name, found: [String: [PickerEmoji]] = [:], tone: SkinTone = .default
+    ) throws -> PickerHarness {
+        let harness = try PickerHarness(
+            found: found, icons: [GuildId(rawValue: 1): .guildIcon(guildId: GuildId(rawValue: 1), hash: "abc")],
+            tone: tone)
         let window = ScaledWindow.make(scale: 2)
         window.appearance = NSAppearance(named: appearance)
         window.setContentSize(EmojiPickerView.size)
@@ -101,6 +105,19 @@ struct EmojiPickerRenders {
         harness.type("zzz")
         try await eventually { harness.model.foundNothing }
         try save(harness.view, "6-nothing-found", theme: theme)
+    }
+
+    @Test(arguments: [NSAppearance.Name.darkAqua, .aqua])
+    func skinTones(_ appearance: NSAppearance.Name) async throws {
+        let theme = appearance == .darkAqua ? "dark" : "light"
+        let harness = try picker(appearance, tone: .medium)
+        harness.model.jump(to: .unicode(.peopleAndBody))
+        try await loaded(harness)
+        try save(harness.view, "9-skin-tone", theme: theme, note: "People & Body in the medium tone")
+
+        harness.view.toneButton.performClick(nil)
+        harness.command(#selector(NSResponder.moveDown(_:)))
+        try save(harness.view, "10-skin-tone-list", theme: theme, note: "the list open, None under the keys")
     }
 
     @Test(arguments: [NSAppearance.Name.darkAqua, .aqua])

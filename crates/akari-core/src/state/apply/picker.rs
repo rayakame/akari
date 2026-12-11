@@ -1,14 +1,18 @@
 use std::sync::Arc;
 
 use super::State;
-use crate::emoji::{EmojiVersion, Query, UnicodeEmoji};
+use crate::emoji::{EmojiVersion, Query, SkinTone, UnicodeEmoji};
+use crate::gateway::settings_proto::skin_tone_settings;
 use crate::model::{ChannelId, EmojiId, GuildId, Permissions, PremiumType};
-use crate::state::picker::{CustomEmoji, EmojiAccess, EmojiSection, Found, PickerEmoji, Source};
+use crate::state::StoreEvent;
+use crate::state::picker::{
+    CustomEmoji, EmojiAccess, EmojiSection, Found, PickerEmoji, Source, ToneAsk,
+};
 #[cfg(test)]
 use crate::state::picker::{ranked, unicode_matches};
 use crate::state::reactions::ReactionEmoji;
 use crate::state::settings::ServerListItem;
-use crate::state::types::GuildEmoji;
+use crate::state::types::{GuildEmoji, TagEmoji};
 
 // The official client's fill when fewer than three frequently used reactions may be used here.
 const QUICK_DEFAULTS: [&str; 3] = ["💯", "😆", "💖"];
@@ -77,31 +81,78 @@ impl State {
         now_millis: i64,
     ) -> Option<EmojiAccess> {
         let here = self.emoji_here(channel, now_millis)?;
-        let (guild, found) = self.guild_emoji(emoji)?;
-        Some(self.access_of(&here, guild, &found))
+        let (guild, found) = self.guild_emoji_ref(emoji)?;
+        Some(self.access_of(&here, guild, found))
     }
 
     // A forum's default reaction names its custom emoji by ID alone; the request's path wants the
-    // name.
+    // name, and the optimistic reaction wants whether it animates.
     pub(crate) fn name_custom_emoji(&self, emoji: &mut ReactionEmoji) {
-        if emoji.name.is_none()
-            && let Some(id) = emoji.id
+        if let Some(id) = emoji.id
+            && let Some((_, found)) = self.guild_emoji_ref(id)
         {
-            emoji.name = self.guild_emoji(id).map(|(_, found)| found.name);
+            if emoji.name.is_none() {
+                emoji.name = Some(found.name.clone());
+            }
+            if !emoji.animated {
+                emoji.animated = found.animated;
+            }
         }
     }
 
-    pub(crate) fn guild_emoji(&self, emoji: EmojiId) -> Option<(GuildId, GuildEmoji)> {
+    pub(crate) fn guild_emoji_ref(&self, emoji: EmojiId) -> Option<(GuildId, &GuildEmoji)> {
         self.entities.guilds.values().find_map(|guild| {
             let index = guild
                 .emojis
                 .binary_search_by_key(&emoji, |known| known.id)
                 .ok()?;
-            Some((guild.id, guild.emojis[index].clone()))
+            Some((guild.id, &guild.emojis[index]))
         })
     }
 
+    // Matches the official client's `getUsableCustomEmojiById`: present in a joined guild and
+    // either unrestricted or allowed by one of the current member's roles in that guild.
+    pub(crate) fn usable_custom_emoji(&self, emoji: EmojiId) -> Option<&GuildEmoji> {
+        let (guild, found) = self.guild_emoji_ref(emoji)?;
+        if !found.roles.is_empty()
+            && !self
+                .entities
+                .members
+                .get(&guild)
+                .is_some_and(|member| member.roles.iter().any(|role| found.roles.contains(role)))
+        {
+            return None;
+        }
+        Some(found)
+    }
+
+    pub(crate) fn forum_default_reaction(&self, forum: ChannelId) -> Option<ReactionEmoji> {
+        let settings = self.entities.channels.get(&forum)?.forum.as_deref()?;
+        match settings.default_reaction.as_ref()? {
+            TagEmoji::Custom(id) => {
+                let found = self.usable_custom_emoji(*id)?;
+                Some(ReactionEmoji::custom(
+                    *id,
+                    Some(&found.name),
+                    found.animated,
+                ))
+            }
+            TagEmoji::Unicode(emoji) => Some(ReactionEmoji::unicode(emoji)),
+        }
+    }
+
     pub(crate) fn emoji_guilds(&self, here: &Here) -> Vec<GuildId> {
+        if let Some(guild) = here.guild
+            && !here.external
+        {
+            return self
+                .entities
+                .guilds
+                .contains_key(&guild)
+                .then_some(guild)
+                .into_iter()
+                .collect();
+        }
         let rail = self
             .entities
             .server_list()
@@ -156,24 +207,29 @@ impl State {
         Arc::make_mut(&mut self.entities.settings.reaction_uses).note(emoji, now_millis);
     }
 
-    // `None`: the picker doesn't list it here, the store doesn't know it, or the host can't draw it.
+    // `None`: the picker doesn't offer it here, the store doesn't know it, or the host can't draw
+    // it.
     fn picker_emoji(
         &self,
         here: Option<&Here>,
         emoji: &ReactionEmoji,
         newest: EmojiVersion,
+        allow: impl Fn(EmojiAccess) -> bool,
     ) -> Option<PickerEmoji> {
         match emoji.id {
             Some(id) => {
-                let (guild_id, found) = self.guild_emoji(id)?;
-                let access = self.access_of(here?, guild_id, &found);
-                access.listed().then_some(PickerEmoji::Custom(CustomEmoji {
-                    guild_id,
-                    emoji: found,
-                    access,
-                }))
+                let (guild_id, found) = self.guild_emoji_ref(id)?;
+                let access = self.access_of(here?, guild_id, found);
+                allow(access).then(|| {
+                    PickerEmoji::Custom(CustomEmoji {
+                        guild_id,
+                        emoji: found.clone(),
+                        access,
+                    })
+                })
             }
             None => UnicodeEmoji::get(emoji.name.as_deref()?)
+                .map(UnicodeEmoji::default_tone)
                 .filter(|found| found.version() <= newest)
                 .map(PickerEmoji::Unicode),
         }
@@ -191,7 +247,12 @@ impl State {
             return STARTERS
                 .iter()
                 .filter_map(|emoji| {
-                    self.picker_emoji(here.as_ref(), &ReactionEmoji::unicode(emoji), newest)
+                    self.picker_emoji(
+                        here.as_ref(),
+                        &ReactionEmoji::unicode(emoji),
+                        newest,
+                        EmojiAccess::offered,
+                    )
                 })
                 .collect();
         }
@@ -200,8 +261,9 @@ impl State {
         let mut recent: Vec<PickerEmoji> = uses
             .ranked(now_millis)
             .into_iter()
-            .filter_map(|used| self.picker_emoji(here.as_ref(), &used.emoji, newest))
-            .filter(|emoji| emoji.access() != EmojiAccess::Unavailable)
+            .filter_map(|used| {
+                self.picker_emoji(here.as_ref(), &used.emoji, newest, EmojiAccess::offered)
+            })
             .collect();
         recent.sort_by_key(|emoji| !emoji.access().usable());
         recent
@@ -213,12 +275,33 @@ impl State {
         newest: EmojiVersion,
         now_millis: i64,
     ) -> Vec<PickerEmoji> {
-        let mut quick: Vec<PickerEmoji> = self
-            .recent_reactions(channel, newest, now_millis)
-            .into_iter()
-            .filter(|emoji| emoji.access().usable())
-            .take(QUICK)
-            .collect();
+        let here = self.emoji_here(channel, now_millis);
+        let uses = &self.entities.settings.reaction_uses;
+        let mut quick = Vec::with_capacity(QUICK);
+        if uses.uses().is_empty() {
+            quick.extend(
+                STARTERS
+                    .iter()
+                    .filter_map(|emoji| {
+                        self.picker_emoji(
+                            here.as_ref(),
+                            &ReactionEmoji::unicode(emoji),
+                            newest,
+                            EmojiAccess::usable,
+                        )
+                    })
+                    .take(QUICK),
+            );
+        } else {
+            quick.extend(
+                uses.ranked(now_millis)
+                    .into_iter()
+                    .filter_map(|used| {
+                        self.picker_emoji(here.as_ref(), &used.emoji, newest, EmojiAccess::usable)
+                    })
+                    .take(QUICK),
+            );
+        }
         for emoji in QUICK_DEFAULTS
             .iter()
             .filter_map(|emoji| UnicodeEmoji::get(emoji))
@@ -234,6 +317,72 @@ impl State {
 }
 
 impl State {
+    pub(crate) fn skin_tone(&self) -> SkinTone {
+        self.tone.wanted.unwrap_or(self.entities.settings.skin_tone)
+    }
+
+    pub(crate) fn tone_moved(&self, shown: SkinTone, events: &mut Vec<StoreEvent>) {
+        if self.skin_tone() != shown {
+            events.push(StoreEvent::SkinToneChanged);
+        }
+    }
+
+    pub(crate) fn wish_skin_tone(&mut self, tone: SkinTone, events: &mut Vec<StoreEvent>) {
+        let shown = self.skin_tone();
+        // With a write on its way, Discord's tone may be about to change.
+        self.tone.wanted = (self.tone.sending.is_some()
+            || tone != self.entities.settings.skin_tone)
+            .then_some(tone);
+        self.tone_moved(shown, events);
+    }
+
+    // `None` while a write is on its way, without a pick to send, and before this session's
+    // settings are known.
+    pub(crate) fn skin_tone_ask(&mut self, events: &mut Vec<StoreEvent>) -> Option<ToneAsk> {
+        if self.tone.sending.is_some() {
+            return None;
+        }
+        let tone = self.tone.wanted?;
+        if tone == self.entities.settings.skin_tone {
+            self.tone.wanted = None;
+            return None;
+        }
+        let sent = self.entities.settings.text_and_images.as_deref()?;
+        match skin_tone_settings(sent, tone.modifier()) {
+            Ok(settings) => {
+                self.tone.sending = Some(tone);
+                Some(ToneAsk { tone, settings })
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "skin tone not written");
+                let shown = self.skin_tone();
+                self.tone.wanted = None;
+                self.tone_moved(shown, events);
+                None
+            }
+        }
+    }
+
+    // A refusal shows Discord's tone again, unless the user picked another meanwhile.
+    pub(crate) fn skin_tone_answered(
+        &mut self,
+        tone: SkinTone,
+        saved: bool,
+        events: &mut Vec<StoreEvent>,
+    ) {
+        let shown = self.skin_tone();
+        self.tone.sending = None;
+        if saved {
+            self.entities.settings.skin_tone = tone;
+        }
+        if self.tone.wanted == Some(tone) {
+            self.tone.wanted = None;
+        }
+        self.tone_moved(shown, events);
+    }
+}
+
+impl State {
     // Apart from the Unicode matches so that the store's lock covers only the custom emoji.
     pub(crate) fn custom_matches(
         &self,
@@ -245,6 +394,7 @@ impl State {
             return Vec::new();
         };
         let mut found = Vec::new();
+        let mut bare = String::new();
         for (place, guild_id) in self.emoji_guilds(&here).into_iter().enumerate() {
             let Some(guild) = self.entities.guilds.get(&guild_id) else {
                 continue;
@@ -255,11 +405,11 @@ impl State {
                 Source::Elsewhere
             };
             for emoji in guild.emojis.iter() {
-                let Some(rank) = query.rank(&emoji.name.to_lowercase()) else {
+                let Some(rank) = query.rank_into(&emoji.name.to_lowercase(), &mut bare) else {
                     continue;
                 };
                 let access = self.access_of(&here, guild_id, emoji);
-                if access.listed() {
+                if access.offered() {
                     found.push(Found {
                         emoji: PickerEmoji::Custom(CustomEmoji {
                             guild_id,

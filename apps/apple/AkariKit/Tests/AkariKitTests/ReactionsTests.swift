@@ -282,6 +282,41 @@ final class ReactionsModelTests {
         #expect(quick.map(\.hint) == ["Click to react", "Click to remove", "Click to react"])
         #expect(quick[1].accessibilityLabel == "Click to remove laughing")
         #expect(quick[0].accessibilityLabel == "Click to react with 100")
+        #expect(!store.reads.contains(.skinTone), "none of them takes a tone")
+    }
+
+    // The official client names them in the picker's words; VoiceOver keeps the plain name.
+    @Test
+    func theQuickReactionsComeInTheUsersToneAndAreMineByIt() {
+        store.update { state in
+            state.skinTone = .medium
+            state.quickReactions[id(11)] = ["👍", "🤝", "💯"].map(pickerEmoji)
+        }
+        react(reaction("👍🏽", 1, me: true), reaction("💯", 1, me: true))
+
+        let quick = model().quick(for: row())
+
+        #expect(quick.map(\.emoji.name) == ["👍🏽", "🤝", "💯"])
+        #expect(quick.map(\.name) == [":thumbsup::skin-tone-3:", ":handshake:", ":100:"])
+        #expect(quick.map(\.mine) == [true, false, true])
+        #expect(quick[0].accessibilityLabel == "Click to remove thumbsup")
+        #expect(store.reads.contains(.skinTone))
+    }
+
+    @Test
+    func theMenuComesInTheUsersToneToo() {
+        store.update { state in
+            state.skinTone = .dark
+            state.recentReactions[id(11)] = ["👍", "😆"].map(pickerEmoji)
+            state.quickReactions[id(11)] = ["👍", "💯"].map(pickerEmoji)
+        }
+        react(reaction("👍", 1, me: true))
+
+        let menu = model().menu(for: row())
+
+        #expect(menu.map(\.emoji.name) == ["👍🏿", "😆", "💯"])
+        #expect(menu.map(\.name) == [":thumbsup::skin-tone-5:", ":laughing:", ":100:"])
+        #expect(menu.map(\.mine) == [false, false, false])
     }
 
     @Test
@@ -311,6 +346,22 @@ final class ReactionsModelTests {
 
         #expect(menu.map(\.emoji.name) == Array(faces.prefix(12)))
         #expect(ReactionsModel.menuLimit == 12)
+    }
+
+    @Test
+    func theMenuCapsQuickReactionsAtMenuLimitWhenRecentsAreJustBelowIt() {
+        let recents = ["😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "🙃", "🫠"]
+        let quicks = ["🔥", "🎉", "💯"]
+        store.update { state in
+            state.recentReactions[id(11)] = recents.map(pickerEmoji)
+            state.quickReactions[id(11)] = quicks.map(pickerEmoji)
+        }
+
+        let menu = model().menu(for: row())
+
+        #expect(menu.count == ReactionsModel.menuLimit)
+        #expect(store.reads.contains(.quickReactions(here, EmojiCatalog.newest)))
+        #expect(menu.map(\.emoji.name) == recents + ["🔥"])
     }
 
     @Test
@@ -501,7 +552,7 @@ final class ReactionsModelTests {
         reactions.pointerEntered(shown, on: row())
         try await eventually { self.tooltips == ["100 👍"] }
 
-        #expect(reactions.tooltip(of: shown, on: row()) == "👍 reacted by Alex and Alex")
+        #expect(reactions.tooltip(of: shown, on: row()) == ":thumbsup: reacted by Alex and Alex")
     }
 
     @Test
@@ -1020,12 +1071,12 @@ final class ReactionsModelTests {
         let model = model()
         model.pointerEntered(try pill("👍"), on: row())
         try await eventually { !self.tooltips.isEmpty }
-        #expect(model.tooltip(of: try pill("👍"), on: row()) == "👍 reacted by Ann")
+        #expect(model.tooltip(of: try pill("👍"), on: row()) == ":thumbsup: reacted by Ann")
 
         model.apply(
             EventBatch([.messageReactionsChanged(channelId: id(99), messageId: it)]),
             channelId: here)
 
-        #expect(model.tooltip(of: try pill("👍"), on: row()) == "👍 reacted by Ann")
+        #expect(model.tooltip(of: try pill("👍"), on: row()) == ":thumbsup: reacted by Ann")
     }
 }

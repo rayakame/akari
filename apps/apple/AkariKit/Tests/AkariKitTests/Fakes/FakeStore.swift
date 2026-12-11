@@ -10,6 +10,7 @@ final class FakeStore: Store, @unchecked Sendable {
         var serverList: [ServerListItem]?
         var guildSettings: [GuildId?: GuildSettings] = [:]
         var displaySettings = displayDefaults()
+        var skinTone = SkinTone.default
         var mutedChannels: Set<ChannelId> = []
         var guilds: [GuildId: Guild] = [:]
         var unavailableGuildIds: [GuildId] = []
@@ -151,6 +152,10 @@ final class FakeStore: Store, @unchecked Sendable {
 
     override func displaySettings() -> DisplaySettings {
         read(.displaySettings) { $0.displaySettings }
+    }
+
+    override func skinTone() -> SkinTone {
+        read(.skinTone) { $0.skinTone }
     }
 
     override func ageGate(channelId: ChannelId) -> AgeGate {
@@ -391,7 +396,7 @@ func unicodeEmojiRecord(_ emoji: String) -> UnicodeEmoji {
     catalog.first { $0.emoji == emoji }
         ?? UnicodeEmoji(
             emoji: emoji, name: emoji, shortcodes: [], cldrName: emoji, group: .symbols,
-            skinTones: false, version: EmojiVersion(major: 6, minor: 0))
+            skinTones: [], version: EmojiVersion(major: 6, minor: 0))
 }
 
 func customEmoji(

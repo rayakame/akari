@@ -1147,6 +1147,12 @@ impl Store {
         self.read(|inner| inner.state.display_settings())
     }
 
+    /// The skin tone the picker applies to emoji of one person: the user's pick at once, else
+    /// Discord's synced setting. `SkinToneChanged` says when to read it again.
+    pub fn skin_tone(&self) -> crate::emoji::SkinTone {
+        self.read(|inner| inner.state.skin_tone())
+    }
+
     /// Muted now by its own settings, for a thread by its own membership. Neither a muted
     /// category nor a muted guild makes its channels muted, nor a muted channel its threads;
     /// see [`guild_settings`](Self::guild_settings).
@@ -1186,6 +1192,13 @@ impl Store {
     /// emoji from a server the user isn't in, or one that's down.
     pub fn emoji_guild(&self, emoji: EmojiId) -> Option<GuildId> {
         self.read(|inner| inner.state.emoji_guild(emoji))
+    }
+
+    /// The reaction a forum's post cards offer before they have any: its default reaction, a
+    /// custom one with its server's name and animation. A custom one the user may not use (from a
+    /// server the user isn't in, deleted, or for roles the user lacks) is left out.
+    pub fn forum_default_reaction(&self, forum: ChannelId) -> Option<ReactionEmoji> {
+        self.read(|inner| inner.state.forum_default_reaction(forum))
     }
 
     /// Guilds that are down or blocked in the user's region.
@@ -1474,6 +1487,22 @@ impl Store {
     /// channel turned them off. The parent's `ChannelUpdated` says to read it again.
     pub fn hides_media_downloads(&self, channel: ChannelId) -> bool {
         self.read(|inner| inner.state.hides_media_downloads(channel))
+    }
+
+    pub(crate) fn wish_skin_tone(&self, tone: crate::emoji::SkinTone) {
+        self.write("tone", |inner, events| {
+            inner.state.wish_skin_tone(tone, events);
+        });
+    }
+
+    pub(crate) fn skin_tone_ask(&self) -> Option<picker::ToneAsk> {
+        self.write("tone", |inner, events| inner.state.skin_tone_ask(events))
+    }
+
+    pub(crate) fn skin_tone_answered(&self, tone: crate::emoji::SkinTone, saved: bool) {
+        self.write("tone", |inner, events| {
+            inner.state.skin_tone_answered(tone, saved, events);
+        });
     }
 
     pub(crate) fn agree_to_age_restricted(&self, guild: GuildId) {

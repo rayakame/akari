@@ -115,4 +115,15 @@ struct EmojiNameTests {
         #expect(quick.accessibilityLabel == "Click to remove laughing")
         #expect(QuickReaction(emoji: .unicode("💯"), mine: false).accessibilityLabel == "Click to react with 100")
     }
+
+    @Test
+    func pickedSelectorStrippedAndUnqualifiedUnicodeReactionsKeepTheirShortNames() throws {
+        let all = EmojiCatalog.groups.flatMap(\.emojis)
+        for glyph in ["\u{26a7}\u{fe0f}", "\u{1f441}\u{fe0f}\u{200d}\u{1f5e8}\u{fe0f}"] {
+            let unicode = try #require(all.first { $0.emoji == glyph })
+            let reaction = pickerReaction(emoji: .unicode(emoji: unicode), tone: .dark)
+            #expect(ReactionPill.name(of: reaction) == ":\(unicode.name):")
+        }
+        #expect(ReactionPill.name(of: .unicode("\u{2764}")) == ":heart:")
+    }
 }

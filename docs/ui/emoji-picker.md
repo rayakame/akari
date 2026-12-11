@@ -1,7 +1,7 @@
 # The emoji picker
 
 The panel that reacts to a message with any emoji the user may use: what opens it, where it
-stands, its parts, the keys and the pointer, and what is left out. What the official client does
+stands, its parts, the skin tone, the keys and the pointer, and what is left out. What the official client does
 is read from its code (canary 671549, 2026-11-12: the reactions read and the hover bar read);
 nothing here was observed in a running client. The official picker was the guide for Akari's own
 (plan decision D166): its look, sizes and symbols are Akari's, in the app's palette
@@ -35,11 +35,12 @@ the core ([emoji-picker.md](../protocol/emoji-picker.md)).
 ## While it is open
 
 - The panel takes the keyboard. A press anywhere else in the window closes it and does nothing
-  else; so do Escape, the window closing, minimizing, entering or leaving full screen, the app
-  going to the background and another of the app's windows taking the key (the session's own
-  after ⌘` or with an alert on it, another window), which keeps it. A window the picker raised
-  itself or a panel asked over it takes the key without closing it. A pick that Discord refuses
-  for too many reactions (one with Shift left the picker open) closes it before the alert shows.
+  else; so do Escape, the window closing, minimizing, entering or leaving full screen and another
+  of the app's windows taking the key (the session's own after ⌘` or with an alert on it, another
+  window), which keeps it. Another app coming forward leaves it open, and the press that brings
+  Akari back does only that. A window the picker raised itself or a panel asked over it takes the
+  key without closing it. A pick that Discord refuses for too many reactions (one with Shift left
+  the picker open) closes it before the alert shows.
 - **Its message's row stays lit** with its hover bar, as for its menu: what opened the picker is
   lit, the bar's Add Reaction (also for "View More") or the row's add button, not both; no other
   row hovers, and the pointer over the list changes nothing. The lit add button goes with the
@@ -57,11 +58,15 @@ official popout follows its opener.*
 shadow. Labelled "Reaction Picker" for VoiceOver, as the official dialog.
 
 - **The search field**, across the top in a band of 52 with a `borderMuted` line under it: 32
-  high, 12 from the sides, radius 8, `inputBackground` with a `borderSubtle` border, the
+  high, 12 from the left and 8 short of the skin tone's hand, radius 8, `inputBackground` with a `borderSubtle` border, the
   magnifier (`interactiveTextActive`), the official placeholder of a picker that reacts, "Find
   the perfect reaction" (14, `textMuted`), and, once something is typed, an ✕ that empties it.
   VoiceOver calls it "Search emoji", as the official field. It has the keyboard's focus from the
   start and keeps it: nothing else in the panel takes it.
+- **The skin tone's hand**, right of the field, 12 from the panel's edge: a button of 32 with a
+  radius of 8 (`hoverBackground` under the pointer) showing 👏 at 24 in the user's tone
+  ([The skin tone](#the-skin-tone)). No tooltip, as the official button; VoiceOver calls it
+  "Select emoji skin tone, Medium skin tone" (the official words, "None" for the default).
 - **The strip**, the left 48 under the field, on `baseLowest`: one button of 32 per section, 4
   apart and 8 from the top, radius 8. Frequently Used is a clock, each server its icon at 24 with
   a radius of 6 (its initials on `hoverBackground` without one, or when it fails), then a line
@@ -107,7 +112,8 @@ section lists, which are dimmed and why, and how recently used is counted is the
 - Frequently Used is read when the picker opens and stays as it was while it is open: a pick
   with Shift doesn't move its emoji up, and nothing adds to it or reorders it. Of the changes
   below it only drops an emoji the picker no longer offers there (its server gone, now hidden,
-  or unavailable), and dims or brightens a custom one whose use changed in place.
+  or unavailable), and changes a custom one in place: dimmed or bright as its use changed, its new
+  name and image.
 - The other sections are read again when a server's emoji, the user's servers, their roles or the
   user change, when a server the picker lists changes, and when the user's permissions in the
   channel (a thread's: its parent's) change; a DM's new message reads nothing. The selected emoji
@@ -119,6 +125,62 @@ section lists, which are dimmed and why, and how recently used is counted is the
   way.
 - Unicode emoji newer than the system's emoji font draws are left out: Emoji 15.0 (what macOS 14
   draws) and each later version whose emoji the font all draws as one picture.
+- Emoji of one person show in the user's skin tone in every section and in a search's results
+  ([The skin tone](#the-skin-tone)).
+
+## The skin tone
+
+The official picker's hand button (the classic picker the client shows; its redesigned
+"Options" menu with a "Skin tone" submenu is an experiment, off by default) and what the tone
+changes, read from its code (desktop 0.0.425).
+
+- **Where the tone lives:** with the user's settings at Discord, shared by every client of the
+  account: `text_and_images.diversity_surrogate` in the settings proto
+  ([user-settings.md](../protocol/user-settings.md#the-skin-tone)). The official client kept it on
+  each device once (`EmojiDiversitySurrogate`) and moved it there. Another device's choice shows
+  at once, as does a new session's.
+- **The list:** a click on the hand opens the six tones over it, the current one first, then the
+  rest in the order None, Light, Medium-light, Medium, Medium dark, Dark, each as 👏 in its tone.
+  It covers the button, its top and right edge 1 outside it: 34 wide, a box of 32 per tone,
+  `surfaceHigher` with a `borderSubtle` border and a radius of 8; the tone under the pointer or the
+  keys on `hoverBackground` with a radius of 6. VoiceOver reads a list of buttons named by the
+  official en-US words: "None", "Light skin tone", "Medium-light skin tone", "Medium skin tone",
+  "Medium dark skin tone" (en-US has no hyphen there), "Dark skin tone"; the current one is
+  selected.
+- **Choosing** a tone closes the list and shows every emoji of one person in it at once; the
+  selection stays on its emoji and the grid where it was. Choosing the current one only closes
+  the list. The tone is saved to Discord; a refusal shows Discord's tone again.
+- **What follows the tone:** every Unicode emoji of one person, wherever the picker draws it
+  (Unicode's groups, Frequently Used, a search's results), and a pick reacts with that form; the
+  quick reactions and the menu's Add Reaction too ([reactions.md](reactions.md#quick-reactions)).
+  Two-person emoji (🤝, 🧑‍🤝‍🧑, 👫, 💏 and the rest) always show and react in their default form:
+  Discord's data gives the tone to emoji of one person only. Custom emoji and pills are as they
+  were: someone's 👍🏿 stays theirs.
+- The footer and VoiceOver keep the emoji's own name (`:thumbsup:`), as the official inspector,
+  and search finds emoji by their own names (`thumbsup_tone3` finds nothing, as there).
+
+| Key or click while the list is open | What it does |
+|---|---|
+| Up, Down (with Shift too) | the tone above or below |
+| Left, Right | nothing |
+| Return | chooses the tone the keys are on |
+| Escape | closes the list; the picker stays |
+| Typing | searches, and the list closes |
+| A click on a tone | chooses it |
+| A press elsewhere in the picker | closes the list and does nothing else |
+
+With the list closed the keys are the grid's ([Keys and the pointer](#keys-and-the-pointer)).
+
+*Akari:*
+
+- *The hand takes no Tab stop: the field keeps the keyboard's focus (D165); VoiceOver presses it.
+  The official button is one, and its list's keys work in keyboard mode.*
+- *A press elsewhere in the picker only closes the list, as Akari's popovers do; the official
+  press closes it and goes on to what was under the pointer.*
+- *The list shows at once; the official one grows from one tone to six in 125 ms.*
+- *The tone is saved at once, one save at a time, the newest choice last; the official client
+  saves 10 s after the last choice.*
+- *The sizes are Akari's; the official button is 38 square around a hand of 24.*
 
 ## Searching
 
@@ -137,9 +199,10 @@ section lists, which are dimmed and why, and how recently used is counted is the
 | Typing | searches |
 | Up, Down | the emoji above or below, the column kept, across sections; to the last emoji of a shorter row |
 | Left, Right | the emoji before or after, across sections |
+| Shift+arrows | as the arrows alone |
 | Return | reacts with the selected emoji and closes; before the search's answer to what was typed, with the answer's first once it comes (typing more drops it) |
 | Shift+Return | reacts with it and stays open |
-| Escape | closes, also with a search typed (the field's ✕ empties it) |
+| Escape | closes, also with a search typed (the field's ✕ empties it); with the skin tone list open, the list only |
 | The pointer over an emoji | selects it; the grid doesn't scroll |
 | A click on an emoji | reacts with it and closes, on the release over the emoji pressed (dragging off cancels); with Shift at the release it stays open |
 
@@ -168,8 +231,8 @@ section lists, which are dimmed and why, and how recently used is counted is the
 
 ## Left out
 
-- *Skin tones: there is no tone selector and no default tone; every emoji is offered in its
-  default form.*
+- *Two-person emoji in tones (🧑🏻‍🤝‍🧑🏿): the official picker offers neither one tone nor one per
+  person for them.*
 - *Favourites, and Discord's synced frecency: Frequently Used is Akari's own count, per account
   on this Mac.*
 - *Super reactions (the burst picker).*

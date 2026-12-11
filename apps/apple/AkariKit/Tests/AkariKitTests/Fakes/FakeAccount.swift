@@ -93,6 +93,12 @@ final class FakeAccount: Account, @unchecked Sendable {
     let agreements = Locked<[GuildId]>([])
 
     // As the core: the server's asking gates open.
+    // As the core: the store has it at once.
+    override func setSkinTone(tone: SkinTone) {
+        log.append(.setSkinTone(tone))
+        fakeStore.update { $0.skinTone = tone }
+    }
+
     override func agreeToAgeRestricted(guildId: GuildId) {
         agreements.withLock { $0.append(guildId) }
         fakeStore.update { store in

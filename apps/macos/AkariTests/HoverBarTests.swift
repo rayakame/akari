@@ -1420,6 +1420,25 @@ struct HoverBarTests {
         #expect(try list.barOwner() == 2)
     }
 
+    @Test
+    func anActionsVersionChangeReadsTheHoveredRowsQuickReactionsAgain() throws {
+        let list = BarList()
+        list.showGroups()
+        list.actions.quick[2] = [QuickReaction(emoji: .unicode("👍"), mine: false)]
+        try list.hover(2)
+        #expect(list.bar.quick.map(\.emoji) == [.unicode("👍")])
+
+        list.actions.calls = []
+        list.actions.quick[2] = [QuickReaction(emoji: .unicode("🎉"), mine: false)]
+        list.controller.show(
+            MessageTableState(rows: list.rows, reachedOldest: true, actionsVersion: 1))
+
+        #expect(list.actions.calls.contains("bar of 2"))
+        #expect(list.bar.quick.map(\.emoji) == [.unicode("🎉")])
+        #expect(list.hovered == [2])
+        #expect(try list.barOwner() == 2)
+    }
+
     // A relative time that changes reloads its row and may move the rows under a still pointer.
     @Test
     func aTimeRefreshReadsTheHoveredRowsBarAgain() throws {

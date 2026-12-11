@@ -111,6 +111,12 @@ impl Account {
         self.core.agree_to_age_restricted(guild_id);
     }
 
+    /// The skin tone for emoji of one person: the store has it at once, Discord's settings
+    /// once this session's READY came; a refusal shows Discord's tone again.
+    pub fn set_skin_tone(&self, tone: crate::emoji::SkinTone) {
+        self.core.set_skin_tone(tone.into());
+    }
+
     /// Keeps the channel's messages and adds new ones from the gateway.
     pub fn view_channel(&self, channel_id: ChannelId) {
         self.core.view_channel(channel_id);

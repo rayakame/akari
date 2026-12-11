@@ -89,9 +89,11 @@ async fn a_forum_and_its_posts_cross_as_records() {
             moderated: true,
             emoji: Some(TagEmoji::Custom {
                 id: emoji,
+                name: None,
+                animated: false,
                 key: ImageKey::Emoji {
                     emoji_id: emoji,
-                    animated: false
+                    animated: false,
                 },
             }),
         }]
@@ -346,5 +348,99 @@ async fn a_refused_post_says_why() {
             reason: "Blocked by AutoMod.".to_owned()
         })
     );
+    account.close();
+}
+
+#[tokio::test]
+async fn custom_default_reaction_resolves_guild_emoji_metadata() {
+    let gateway = FakeGateway::start().await;
+    let account = gateway.client().account(token("t"), USER).unwrap();
+    let subscription = account.store().subscribe();
+    account.connect().unwrap();
+    let mut ws = gateway.serve_ready().await;
+    events_until(&subscription, online).await;
+
+    let dance = EmojiId::new(600_000_000_000_000_009);
+    send(
+        &mut ws,
+        json!({"op": 0, "s": 2, "t": "GUILD_EMOJIS_UPDATE", "d": {
+            "guild_id": "200000000000000001",
+            "emojis": [{
+                "id": dance.get().to_string(),
+                "name": "dance",
+                "animated": true,
+                "available": true,
+            }],
+        }}),
+    )
+    .await;
+    send(
+        &mut ws,
+        json!({"op": 0, "s": 3, "t": "CHANNEL_CREATE", "d": {
+            "id": FORUM.get().to_string(), "type": 15, "guild_id": "200000000000000001",
+            "name": "help", "position": 3, "flags": 0, "permission_overwrites": [],
+            "default_reaction_emoji": {"emoji_id": dance.get().to_string(), "emoji_name": null},
+        }}),
+    )
+    .await;
+    events_until(
+        &subscription,
+        |event| matches!(event, StoreEvent::ChannelAdded { channel_id, .. } if *channel_id == FORUM),
+    )
+    .await;
+
+    let forum = account
+        .store()
+        .channel(FORUM)
+        .and_then(|channel| channel.forum)
+        .expect("the forum's settings");
+    assert_eq!(forum.default_reaction_id, Some(dance));
+    assert_eq!(
+        forum.default_reaction,
+        Some(TagEmoji::Custom {
+            id: dance,
+            name: Some("dance".to_owned()),
+            animated: true,
+            key: ImageKey::Emoji {
+                emoji_id: dance,
+                animated: true,
+            },
+        })
+    );
+    account.close();
+}
+
+#[tokio::test]
+async fn a_hidden_custom_default_reaction_keeps_its_id() {
+    let gateway = FakeGateway::start().await;
+    let account = gateway.client().account(token("t"), USER).unwrap();
+    let subscription = account.store().subscribe();
+    account.connect().unwrap();
+    let mut ws = gateway.serve_ready().await;
+    events_until(&subscription, online).await;
+
+    let elsewhere = EmojiId::new(600_000_000_000_000_010);
+    send(
+        &mut ws,
+        json!({"op": 0, "s": 2, "t": "CHANNEL_CREATE", "d": {
+            "id": FORUM.get().to_string(), "type": 15, "guild_id": "200000000000000001",
+            "name": "help", "position": 3, "flags": 0, "permission_overwrites": [],
+            "default_reaction_emoji": {"emoji_id": elsewhere.get().to_string(), "emoji_name": null},
+        }}),
+    )
+    .await;
+    events_until(
+        &subscription,
+        |event| matches!(event, StoreEvent::ChannelAdded { channel_id, .. } if *channel_id == FORUM),
+    )
+    .await;
+
+    let forum = account
+        .store()
+        .channel(FORUM)
+        .and_then(|channel| channel.forum)
+        .expect("the forum's settings");
+    assert_eq!(forum.default_reaction, None);
+    assert_eq!(forum.default_reaction_id, Some(elsewhere));
     account.close();
 }

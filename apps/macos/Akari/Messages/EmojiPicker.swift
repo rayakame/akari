@@ -40,7 +40,7 @@ final class EmojiPickerPresenter {
             }
             self.finish()
         }
-        let view = EmojiPickerView(model: model)
+        let view = EmojiPickerView(model: model, notifications: windows.focus.notifications)
         view.images = images
         view.motion = motion
         view.isKey = { [weak view] in view?.window?.isKeyWindow == true && NSApp.isActive }
@@ -90,9 +90,10 @@ final class EmojiPickerPresenter {
     }
 }
 
-/// The picker: the search field over everything, the sections' strip on the left, the grid with
-/// its sticky header, and the footer naming the selected emoji. It follows its model's changes;
-/// the arrow keys and Enter reach it through the field, which keeps the keyboard's focus.
+/// The picker: the search field and the skin tone's hand over everything, the sections' strip on
+/// the left, the grid with its sticky header, and the footer naming the selected emoji. It follows
+/// its model's changes; the arrow keys and Enter reach it through the field, which keeps the
+/// keyboard's focus.
 final class EmojiPickerView: NSView {
     static let size = NSSize(
         width: EmojiStripView.width + EmojiGridLayout.width + EmojiGridLayout.inset,
@@ -104,6 +105,9 @@ final class EmojiPickerView: NSView {
 
     let model: EmojiPickerModel
     let field = PickerSearchField()
+    let toneButton = SkinToneButton()
+    let toneList = SkinToneListView()
+    let toneShield = ToneShield()
     let strip = EmojiStripView()
     let scrollView = NSScrollView()
     let grid = EmojiGridView()
@@ -138,10 +142,13 @@ final class EmojiPickerView: NSView {
     /// Shift at a key press, for Enter.
     var modifiers: () -> NSEvent.ModifierFlags = { NSApp.currentEvent?.modifierFlags ?? [] }
     var refuse: () -> Void = { NSSound.beep() }
-    nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private let notifications: NotificationCenter
+    nonisolated(unsafe) private var boundsObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var windowObservers: [NSObjectProtocol] = []
 
-    init(model: EmojiPickerModel) {
+    init(model: EmojiPickerModel, notifications: NotificationCenter = .default) {
         self.model = model
+        self.notifications = notifications
         super.init(frame: NSRect(origin: .zero, size: Self.size))
         wantsLayer = true
         layer?.cornerRadius = 8
@@ -156,6 +163,11 @@ final class EmojiPickerView: NSView {
         field.onCommand = { [weak self] command in self?.perform(command) ?? false }
         model.onRefused = { [weak self] in self?.refuse() }
         strip.onJump = { [weak self] kind in self?.model.jump(to: kind) }
+        toneButton.target = self
+        toneButton.action = #selector(toneButtonClicked)
+        toneList.onChoose = { [weak self] tone in self?.model.chooseTone(tone) }
+        toneShield.onPress = { [weak self] in self?.model.closeTones() }
+        toneShield.scrollTarget = scrollView
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
@@ -163,12 +175,11 @@ final class EmojiPickerView: NSView {
         scrollView.horizontalScrollElasticity = .none
         scrollView.documentView = grid
         scrollView.contentView.postsBoundsChangedNotifications = true
-        observers.append(
-            NotificationCenter.default.addObserver(
-                forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: nil
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.grid.tile() }
-            })
+        boundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.grid.tile() }
+        }
         grid.onPoint = { [weak self] position in self?.model.select(position) }
         grid.onClick = { [weak self] position, shift in self?.model.pick(position, keepOpen: shift) }
         grid.onTop = { [weak self] top in self?.showTop(top) }
@@ -184,11 +195,15 @@ final class EmojiPickerView: NSView {
         for line in [headerLine, footerLine] {
             line.wantsLayer = true
         }
-        for view in [strip, scrollView, sticky, empty, footerView, headerLine, footerLine, field] as [NSView] {
+        for view in [
+            strip, scrollView, sticky, empty, footerView, headerLine, footerLine, field, toneButton, toneShield,
+            toneList,
+        ] as [NSView] {
             addSubview(view)
         }
         model.onChange = { [weak self] change in self?.apply(change) }
         apply(.sections(fromTop: true))
+        apply(.tones)
         updateColors()
     }
 
@@ -197,7 +212,10 @@ final class EmojiPickerView: NSView {
     }
 
     deinit {
-        observers.forEach(NotificationCenter.default.removeObserver)
+        if let boundsObserver {
+            NotificationCenter.default.removeObserver(boundsObserver)
+        }
+        windowObservers.forEach(notifications.removeObserver)
     }
 
     override var isFlipped: Bool { true }
@@ -206,7 +224,13 @@ final class EmojiPickerView: NSView {
         super.layout()
         let width = bounds.width
         let body = Self.header
-        field.frame = NSRect(x: 12, y: 10, width: width - 24, height: 32)
+        let hand = SkinToneButton.side
+        field.frame = NSRect(x: 12, y: 10, width: width - 24 - hand - 8, height: 32)
+        toneButton.frame = NSRect(x: width - 12 - hand, y: 10, width: hand, height: hand)
+        toneList.frame = NSRect(
+            x: toneButton.frame.minX - 1, y: toneButton.frame.minY - 1, width: hand + 2,
+            height: CGFloat(SkinToneListView.count) * hand + 2)
+        toneShield.frame = bounds
         headerLine.frame = NSRect(x: 0, y: body - 1, width: width, height: 1)
         strip.frame = NSRect(x: 0, y: body, width: EmojiStripView.width, height: max(0, bounds.height - body))
         let gridX = EmojiStripView.width
@@ -229,15 +253,12 @@ final class EmojiPickerView: NSView {
     // MARK: The model's changes
 
     private func apply(_ change: EmojiPickerModel.Change) {
+        if model.query.isEmpty, !field.text.stringValue.isEmpty {
+            field.clear()
+        }
         switch change {
         case .sections(let fromTop):
-            let searching = model.sections.first?.kind == .results
-            if !searching {
-                strip.show(model.sections)
-            }
-            if model.query.isEmpty, !field.text.stringValue.isEmpty {
-                field.clear()
-            }
+            strip.show(model.browsingSections)
             grid.show(model.sections, selection: model.selection, fromTop: fromTop)
             empty.isHidden = !model.foundNothing
             footerView.show(model.selected, detail: model.selected.flatMap(model.detail(of:)))
@@ -247,7 +268,18 @@ final class EmojiPickerView: NSView {
                 grid.reveal(selection, reveal)
             }
             footerView.show(model.selected, detail: model.selected.flatMap(model.detail(of:)))
+        case .tones:
+            toneButton.show(glyph: model.toneGlyph, label: model.toneButtonLabel)
+            toneList.isHidden = !model.isChoosingTone
+            toneShield.isHidden = !model.isChoosingTone
+            if model.isChoosingTone {
+                toneList.show(model.toneChoices, highlight: model.toneHighlight)
+            }
         }
+    }
+
+    @objc private func toneButtonClicked() {
+        model.openTones()
     }
 
     private func showTop(_ top: (section: Int, offset: CGFloat)?) {
@@ -260,16 +292,41 @@ final class EmojiPickerView: NSView {
         strip.light(searching ? nil : top?.section)
     }
 
-    // The field's arrow keys and Enter: the grid's, as in the official picker.
+    // The field's arrow keys and Enter: the grid's, as in the official picker, or the open skin
+    // tone list's.
     private func perform(_ command: Selector) -> Bool {
+        if model.isChoosingTone {
+            return performInTones(command)
+        }
         switch command {
-        case #selector(NSResponder.moveUp(_:)): model.move(.up)
-        case #selector(NSResponder.moveDown(_:)): model.move(.down)
-        case #selector(NSResponder.moveLeft(_:)): model.move(.left)
-        case #selector(NSResponder.moveRight(_:)): model.move(.right)
+        case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveUpAndModifySelection(_:)):
+            model.move(.up)
+        case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveDownAndModifySelection(_:)):
+            model.move(.down)
+        case #selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveLeftAndModifySelection(_:)):
+            model.move(.left)
+        case #selector(NSResponder.moveRight(_:)), #selector(NSResponder.moveRightAndModifySelection(_:)):
+            model.move(.right)
         case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
             model.pick(keepOpen: modifiers().contains(.shift))
         case #selector(NSResponder.cancelOperation(_:)): model.close()
+        default: return false
+        }
+        return true
+    }
+
+    private func performInTones(_ command: Selector) -> Bool {
+        switch command {
+        case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveUpAndModifySelection(_:)):
+            model.moveTone(.up)
+        case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveDownAndModifySelection(_:)):
+            model.moveTone(.down)
+        case #selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveLeftAndModifySelection(_:)),
+            #selector(NSResponder.moveRight(_:)), #selector(NSResponder.moveRightAndModifySelection(_:)):
+            break
+        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            model.chooseHighlightedTone()
+        case #selector(NSResponder.cancelOperation(_:)): model.closeTones()
         default: return false
         }
         return true
@@ -282,13 +339,14 @@ final class EmojiPickerView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        windowObservers.forEach(notifications.removeObserver)
+        windowObservers.removeAll()
         guard let window else {
             return
         }
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
-            observers.append(
-                NotificationCenter.default.addObserver(forName: name, object: window, queue: nil) {
-                    [weak self] _ in
+            windowObservers.append(
+                notifications.addObserver(forName: name, object: window, queue: nil) { [weak self] _ in
                     MainActor.assumeIsolated { self?.updateAnimation() }
                 })
         }
@@ -502,5 +560,248 @@ final class PinnedHeaderView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
+    }
+}
+
+/// The skin tone's hand right of the search field: 👏 in the user's tone, which opens the list of
+/// tones. No tooltip, as in the official client.
+final class SkinToneButton: NSButton {
+    static let side: CGFloat = 32
+    static let emoji: CGFloat = 24
+
+    let glyph = EmojiGlyphView()
+    private var isHovered = false {
+        didSet {
+            if isHovered != oldValue {
+                updateColors()
+            }
+        }
+    }
+    private var area: NSTrackingArea?
+
+    init() {
+        super.init(frame: .zero)
+        isBordered = false
+        title = ""
+        refusesFirstResponder = true
+        (cell as? NSButtonCell)?.highlightsBy = []
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        setAccessibilityRole(.button)
+        addSubview(glyph)
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override var isFlipped: Bool { true }
+
+    func show(glyph emoji: String, label: String) {
+        glyph.emoji = emoji
+        setAccessibilityLabel(label)
+    }
+
+    override func layout() {
+        super.layout()
+        let emoji = SkinToneButton.emoji
+        glyph.frame = NSRect(
+            x: (bounds.width - emoji) / 2, y: (bounds.height - emoji) / 2, width: emoji, height: emoji)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area {
+            removeTrackingArea(area)
+        }
+        let area = NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
+            owner: self)
+        addTrackingArea(area)
+        self.area = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
+    override func cursorUpdate(with event: NSEvent) { NSCursor.pointingHand.set() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = isHovered ? Palette.hoverBackground.cgColor : nil
+        }
+    }
+}
+
+/// The skin tones over the hand, the current one first: a click or Return chooses one.
+final class SkinToneListView: NSView {
+    static let count = 6
+
+    private(set) var choices: [SkinToneChoiceView] = []
+    var onChoose: (SkinTone) -> Void = { _ in }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        layer?.borderWidth = 1
+        isHidden = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.list)
+        updateColors()
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override var isFlipped: Bool { true }
+
+    func show(_ tones: [EmojiPickerModel.ToneChoice], highlight: Int?) {
+        if choices.map(\.choice) != tones {
+            choices.forEach { $0.removeFromSuperview() }
+            choices = tones.enumerated().map { index, choice in
+                let view = SkinToneChoiceView(choice, current: index == 0)
+                view.target = self
+                view.action = #selector(chose(_:))
+                addSubview(view)
+                return view
+            }
+            setAccessibilityChildren(choices)
+            needsLayout = true
+        }
+        for (index, view) in choices.enumerated() {
+            view.isLit = index == highlight
+        }
+    }
+
+    @objc private func chose(_ sender: SkinToneChoiceView) {
+        onChoose(sender.choice.tone)
+    }
+
+    override func layout() {
+        super.layout()
+        let side = SkinToneButton.side
+        for (index, view) in choices.enumerated() {
+            view.frame = NSRect(x: 1, y: 1 + CGFloat(index) * side, width: side, height: side)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = Palette.surfaceHigher.cgColor
+            layer?.borderColor = Palette.borderSubtle.cgColor
+        }
+    }
+}
+
+/// One tone in the list: 👏 in it, lit under the pointer and where the keys are.
+final class SkinToneChoiceView: NSButton {
+    let choice: EmojiPickerModel.ToneChoice
+    let glyph = EmojiGlyphView()
+    var isLit = false {
+        didSet {
+            if isLit != oldValue {
+                updateColors()
+            }
+        }
+    }
+    private var isHovered = false {
+        didSet {
+            if isHovered != oldValue {
+                updateColors()
+            }
+        }
+    }
+    private var area: NSTrackingArea?
+
+    init(_ choice: EmojiPickerModel.ToneChoice, current: Bool) {
+        self.choice = choice
+        super.init(frame: .zero)
+        isBordered = false
+        title = ""
+        refusesFirstResponder = true
+        (cell as? NSButtonCell)?.highlightsBy = []
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        glyph.emoji = choice.glyph
+        addSubview(glyph)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(choice.label)
+        setAccessibilitySelected(current)
+        updateColors()
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        let emoji = SkinToneButton.emoji
+        glyph.frame = NSRect(
+            x: (bounds.width - emoji) / 2, y: (bounds.height - emoji) / 2, width: emoji, height: emoji)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area {
+            removeTrackingArea(area)
+        }
+        let area = NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
+            owner: self)
+        addTrackingArea(area)
+        self.area = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
+    override func cursorUpdate(with event: NSEvent) { NSCursor.pointingHand.set() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = isLit || isHovered ? Palette.hoverBackground.cgColor : nil
+        }
+    }
+}
+
+// Under the open list: a press anywhere else in the picker only closes the list, as Akari's
+// popovers do; the wheel still scrolls the grid.
+final class ToneShield: NSView {
+    var onPress: () -> Void = {}
+    weak var scrollTarget: NSView?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onPress()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        scrollTarget?.scrollWheel(with: event)
     }
 }

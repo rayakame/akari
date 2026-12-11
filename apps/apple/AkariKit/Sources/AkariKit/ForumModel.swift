@@ -475,10 +475,14 @@ public final class ForumModel {
                 previews[post] = nil
             }
         }
+        let customDefaultChanged =
+            channel?.forum?.defaultReactionId != nil
+            && (!batch.emojisChanged.isEmpty || batch.guildListChanged
+                || !batch.membersChanged.isEmpty || !batch.guildsChanged.isEmpty)
         let reactionsTouched = batch.reactionsChanged.contains { post, messages in
             listedIds.contains(post) && messages.contains(MessageId(rawValue: post.rawValue))
         }
-        if batch.everythingChanged || batch.displaySettingsChanged
+        if batch.everythingChanged || batch.displaySettingsChanged || customDefaultChanged
             || batch.forumsChanged.contains(forumId)
             || batch.postCountsChanged.contains(forumId)
             || batch.threadBrowsersChanged.contains(forumId)

@@ -451,6 +451,14 @@ app decides for the system it runs on (`newest_emoji_version()` is the catalog's
 - `unicode_emoji(newest)` is the catalog: `UnicodeEmojiGroup`s in CLDR's order, each with its
   `UnicodeEmoji`s (`emoji`, the short `name` without colons, other `shortcodes`, `cldr_name`,
   `group`, `skin_tones`, `version`). It never changes while the app runs, so a host reads it once.
+  `skin_tones` are an emoji's five toned forms, light to dark, and empty where the tone doesn't
+  apply (no person, or two).
+- `Store.skin_tone()` is the `SkinTone` (`Default`, `Light` … `Dark`) emoji of one person show
+  and react in; `SkinToneChanged` says to read it again (a pick, a refusal, another device, a new
+  session). `Account.set_skin_tone(tone)` is the user's choice: the store has it at once, and it
+  goes to Discord's settings once this session's READY came, one write at a time, the newest
+  last ([user-settings.md](../../docs/protocol/user-settings.md#the-skin-tone)). A host draws a
+  toned emoji as its `skin_tones` entry and reacts with what `picker_reaction` gives.
 - `Store.custom_emoji_sections(channel_id)` are the user's servers' emoji for reacting in a
   channel (`EmojiSection`: `guild_id` and its `CustomEmoji`s with `id`, `name`, `animated`, the
   image `key` and `access`), the channel's own server first, each server's emoji by name with the
@@ -466,13 +474,13 @@ app decides for the system it runs on (`newest_emoji_version()` is the catalog's
 - `Store.search_emoji(channel_id, query, newest, limit)` is async and runs on Akari's runtime, so
   a call per keystroke from the main actor only waits; an older answer can arrive after a newer
   one's call, so a host keeps the latest query's.
-- `picker_reaction(emoji)` is the `ReactionEmoji` that `Account.react` takes for a picked emoji
-  (location `Picker`); reacting through `react` is what counts an emoji as used. A catalog emoji is
-  picked as `PickerEmoji.Unicode { emoji }`.
+- `picker_reaction(emoji, tone)` is the `ReactionEmoji` that `Account.react` takes for a picked
+  emoji (location `Picker`), in `tone` when it is of one person; reacting through `react` is what
+  counts an emoji as used. A catalog emoji is picked as `PickerEmoji.Unicode { emoji }`.
 
-A reaction's Unicode emoji is named by `emoji_shortcode` (akari-core's `emoji::shortcode`, the
-names the picker shows, skin tones included): the tooltip's `:thumbsup:`, the reactions window's
-tabs and VoiceOver.
+A reaction's Unicode emoji is named by `emoji_reaction_shortcode` (akari-core's
+`emoji::reaction_shortcode`, the names the picker shows, skin tones and unqualified forms
+included): the tooltip's `:thumbsup:`, the reactions window's tabs and VoiceOver.
 
 ## Jumps
 

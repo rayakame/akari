@@ -170,13 +170,18 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
     // The row whose menu is open keeps its tint and bar, whatever the pointer does.
     private var selected: MessageTimeline.ItemId?
     private weak var moreMenu: NSMenu?
-    // The open picker's message row, and the one it keeps selected (a post's bar keeps none).
-    private var pickerItem: MessageTimeline.ItemId?
-    private var pickerRow: MessageTimeline.ItemId?
-    // Only what opened the picker is lit: the bar's Add Reaction, or a row's add button, whose
-    // cell may show another message by the time it closes.
-    private var pickerBar: MessageTimeline.ItemId?
-    private var pickerAdd: MessageTimeline.ItemId?
+    // A post's bar lights no row. By ID: the cell of a row's add button may show another message
+    // by the time the picker closes.
+    private var shownPicker: (item: MessageTimeline.ItemId, location: ReactionLocation)?
+    private var pickerRow: MessageTimeline.ItemId? {
+        shownPicker.flatMap { $0.location == .forumToolbar ? nil : $0.item }
+    }
+    private var pickerBar: MessageTimeline.ItemId? {
+        shownPicker.flatMap { $0.location == .picker ? $0.item : nil }
+    }
+    private var pickerAdd: MessageTimeline.ItemId? {
+        shownPicker.flatMap { $0.location == .inlineButton ? $0.item : nil }
+    }
     private var moreSelected = false
     // The press of an Option-click was taken: its drag and release are too.
     private var optionClickTaken = false
@@ -335,7 +340,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
                 updatePointer()
             }
         }
-        if let item = pickerItem, !timeline.items.contains(where: { $0.id == item }) {
+        if let item = pickerRow, !timeline.items.contains(where: { $0.id == item }) {
             emojiPicker.close()
         }
         // A new table for a model that jumped before doesn't jump again.
@@ -1641,19 +1646,17 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             return
         }
         barPressed = false
+        pickerClosed()
         hoverCard.hide()
         let id = MessageTimeline.ItemId.message(row.id)
-        pickerItem = id
+        shownPicker = (id, location)
         if location != .forumToolbar {
             selected = id
-            pickerRow = id
             updatePointer()
         }
         let (anchor, side) = pickerAnchor(for: id, beside: opener)
         emojiPicker.show(
             model, beside: anchor, on: side, in: window, images: state.images.cache, motion: state.motion)
-        pickerBar = location == .picker ? id : nil
-        pickerAdd = location == .inlineButton ? id : nil
         hoverBar.button(.addReaction)?.isSelected = pickerBar != nil && barShown?.row == pickerBar
         addButton(of: pickerAdd)?.isSelected = true
     }
@@ -1689,13 +1692,11 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
     private func pickerClosed() {
         hoverBar.button(.addReaction)?.isSelected = false
         addButton(of: pickerAdd)?.isSelected = false
-        pickerBar = nil
-        pickerAdd = nil
-        pickerItem = nil
-        guard let row = pickerRow else {
+        let row = pickerRow
+        shownPicker = nil
+        guard let row else {
             return
         }
-        pickerRow = nil
         if selected == row {
             selected = nil
         }
@@ -2571,10 +2572,12 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
 
     private func updateQuickAnimation() {
         for button in hoverBar.quickButtons {
-            button.animates = state.motion.plays(
-                .emoji,
-                MotionPolicy.Context(
-                    windowKey: state.focused, appActive: state.focused, hovered: button === hoveredQuick))
+            button.animates =
+                !hoverBar.isHidden
+                && state.motion.plays(
+                    .emoji,
+                    MotionPolicy.Context(
+                        windowKey: state.focused, appActive: state.focused, hovered: button === hoveredQuick))
         }
     }
 
@@ -2582,6 +2585,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         hoverBar.isHidden = true
         hoverBar.isPointerInside = false
         barShown = nil
+        updateQuickAnimation()
     }
 
     // Over the row's box, from the row's place in the table: its right edge 14 inside the box's,
@@ -2596,6 +2600,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
                 as? MessageMenuRow
         else {
             hoverBar.isHidden = true
+            updateQuickAnimation()
             return
         }
         let rect = tableView.rect(ofRow: index)
@@ -2610,6 +2615,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             height: MessageHoverBar.height)
         hoverBar.frame = tableView.backingAlignedRect(frame, options: .alignAllEdgesNearest)
         hoverBar.isHidden = false
+        updateQuickAnimation()
         if tableView.subviews.last !== hoverBar {
             tableView.addSubview(hoverBar, positioned: .above, relativeTo: nil)
         }

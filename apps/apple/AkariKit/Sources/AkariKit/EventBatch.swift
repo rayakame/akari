@@ -10,6 +10,7 @@ struct EventBatch {
     var guildsChanged: Set<GuildId> = []
     var guildListChanged = false
     var displaySettingsChanged = false
+    var skinToneChanged = false
     var ageGatesChanged = false
     // Guilds whose custom emoji changed.
     var emojisChanged: Set<GuildId> = []
@@ -91,6 +92,8 @@ struct EventBatch {
                 guildListChanged = true
             case .displaySettingsChanged:
                 displaySettingsChanged = true
+            case .skinToneChanged:
+                skinToneChanged = true
             case .ageGateChanged:
                 ageGatesChanged = true
             case .guildEmojisChanged(let guild):

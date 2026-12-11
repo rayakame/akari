@@ -28,8 +28,9 @@ pub use embeds::{
     RichText,
 };
 pub use emoji::{
-    CustomEmoji, EmojiAccess, EmojiGroup, EmojiSection, EmojiVersion, PickerEmoji, UnicodeEmoji,
-    UnicodeEmojiGroup, newest_emoji_version, picker_reaction, unicode_emoji,
+    CustomEmoji, EmojiAccess, EmojiGroup, EmojiSection, EmojiVersion, PickerEmoji, SkinTone,
+    UnicodeEmoji, UnicodeEmojiGroup, emoji_reaction_shortcode, newest_emoji_version,
+    picker_reaction, unicode_emoji,
 };
 pub use errors::{
     ClientError, GatewayError, ImageError, LoginError, LogoutError, NetworkErrorKind, RequestError,

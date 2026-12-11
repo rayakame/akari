@@ -24,6 +24,7 @@ use self::rows::{
 };
 pub(crate) use self::snapshot::Snapshot;
 pub(crate) use self::thread::CacheThread;
+use crate::emoji::SkinTone;
 use crate::model::{ChannelId, GuildId, Snowflake, Timestamp, UserId};
 use crate::state::apply::Entities;
 use crate::state::{
@@ -48,6 +49,7 @@ const DM_SETTINGS: u64 = 0;
 const FOLDERS: &str = "folders";
 const NOTIFICATION_FLAGS: &str = "notification_flags";
 const DISPLAY: &str = "display";
+const SKIN_TONE: &str = "skin_tone";
 const AGE_AGREEMENTS: &str = "age_agreements";
 const REACTION_USES: &str = "reaction_uses";
 
@@ -317,6 +319,10 @@ impl Cache {
                 DISPLAY => serde_json::from_str::<DisplayRow>(&data)
                     .ok()
                     .map(|row| settings.display = row.into()),
+                SKIN_TONE => serde_json::from_str::<String>(&data)
+                    .ok()
+                    .and_then(|modifier| SkinTone::from_modifier(&modifier))
+                    .map(|tone| settings.skin_tone = tone),
                 AGE_AGREEMENTS => serde_json::from_str::<Vec<u64>>(&data).ok().map(|guilds| {
                     settings.age_agreements =
                         Arc::new(guilds.into_iter().map(GuildId::new).collect());
@@ -605,6 +611,10 @@ impl Writer<'_> {
         display: &DisplaySettings,
     ) -> rusqlite::Result<()> {
         self.put_user_setting(DISPLAY, json(&DisplayRow::from(display))?)
+    }
+
+    pub(crate) fn put_skin_tone(&mut self, tone: SkinTone) -> rusqlite::Result<()> {
+        self.put_user_setting(SKIN_TONE, json(&tone.modifier())?)
     }
 
     pub(crate) fn put_age_agreements(&mut self, guilds: &AgeAgreements) -> rusqlite::Result<()> {

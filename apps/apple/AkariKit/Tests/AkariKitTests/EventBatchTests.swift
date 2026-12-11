@@ -69,6 +69,15 @@ struct EventBatchTests {
     }
 
     @Test
+    func skinToneChangedIsItsOwnFlag() {
+        let batch = EventBatch([.skinToneChanged])
+
+        #expect(batch.skinToneChanged)
+        #expect(!batch.displaySettingsChanged)
+        #expect(!EventBatch([.displaySettingsChanged]).skinToneChanged)
+    }
+
+    @Test
     func threadListingChangedRereadsTheList() {
         let batch = EventBatch([.threadListingChanged(guildId: id(1), threadId: id(14))])
 

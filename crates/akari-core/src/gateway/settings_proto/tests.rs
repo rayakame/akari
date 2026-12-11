@@ -433,6 +433,7 @@ fn display_of(fields: &[Vec<u8>]) -> TextAndImages {
 #[test]
 fn every_display_field_decodes() {
     let display = display_of(&[text_and_images(&[
+        string_value(1, "\u{1f3fd}"),
         string_value(4, "ALWAYS"),
         bool_value(7, true),
         bool_value(9, false),
@@ -451,6 +452,7 @@ fn every_display_field_decodes() {
     assert_eq!(
         display,
         TextAndImages {
+            diversity_surrogate: Some("\u{1f3fd}".to_owned()),
             render_spoilers: Some("ALWAYS".to_owned()),
             view_image_descriptions: Some(true),
             inline_attachment_media: Some(false),
@@ -512,7 +514,7 @@ fn an_empty_display_wrapper_is_false_zero_or_empty() {
 #[test]
 fn unknown_display_fields_are_skipped() {
     let display = display_of(&[text_and_images(&[
-        every_wire_type(1),
+        every_wire_type(2),
         bool_value(11, false),
         every_wire_type(17),
         every_wire_type(41),
@@ -574,6 +576,136 @@ fn a_repeated_display_sub_message_merges() {
     );
     assert_eq!(display.gif_auto_play, Some(true));
     assert_eq!(display.animate_stickers, Some(2));
+}
+
+#[test]
+fn the_skin_tone_is_its_wrapped_modifier() {
+    let tone = |fields: &[Vec<u8>]| display_of(&[text_and_images(fields)]).diversity_surrogate;
+
+    assert_eq!(
+        tone(&[string_value(1, "\u{1f3fd}")]).as_deref(),
+        Some("\u{1f3fd}")
+    );
+    assert_eq!(
+        tone(&[field(1, Wire::Bytes(Vec::new()))]).as_deref(),
+        Some("")
+    );
+    assert_eq!(tone(&[bool_value(11, true)]), None);
+}
+
+// A later wrapper's value replaces the earlier one; an empty one keeps it, as protobuf merges.
+#[test]
+fn a_repeated_skin_tone_merges() {
+    let tone = |fields: &[Vec<u8>]| display_of(&[text_and_images(fields)]).diversity_surrogate;
+
+    assert_eq!(
+        tone(&[string_value(1, "\u{1f3fb}"), string_value(1, "\u{1f3ff}")]).as_deref(),
+        Some("\u{1f3ff}")
+    );
+    assert_eq!(
+        tone(&[
+            string_value(1, "\u{1f3fb}"),
+            field(1, Wire::Bytes(Vec::new()))
+        ])
+        .as_deref(),
+        Some("\u{1f3fb}")
+    );
+}
+
+#[test]
+fn a_skin_tone_with_another_wire_type_is_malformed() {
+    assert_eq!(
+        decode(&[text_and_images(&[field(1, Wire::Varint(1))])]),
+        Err(ProtoError::Malformed { offset: 2 })
+    );
+}
+
+#[test]
+fn text_and_images_is_kept_as_sent() {
+    let first = [
+        string_value(1, "\u{1f3fb}"),
+        bool_value(11, false),
+        every_wire_type(41),
+    ]
+    .concat();
+    let second = bool_value(14, true);
+
+    let settings = decode(&[
+        versions_field(),
+        field(6, Wire::Bytes(first.clone())),
+        guild_folders(&[packed_ids(&[ALONE])]),
+        field(6, Wire::Bytes(second.clone())),
+    ])
+    .unwrap();
+
+    assert_eq!(
+        settings.text_and_images_bytes,
+        Some([first, second].concat())
+    );
+    assert_eq!(
+        decode(&[versions_field()]).unwrap().text_and_images_bytes,
+        None
+    );
+}
+
+// Only text_and_images, every other field of it as it was, the tone first.
+#[test]
+fn a_skin_tone_write_keeps_the_rest_of_text_and_images() {
+    let rest = [
+        bool_value(11, false),
+        every_wire_type(41),
+        redactions(29, 1, 2, 3),
+    ];
+    let sent = [
+        rest[0].clone(),
+        string_value(1, "\u{1f3fb}"),
+        rest[1].clone(),
+        rest[2].clone(),
+        string_value(1, "\u{1f3fc}"),
+    ]
+    .concat();
+
+    let written = skin_tone_settings(&sent, "\u{1f3ff}").unwrap();
+
+    let expected = [vec![string_value(1, "\u{1f3ff}")], rest.to_vec()].concat();
+    assert_eq!(
+        STANDARD.decode(&written).unwrap(),
+        text_and_images(&expected)
+    );
+    let before = display_of(&[field(6, Wire::Bytes(sent))]);
+    assert_eq!(
+        decode_preloaded(&written).unwrap().text_and_images,
+        Some(TextAndImages {
+            diversity_surrogate: Some("\u{1f3ff}".to_owned()),
+            ..before
+        })
+    );
+}
+
+// An empty wrapper, as the official client writes it; merged over the old tone it would keep it,
+// so the old one isn't sent.
+#[test]
+fn the_default_tone_is_written_as_an_empty_wrapper() {
+    let written = skin_tone_settings(&string_value(1, "\u{1f3fd}"), "").unwrap();
+
+    assert_eq!(
+        STANDARD.decode(&written).unwrap(),
+        text_and_images(&[field(1, Wire::Bytes(Vec::new()))])
+    );
+    assert_eq!(
+        STANDARD
+            .decode(skin_tone_settings(&[], "\u{1f3fb}").unwrap())
+            .unwrap(),
+        text_and_images(&[string_value(1, "\u{1f3fb}")])
+    );
+}
+
+#[test]
+fn a_skin_tone_write_over_broken_bytes_fails() {
+    assert_eq!(
+        skin_tone_settings(&[0x0a, 0x05, 0x01], ""),
+        Err(ProtoError::Truncated { offset: 1 })
+    );
 }
 
 fn versions_field() -> Vec<u8> {

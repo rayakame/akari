@@ -87,12 +87,16 @@ final class PickerHarness {
     let model: EmojiPickerModel
     let view: EmojiPickerView
     let window: NSWindow
+    let notifications = NotificationCenter()
     /// Another window a test keeps alive with the picker.
     var extra: NSWindow?
 
-    init(found: [String: [PickerEmoji]] = [:], icons: [GuildId: ImageKey] = [:]) throws {
+    init(
+        found: [String: [PickerEmoji]] = [:], icons: [GuildId: ImageKey] = [:], tone: SkinTone = .default
+    ) throws {
         let faces = Self.faces.map(pickerEmoji)
         account.reactionsStore.picker.withLock { picker in
+            picker.tone = tone
             picker.recent = faces
             picker.servers = [
                 EmojiSection(
@@ -115,7 +119,7 @@ final class PickerHarness {
         model = try #require(
             reactions.openPicker(
                 for: row(2, at: berlinTime(2026, 10, 10, 12, 0)), from: .picker))
-        view = EmojiPickerView(model: model)
+        view = EmojiPickerView(model: model, notifications: notifications)
         view.refuse = {}
         window = TestWindow.make(size: EmojiPickerView.size)
         window.contentView = view
@@ -180,7 +184,8 @@ struct EmojiPickerViewTests {
         let view = picker.view
 
         #expect(view.frame.size == NSSize(width: 432, height: 440))
-        #expect(view.field.frame == NSRect(x: 12, y: 10, width: 408, height: 32))
+        #expect(view.field.frame == NSRect(x: 12, y: 10, width: 368, height: 32))
+        #expect(view.toneButton.frame == NSRect(x: 388, y: 10, width: 32, height: 32))
         #expect(view.strip.frame == NSRect(x: 0, y: 52, width: 48, height: 388))
         #expect(view.scrollView.frame == NSRect(x: 48, y: 52, width: 384, height: 340))
         #expect(view.footerView.frame.minX == 48)
@@ -262,6 +267,61 @@ struct EmojiPickerViewTests {
     }
 
     @Test
+    func scrollingAndEmptySearchRefreshCursorUnderStationaryPointer() async throws {
+        let grid = picker.grid
+        var cursors: [NSCursor] = []
+        grid.setCursor = { cursors.append($0) }
+        // Rest the pointer on an unlocked emoji cell (section 0, item 0).
+        let spot = picker.middle(of: picker.at(0, 0))
+        grid.mouseMoved(with: try picker.mouse(.mouseMoved, at: spot))
+        #expect(cursors.last == .pointingHand)
+        let selectedBefore = picker.model.selection
+
+        // Scroll so Home's section header (y = 112..144) slides under the stationary pointer.
+        let delta = 120 - spot.y
+        picker.clip.scroll(to: NSPoint(x: 0, y: delta))
+        picker.view.scrollView.reflectScrolledClipView(picker.clip)
+        #expect(cursors.last == .arrow)
+        #expect(picker.model.selection == selectedBefore, "scrolling must not hijack selection")
+
+        // Scroll back to top and rest on the unlocked emoji again.
+        picker.clip.scroll(to: .zero)
+        picker.view.scrollView.reflectScrolledClipView(picker.clip)
+        grid.mouseMoved(with: try picker.mouse(.mouseMoved, at: spot))
+        #expect(cursors.last == .pointingHand)
+
+        // Filtering to empty results shrinks the grid under the stationary pointer: cursor resets.
+        picker.type("zzz")
+        try await eventually { picker.model.foundNothing }
+        #expect(cursors.last == .arrow)
+    }
+
+    @Test
+    func detachingHoveredGridResetsCursorAndClippedPointerSkipsRefresh() throws {
+        let grid = picker.grid
+        var cursors: [NSCursor] = []
+        grid.setCursor = { cursors.append($0) }
+
+        // A pointer recorded outside the scroll view's clip bounds must not change the cursor on tile.
+        let outside = NSPoint(x: 20, y: -20)
+        grid.mouseMoved(with: try picker.mouse(.mouseMoved, at: outside))
+        cursors.removeAll()
+        grid.tile()
+        #expect(cursors.isEmpty)
+
+        // Detaching a hovered grid from its window resets the cursor to arrow and clears hover state.
+        let spot = picker.middle(of: picker.at(0, 0))
+        grid.mouseMoved(with: try picker.mouse(.mouseMoved, at: spot))
+        #expect(cursors.last == .pointingHand)
+        cursors.removeAll()
+        picker.window.contentView = NSView()
+        #expect(cursors == [.arrow])
+        cursors.removeAll()
+        grid.tile()
+        #expect(cursors.isEmpty)
+    }
+
+    @Test
     func theFirstEmojiIsLitAndTheFooterNamesIt() {
         let grid = picker.grid
 
@@ -301,6 +361,19 @@ struct EmojiPickerViewTests {
         picker.command(#selector(NSResponder.moveLeft(_:)))
         #expect(picker.model.selection == picker.at(0, 9))
         picker.command(#selector(NSResponder.moveUp(_:)))
+        #expect(picker.model.selection == picker.at(0, 0))
+        #expect(!picker.command(#selector(NSResponder.selectAll(_:))), "the field's own")
+    }
+
+    @Test
+    func shiftArrowKeysInTheFieldMoveTheSelection() {
+        #expect(picker.command(#selector(NSResponder.moveRightAndModifySelection(_:))))
+        #expect(picker.model.selection == picker.at(0, 1))
+        #expect(picker.command(#selector(NSResponder.moveDownAndModifySelection(_:))))
+        #expect(picker.model.selection == picker.at(0, 10))
+        #expect(picker.command(#selector(NSResponder.moveLeftAndModifySelection(_:))))
+        #expect(picker.model.selection == picker.at(0, 9))
+        #expect(picker.command(#selector(NSResponder.moveUpAndModifySelection(_:))))
         #expect(picker.model.selection == picker.at(0, 0))
         #expect(!picker.command(#selector(NSResponder.selectAll(_:))), "the field's own")
     }
@@ -392,6 +465,21 @@ struct EmojiPickerViewTests {
         picker.grid.mouseUp(with: try picker.mouse(.leftMouseUp, at: picker.middle(of: picker.at(0, 0))))
 
         #expect(picker.model.isOpen, "a header, then a release without its press")
+    }
+
+    @Test
+    func aReloadBetweenMouseDownAndMouseUpCancelsThePress() throws {
+        let point = picker.middle(of: picker.at(1, 0))
+        picker.grid.mouseDown(with: try picker.mouse(.leftMouseDown, at: point))
+        picker.account.reactionsStore.picker.withLock { store in
+            store.servers[0].emojis.insert(pickerCustom(6, "new"), at: 0)
+        }
+        picker.reactions.apply(EventBatch([.guildEmojisChanged(guildId: GuildId(rawValue: 1))]))
+
+        picker.grid.mouseUp(with: try picker.mouse(.leftMouseUp, at: point))
+
+        #expect(picker.model.isOpen)
+        #expect(picker.made.isEmpty)
     }
 
     @Test
@@ -688,6 +776,32 @@ struct EmojiPickerViewTests {
         #expect(grid.layout.rect(of: picker.at(3, 0)).minY - picker.clip.bounds.minY == place)
     }
 
+    @Test
+    func aReReadReusesExistingCellsByItemIdentityWhenPositionsShift() throws {
+        let waveCell = try #require(picker.grid.cells[picker.at(1, 0)])
+        picker.account.reactionsStore.picker.withLock { store in
+            store.servers[0].emojis.insert(pickerCustom(6, "new"), at: 0)
+        }
+
+        picker.reactions.apply(EventBatch([.guildEmojisChanged(guildId: GuildId(rawValue: 1))]))
+
+        #expect(picker.grid.cells[picker.at(1, 1)] === waveCell)
+    }
+
+    @Test
+    func programmaticScrollReportsTheTopSectionOnce() {
+        var topCalls = 0
+        let previous = picker.grid.onTop
+        picker.grid.onTop = { top in
+            topCalls += 1
+            previous(top)
+        }
+
+        picker.grid.scroll(to: 1000)
+
+        #expect(topCalls == 1)
+    }
+
     // The lists changed during a search: its answer comes again, a row of results fewer above.
     @Test
     func aSearchAskedAgainKeepsWhatShowsInPlace() async throws {
@@ -707,6 +821,76 @@ struct EmojiPickerViewTests {
         try await eventually { found.model.sections.first?.items.count == 291 }
 
         #expect(found.grid.layout.rect(of: found.at(0, 81)).minY - found.clip.bounds.minY == place)
+    }
+
+    @Test
+    func stripAndFooterStayCurrentWhenServersChangeDuringSearch() async throws {
+        let wave = PickerEmoji.custom(emoji: pickerCustom(7, "wave"))
+        let found = try PickerHarness(found: ["wave": [wave]])
+        found.type("wave")
+        try await eventually { found.model.sections.first?.kind == .results }
+        #expect(found.view.footerView.detail.stringValue == "Home")
+        #expect(found.view.strip.buttons.map(\.kind).contains(.server(GuildId(rawValue: 2))))
+
+        found.account.reactionsStore.picker.withLock { store in
+            store.servers[1].emojis = []
+            store.names[GuildId(rawValue: 1)] = "Renamed"
+        }
+        found.reactions.apply(
+            EventBatch([
+                .guildEmojisChanged(guildId: GuildId(rawValue: 2)),
+                .guildUpdated(guildId: GuildId(rawValue: 1)),
+            ]))
+        try await eventually { found.model.answersHandled == 2 }
+
+        #expect(!found.view.strip.buttons.map(\.kind).contains(.server(GuildId(rawValue: 2))))
+        #expect(found.view.footerView.detail.stringValue == "Renamed")
+    }
+
+    @Test
+    func stripAndFooterStayCurrentWhenAGuildRenamesDuringSearch() async throws {
+        let wave = PickerEmoji.custom(emoji: pickerCustom(7, "wave"))
+        let found = try PickerHarness(found: ["wave": [wave]])
+        found.type("wave")
+        try await eventually { found.model.sections.first?.kind == .results }
+        let before = try #require(found.view.strip.buttons.first { $0.kind == .server(GuildId(rawValue: 1)) })
+        #expect(before.name == "Home")
+        #expect(found.view.footerView.detail.stringValue == "Home")
+
+        found.account.reactionsStore.picker.withLock { store in
+            store.names[GuildId(rawValue: 1)] = "Renamed"
+        }
+        found.reactions.apply(EventBatch([.guildUpdated(guildId: GuildId(rawValue: 1))]))
+        try await eventually { found.model.answersHandled == 2 }
+
+        let after = try #require(found.view.strip.buttons.first { $0.kind == .server(GuildId(rawValue: 1)) })
+        #expect(after.name == "Renamed")
+        #expect(after.toolTip == "Renamed")
+        #expect(after.accessibilityLabel() == "Renamed")
+        #expect(after.initials.stringValue == "R")
+        #expect(found.view.footerView.detail.stringValue == "Renamed")
+    }
+
+    @Test
+    func stripStaysCurrentWhenAGuildIconChangesDuringSearch() async throws {
+        let oldIcon = ImageKey.guildIcon(guildId: GuildId(rawValue: 2), hash: "old")
+        let newIcon = ImageKey.guildIcon(guildId: GuildId(rawValue: 2), hash: "new")
+        let wave = PickerEmoji.custom(emoji: pickerCustom(7, "wave"))
+        let found = try PickerHarness(found: ["wave": [wave]], icons: [GuildId(rawValue: 2): oldIcon])
+        found.type("wave")
+        try await eventually { found.model.sections.first?.kind == .results }
+        let before = try #require(found.view.strip.buttons.first { $0.kind == .server(GuildId(rawValue: 2)) })
+        #expect(before.icon == oldIcon)
+
+        found.account.reactionsStore.picker.withLock { store in
+            store.icons[GuildId(rawValue: 2)] = newIcon
+        }
+        found.reactions.apply(EventBatch([.guildUpdated(guildId: GuildId(rawValue: 2))]))
+        try await eventually { found.model.answersHandled == 2 }
+
+        let after = try #require(found.view.strip.buttons.first { $0.kind == .server(GuildId(rawValue: 2)) })
+        #expect(after.icon == newIcon)
+        #expect(after.picture.content?.key == newIcon)
     }
 
     @Test
@@ -731,6 +915,33 @@ struct EmojiPickerViewTests {
         #expect(picker.view.field.clearButton.isHidden)
         #expect(picker.model.selection == picker.at(1, 0))
         #expect(picker.view.empty.isHidden)
+    }
+
+    @Test
+    func aStripButtonClearsABlankQueryInTheField() {
+        picker.type(":")
+        #expect(!picker.view.field.clearButton.isHidden)
+        #expect(picker.model.query == ":")
+
+        picker.view.strip.buttons[1].performClick(nil)
+
+        #expect(picker.model.query.isEmpty)
+        #expect(picker.view.field.text.stringValue.isEmpty)
+        #expect(picker.view.field.clearButton.isHidden)
+        #expect(picker.model.selection == picker.at(1, 0))
+    }
+
+    @Test
+    func aStripButtonClearsAnInFlightQueryInTheField() {
+        picker.type("wa")
+        #expect(!picker.view.field.clearButton.isHidden)
+
+        picker.view.strip.buttons[1].performClick(nil)
+
+        #expect(picker.model.query.isEmpty)
+        #expect(picker.view.field.text.stringValue.isEmpty)
+        #expect(picker.view.field.clearButton.isHidden)
+        #expect(picker.model.selection == picker.at(1, 0))
     }
 
     @Test
@@ -775,10 +986,10 @@ struct EmojiPickerViewTests {
         #expect(!cat.picture.animates, "not in the key window")
 
         key = true
-        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: picker.window)
+        picker.notifications.post(name: NSWindow.didBecomeKeyNotification, object: picker.window)
         #expect(cat.picture.animates, "the setting plays every animated one that shows")
         key = false
-        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: picker.window)
+        picker.notifications.post(name: NSWindow.didResignKeyNotification, object: picker.window)
         #expect(!cat.picture.animates)
 
         key = true
@@ -787,6 +998,22 @@ struct EmojiPickerViewTests {
         picker.grid.pointerMoved(to: picker.middle(of: picker.at(1, 1)))
         #expect(cat.picture.animates)
         #expect(view.footerView.picture.animates)
+    }
+
+    @Test
+    func movingPickerOutOfWindowDropsWindowKeyObservers() throws {
+        let view = picker.view
+        var key = false
+        view.isKey = { key }
+        view.motion = MotionPolicy(settings: displayDefaults(), reduceMotion: false)
+        let cat = try #require(picker.grid.cells[picker.at(1, 1)])
+        #expect(!cat.picture.animates)
+
+        let oldWindow = picker.window
+        oldWindow.contentView = NSView()
+        key = true
+        picker.notifications.post(name: NSWindow.didBecomeKeyNotification, object: oldWindow)
+        #expect(!cat.picture.animates, "old window observer must be detached")
     }
 
     // Hidden cells kept for later play nothing.
@@ -811,6 +1038,28 @@ struct EmojiPickerViewTests {
         #expect(grid.cells.isEmpty)
         #expect(!spares.contains { $0.picture.animates })
     }
+
+    @Test
+    func retiredSpareCellsClearTheirItemAndImageState() async throws {
+        let party = (0..<100).map { PickerEmoji.custom(emoji: pickerCustom(100 + UInt64($0), "party")) }
+        let found = try PickerHarness(found: ["party": party])
+        found.view.images = ImageCache(source: FakeImageSource.stalling())
+        found.type("party")
+        try await eventually { found.model.sections.first?.kind == .results }
+        let grid = found.grid
+        var spares: [PickerEmojiCell] { grid.subviews.compactMap { $0 as? PickerEmojiCell }.filter(\.isHidden) }
+        #expect(grid.cells.values.allSatisfy { $0.picture.content != nil && $0.picture.isLoading })
+
+        grid.scroll(to: 2000)
+        #expect(!spares.isEmpty)
+        #expect(spares.allSatisfy { $0.item == nil && $0.position == nil && $0.picture.content == nil && !$0.picture.hasImage && !$0.picture.isLoading })
+
+        found.type("partyx")
+        try await eventually { found.model.foundNothing }
+        #expect(grid.cells.isEmpty)
+        #expect(!spares.isEmpty)
+        #expect(spares.allSatisfy { $0.item == nil && $0.position == nil && $0.picture.content == nil && !$0.picture.hasImage && !$0.picture.isLoading })
+    }
 }
 
 extension EmojiPickerView {
@@ -825,6 +1074,140 @@ extension NSView {
         var drawn = color.cgColor
         effectiveAppearance.performAsCurrentDrawingAppearance { drawn = color.cgColor }
         return drawn
+    }
+}
+
+// The hand right of the search field and the list of tones it opens over itself.
+@MainActor
+struct SkinToneSelectorTests {
+    let picker: PickerHarness
+
+    init() throws {
+        picker = try PickerHarness(tone: .medium)
+    }
+
+    var list: SkinToneListView { picker.view.toneList }
+
+    func open() {
+        picker.view.toneButton.performClick(nil)
+    }
+
+    @Test
+    func theHandShowsTheToneAndNamesItForVoiceOver() {
+        let button = picker.view.toneButton
+
+        #expect(button.glyph.emoji == "👏🏽")
+        #expect(button.accessibilityLabel() == "Select emoji skin tone, Medium skin tone")
+        #expect(button.accessibilityRole() == .button)
+        #expect(button.toolTip == nil)
+        #expect(list.isHidden)
+    }
+
+    @Test
+    func aClickOpensTheListOverTheHandWithTheToneFirst() {
+        open()
+
+        #expect(!list.isHidden)
+        #expect(list.frame == NSRect(x: 387, y: 9, width: 34, height: 194))
+        #expect(list.choices.map(\.glyph.emoji) == ["👏🏽", "👏", "👏🏻", "👏🏼", "👏🏾", "👏🏿"])
+        #expect(
+            list.choices.map { $0.accessibilityLabel() ?? "" } == [
+                "Medium skin tone", "None", "Light skin tone", "Medium-light skin tone",
+                "Medium dark skin tone", "Dark skin tone",
+            ])
+        #expect(list.choices.map(\.isLit) == [true, false, false, false, false, false])
+        #expect(list.choices.map { $0.isAccessibilitySelected() } == [true, false, false, false, false, false])
+        #expect(list.accessibilityRole() == .list)
+        #expect(picker.view.subviews.last === list, "over everything")
+    }
+
+    @Test
+    func aChoiceShowsEveryEmojiOfOnePersonInItsTone() throws {
+        open()
+
+        list.choices[5].performClick(nil)
+
+        #expect(list.isHidden)
+        #expect(picker.account.reactionsStore.picker.withLock { $0.tone } == .dark)
+        #expect(picker.view.toneButton.glyph.emoji == "👏🏿")
+        picker.model.jump(to: .unicode(.peopleAndBody))
+        let wave = try #require(picker.grid.cells.values.first { $0.item?.name == ":wave:" && $0.item?.key == nil })
+        #expect(wave.glyph.emoji == "👋🏿")
+        #expect(picker.view.footerView.name.stringValue == ":wave:")
+    }
+
+    @Test
+    func upDownAndReturnChooseInTheListLeftAndRightDoNothing() {
+        open()
+        let selection = picker.model.selection
+
+        #expect(picker.command(#selector(NSResponder.moveDown(_:))))
+        #expect(picker.command(#selector(NSResponder.moveDownAndModifySelection(_:))))
+        #expect(picker.command(#selector(NSResponder.moveLeft(_:))))
+        #expect(picker.command(#selector(NSResponder.moveRight(_:))))
+        #expect(list.choices.map(\.isLit) == [false, false, true, false, false, false])
+        #expect(picker.model.selection == selection, "the grid stays")
+        #expect(picker.command(#selector(NSResponder.insertNewline(_:))))
+
+        #expect(list.isHidden)
+        #expect(picker.model.skinTone == .light)
+        #expect(picker.made.isEmpty, "Return chose a tone, not an emoji")
+        #expect(picker.model.isOpen)
+    }
+
+    @Test
+    func escapeClosesTheListThenThePicker() {
+        open()
+
+        #expect(picker.command(#selector(NSResponder.cancelOperation(_:))))
+        #expect(list.isHidden)
+        #expect(picker.model.isOpen)
+        #expect(picker.command(#selector(NSResponder.cancelOperation(_:))))
+        #expect(!picker.model.isOpen)
+    }
+
+    @Test
+    func aPressElsewhereInThePickerClosesTheListAndPicksNothing() async throws {
+        open()
+        let point = picker.view.convert(picker.middle(of: picker.at(1, 0)), from: picker.grid)
+
+        let hit = picker.view.hitTest(picker.view.convert(point, to: picker.view.superview))
+        #expect(hit === picker.view.toneShield)
+        picker.view.toneShield.mouseDown(with: try picker.mouse(.leftMouseDown, at: picker.middle(of: picker.at(1, 0))))
+
+        #expect(list.isHidden)
+        #expect(picker.model.isOpen)
+        #expect(picker.made.isEmpty)
+        #expect(picker.view.hitTest(picker.view.convert(point, to: picker.view.superview)) !== picker.view.toneShield)
+    }
+
+    @Test
+    func typingClosesTheList() {
+        open()
+
+        picker.type("w")
+
+        #expect(list.isHidden)
+    }
+
+    // The official picker's keys: without the list, every arrow moves the grid, with Shift too.
+    @Test
+    func afterTheListTheArrowsWithAndWithoutShiftMoveTheGridAgain() {
+        open()
+        picker.command(#selector(NSResponder.cancelOperation(_:)))
+
+        picker.command(#selector(NSResponder.moveRight(_:)))
+        #expect(picker.model.selection == picker.at(0, 1))
+        picker.command(#selector(NSResponder.moveDownAndModifySelection(_:)))
+        #expect(picker.model.selection == picker.at(0, 10))
+        picker.command(#selector(NSResponder.moveLeftAndModifySelection(_:)))
+        #expect(picker.model.selection == picker.at(0, 9))
+        picker.command(#selector(NSResponder.moveUp(_:)))
+        #expect(picker.model.selection == picker.at(0, 0))
+        picker.command(#selector(NSResponder.moveRightAndModifySelection(_:)))
+        #expect(picker.model.selection == picker.at(0, 1))
+        #expect(picker.command(#selector(NSResponder.insertNewline(_:))))
+        #expect(!picker.model.isOpen)
     }
 }
 
@@ -932,20 +1315,22 @@ struct EmojiPickerPresenterTests {
         window.close()
     }
 
-    // It never stays open without the keyboard: the session's window (after ⌘`, an alert on it) or
-    // another window taking the key closes it and keeps the key; the panel taking it back doesn't.
+    // The session's window (after ⌘`, an alert on it) or another window taking the key closes it
+    // and keeps the key; the panel taking it back, or another app coming forward, doesn't.
     @Test
     func anotherWindowTakingTheKeyClosesItAndKeepsTheKey() async throws {
         let picker = try PickerHarness()
         let window = TestWindow.make(size: NSSize(width: 1000, height: 700))
         let presenter = EmojiPickerPresenter()
         var keyed: [NSWindow] = []
-        presenter.windows.focus = WindowFocus(makeKey: { keyed.append($0) }, keyWindow: { keyed.last })
+        let notifications = NotificationCenter()
+        presenter.windows.focus = WindowFocus(
+            makeKey: { keyed.append($0) }, keyWindow: { keyed.last }, notifications: notifications)
         var closed = 0
         presenter.onClose = { closed += 1 }
         let take = { (key: NSWindow) in
             keyed.append(key)
-            NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: key)
+            notifications.post(name: NSWindow.didBecomeKeyNotification, object: key)
         }
         presenter.show(
             picker.model, beside: NSRect(x: 600, y: 500, width: 100, height: 34), on: .left, in: window,
@@ -953,10 +1338,12 @@ struct EmojiPickerPresenterTests {
         let panel = try #require(presenter.windows.panel)
 
         take(panel)
+        notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }
         }
         #expect(presenter.windows.panel === panel && picker.model.isOpen)
+        notifications.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
 
         take(window)
         try await eventually { presenter.windows.panel == nil }
@@ -1141,6 +1528,27 @@ struct EmojiPickerListTests {
         #expect(list.bar.button(.addReaction)?.isSelected == false)
     }
 
+    // The official bar draws the yellow emoji though it reacts with the toned one; Akari draws what
+    // a click sends.
+    @Test
+    func theBarsQuickReactionsComeInTheUsersTone() throws {
+        account.reactionsStore.picker.withLock { picker in
+            picker.tone = .medium
+            picker.quick = ["👍", "💯"].map(pickerEmoji)
+        }
+        let second = row(2, by: author(2, "Ray"), at: list.noon + 10, content: "second")
+        list.actions.quick[2] = try #require(list.actions.picking).quick(for: second)
+        show()
+
+        try list.hover(2)
+
+        let thumbs = try #require(list.bar.quickButtons.first)
+        #expect(thumbs.glyph.emoji == "👍🏽")
+        #expect(thumbs.toolTip == ":thumbsup::skin-tone-3:\nClick to react")
+        #expect(thumbs.accessibilityLabel() == "Click to react with thumbsup")
+        #expect(list.bar.quickButtons.last?.glyph.emoji == "💯")
+    }
+
     // The user's own reaction changes the bar's quick reactions: its buttons are made anew.
     @Test
     func aChangeOfItsRowKeepsAddReactionLit() throws {
@@ -1176,6 +1584,25 @@ struct EmojiPickerListTests {
         #expect(presenter.windows.panel == nil)
         #expect(list.bar.button(.addReaction)?.isSelected != true)
         #expect(list.hovered == [3], "the pointer's row again")
+    }
+
+    @Test
+    func addReactionClickedWithShiftHeldCollapsesTheBarAsThePickerOpens() throws {
+        show()
+        list.shift = true
+        try list.hover(2)
+        #expect(list.bar.items.map(\.action) == [.copyLink, .addReaction, .more])
+
+        let add = try #require(list.bar.button(.addReaction))
+        list.bar.onPress(true)
+        add.performClick(nil)
+
+        #expect(presenter.windows.panel != nil)
+        #expect(list.bar.items.map(\.action) == [.addReaction, .more])
+        list.bar.onPress(false)
+        #expect(list.bar.items.map(\.action) == [.addReaction, .more])
+        #expect(list.bar.button(.addReaction)?.isSelected == true)
+        presenter.close()
     }
 
     @Test
@@ -1223,7 +1650,7 @@ struct EmojiPickerListTests {
         #expect(list.actions.calls.last == "react :100: on 2 from contextMenu")
 
         add.performActionForItem(at: 3)
-        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: add)
+        list.notifications.post(name: NSMenu.didEndTrackingNotification, object: add)
 
         #expect(list.actions.calls.contains("picker for 2 from picker"))
         #expect(presenter.windows.panel != nil)
@@ -1245,7 +1672,7 @@ struct EmojiPickerListTests {
         let add = try #require(cell.menuItems().first { $0.title == "Add Reaction" }?.submenu)
 
         add.performActionForItem(at: add.items.count - 1)
-        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: add)
+        list.notifications.post(name: NSMenu.didEndTrackingNotification, object: add)
 
         let panel = try #require(presenter.windows.panel)
         #expect(list.bar.isHidden)
@@ -1393,5 +1820,93 @@ struct EmojiPickerListTests {
         #expect(presenter.windows.panel == nil)
         #expect(list.hovered == [3])
         try await eventually { account.made.withLock { $0 } == [":fire: from picker"] }
+    }
+
+    @Test
+    func forumToolbarPickerStaysOpenWhenItsPostLeavesTheShownRows() throws {
+        var state = MessageTableState(rows: [
+            row(1, by: author(2, "Ray"), at: list.noon, content: "the post"),
+            row(2, by: author(3), at: list.noon + 600, content: "an answer"),
+        ])
+        state.reachedOldest = true
+        state.postBar = PostBar(
+            post: MessageId(rawValue: 1), following: false, canFollow: true, invites: false,
+            reactions: [], defaultReaction: nil, reacts: true, toggles: true)
+        list.controller.show(state)
+        list.window.layoutIfNeeded()
+        let index = try #require(list.controller.timeline.items.firstIndex { $0.id == .postBar })
+        let cell = try #require(list.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? PostBarCell)
+        cell.react.performClick(nil)
+        #expect(presenter.windows.panel != nil)
+        #expect(presenter.model?.location == .forumToolbar)
+
+        state.rows = [row(2, by: author(3), at: list.noon + 600, content: "an answer")]
+        list.controller.show(state)
+
+        #expect(presenter.windows.panel != nil)
+        #expect(presenter.model?.isOpen == true)
+        presenter.close()
+    }
+
+    @MainActor
+    private final class NonClosingPickerActions: MessageListActions {
+        let base: MessageTableTests.RecordingActions
+        let store: Store
+
+        init(_ base: MessageTableTests.RecordingActions, store: Store) {
+            self.base = base
+            self.store = store
+        }
+
+        func messageBar(for row: MessageListModel.Row, shift: Bool) -> [MessageActionItem] {
+            base.messageBar(for: row, shift: shift)
+        }
+
+        func emojiPicker(for row: MessageListModel.Row, from location: ReactionLocation) -> EmojiPickerModel? {
+            EmojiPickerModel(
+                channelId: row.message.channelId, messageId: row.message.id, location: location, store: store
+            ) { _, _ in }
+        }
+
+        func retry(_ message: MessageId) {}
+        func delete(_ message: MessageId) {}
+        func loadMore(_ edge: MessageTimeline.Edge) {}
+        func jumpToLatest() {}
+        func escape() {}
+        func markServerRead() {}
+        func jumpToUnread() {}
+        func newMessagesLineOnScreen(_ onScreen: Bool, line: MessageId) {}
+        func atBottomChanged(_ atBottom: Bool) {}
+        func userScrolled(by distance: CGFloat, height: CGFloat) {}
+        func reveal(_ spoiler: SpoilerKey) {}
+        func openChannel(_ id: ChannelId) {}
+        func openThread(_ id: ChannelId, from parent: ChannelId) {}
+        func openThreads(of channel: ChannelId) {}
+        func jump(to message: MessageId) {}
+        func openGuild(_ id: GuildId) {}
+        func openLink(_ url: URL, masked: Bool) {}
+    }
+
+    @Test
+    func openingAPickerInPlaceClearsThePreviousOpenerSelection() throws {
+        list.controller.actions = NonClosingPickerActions(list.actions, store: account.reactionsStore)
+        let one = reactions(pill("👍"))
+        list.show([
+            row(1, by: author(2, "Ray"), at: list.noon, content: "first").reacting(one),
+            row(2, by: author(2, "Ray"), at: list.noon + 10, content: "second").reacting(one),
+        ])
+        let add1 = try #require((try list.cell(of: 1) as? MessageCell)?.reactions?.add)
+        let add2 = try #require((try list.cell(of: 2) as? MessageCell)?.reactions?.add)
+
+        add2.performClick(nil)
+        #expect(add2.isSelected)
+        #expect(!add1.isSelected)
+        #expect(list.hovered == [2])
+
+        add1.performClick(nil)
+        #expect(!add2.isSelected)
+        #expect(add1.isSelected)
+        #expect(list.hovered == [1])
+        presenter.close()
     }
 }

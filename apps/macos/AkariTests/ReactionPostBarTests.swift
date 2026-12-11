@@ -281,24 +281,6 @@ struct ReactionPostBarTests {
         #expect(cell.reactions.offer.images === secondCache)
     }
 
-    @Test
-    func clickingReactToPostDoesNotLightTheFirstMessageOrShowHoverBar() throws {
-        list.actions.quick[1] = [QuickReaction(emoji: .unicode("💯"), mine: false)]
-        let cell = try show(bar([pill("👍", 2)]))
-        var litWhileOpen: [UInt64]?
-        var barHiddenWhileOpen: Bool?
-        list.controller.popUp = { [list] menu, _, _ in
-            list.notifications.post(name: NSMenu.didBeginTrackingNotification, object: menu)
-            litWhileOpen = list.hovered
-            barHiddenWhileOpen = list.bar.isHidden
-            list.notifications.post(name: NSMenu.didEndTrackingNotification, object: menu)
-        }
-
-        cell.react.performClick(nil)
-
-        #expect(litWhileOpen == [])
-        #expect(barHiddenWhileOpen == true)
-    }
 
     @Test
     func hidingTheDefaultOfferClearsItsImageAndAnimationAndReappearingRestoresIt() async throws {

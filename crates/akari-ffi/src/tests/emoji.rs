@@ -5,8 +5,8 @@ use serde_json::json;
 use super::fake::{FakeGateway, GENERAL, GUILD, events_until, online};
 use super::support::{USER, token};
 use crate::emoji::{
-    CustomEmoji, EmojiAccess, EmojiGroup, EmojiVersion, PickerEmoji, newest_emoji_version,
-    picker_reaction, unicode_emoji,
+    CustomEmoji, EmojiAccess, EmojiGroup, EmojiVersion, PickerEmoji, SkinTone,
+    newest_emoji_version, picker_reaction, unicode_emoji,
 };
 use crate::formatted::emoji_shortcode;
 use crate::images::ImageKey;
@@ -82,7 +82,7 @@ fn the_catalog_crosses_in_its_groups() {
     assert_eq!(up.name, "thumbsup");
     assert_eq!(up.shortcodes, ["+1"]);
     assert_eq!(up.cldr_name, "thumbs up");
-    assert!(up.skin_tones);
+    assert_eq!(up.skin_tones, ["👍🏻", "👍🏼", "👍🏽", "👍🏾", "👍🏿"]);
     assert_eq!(up.version, EmojiVersion { major: 0, minor: 6 });
     assert_eq!(newest_emoji_version(), NEWEST);
 
@@ -100,10 +100,24 @@ fn the_catalog_crosses_in_its_groups() {
 fn a_picked_emoji_reacts_as_the_core_says() {
     let unicode = unicode_emoji(NEWEST)[0].emojis[0].clone();
     assert_eq!(
-        picker_reaction(PickerEmoji::Unicode { emoji: unicode }),
+        picker_reaction(PickerEmoji::Unicode { emoji: unicode }, SkinTone::Dark),
         ReactionEmoji {
             id: None,
             name: Some("😀".to_owned()),
+            animated: false,
+            key: None,
+        }
+    );
+    let tm = unicode_emoji(NEWEST)
+        .into_iter()
+        .flat_map(|group| group.emojis)
+        .find(|emoji| emoji.emoji == "\u{2122}\u{fe0f}")
+        .expect("™️ in catalog");
+    assert_eq!(
+        picker_reaction(PickerEmoji::Unicode { emoji: tm }, SkinTone::Dark),
+        ReactionEmoji {
+            id: None,
+            name: Some("™".to_owned()),
             animated: false,
             key: None,
         }
@@ -120,7 +134,7 @@ fn a_picked_emoji_reacts_as_the_core_says() {
         access: EmojiAccess::Usable,
     };
     assert_eq!(
-        picker_reaction(PickerEmoji::Custom { emoji: custom }),
+        picker_reaction(PickerEmoji::Custom { emoji: custom }, SkinTone::Dark),
         ReactionEmoji {
             id: Some(EmojiId::new(DANCE)),
             name: Some("dance".to_owned()),
@@ -131,6 +145,76 @@ fn a_picked_emoji_reacts_as_the_core_says() {
             }),
         }
     );
+}
+
+// The host draws `skin_tones` and sends what `picker_reaction` gives: they must agree.
+#[test]
+fn a_toned_form_is_what_its_pick_sends() {
+    let tones = [
+        SkinTone::Light,
+        SkinTone::MediumLight,
+        SkinTone::Medium,
+        SkinTone::MediumDark,
+        SkinTone::Dark,
+    ];
+    let mut toned = 0;
+    for emoji in unicode_emoji(NEWEST)
+        .into_iter()
+        .flat_map(|group| group.emojis)
+    {
+        let sent = |tone| {
+            picker_reaction(
+                PickerEmoji::Unicode {
+                    emoji: emoji.clone(),
+                },
+                tone,
+            )
+            .name
+            .unwrap()
+        };
+        if emoji.skin_tones.is_empty() {
+            assert_eq!(
+                sent(SkinTone::Dark),
+                sent(SkinTone::Default),
+                "{}",
+                emoji.emoji
+            );
+            continue;
+        }
+        toned += 1;
+        assert_eq!(sent(SkinTone::Default), emoji.emoji);
+        let forms: Vec<String> = tones.into_iter().map(sent).collect();
+        assert_eq!(forms, emoji.skin_tones, "{}", emoji.emoji);
+    }
+    assert_eq!(toned, 313);
+}
+
+#[test]
+fn two_person_emoji_have_no_tones_to_draw() {
+    let handshake = unicode_emoji(NEWEST)
+        .into_iter()
+        .flat_map(|group| group.emojis)
+        .find(|emoji| emoji.emoji == "🤝")
+        .unwrap();
+
+    assert!(handshake.skin_tones.is_empty());
+    assert_eq!(
+        picker_reaction(PickerEmoji::Unicode { emoji: handshake }, SkinTone::Dark).name,
+        Some("🤝".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn the_skin_tone_crosses_with_its_event() {
+    let gateway = FakeGateway::start().await;
+    let account = gateway.client().account(token("t"), USER).unwrap();
+    let subscription = account.store().subscribe();
+    assert_eq!(account.store().skin_tone(), SkinTone::Default);
+
+    account.set_skin_tone(SkinTone::MediumLight);
+
+    assert_eq!(account.store().skin_tone(), SkinTone::MediumLight);
+    events_until(&subscription, |event| *event == StoreEvent::SkinToneChanged).await;
 }
 
 fn names(emojis: &[PickerEmoji]) -> Vec<String> {
@@ -213,6 +297,12 @@ async fn the_pickers_reads_cross() {
         ]
     );
 
+    assert!(
+        store
+            .search_emoji(GENERAL, ":wave".to_owned(), NEWEST, 0)
+            .await
+            .is_empty()
+    );
     let found = store
         .search_emoji(GENERAL, ":wave".to_owned(), NEWEST, 2)
         .await;

@@ -236,7 +236,13 @@ pointer, `jump(to:)` for a section's button, `search(_:)` per keystroke (the cor
 `searchEmoji` on Akari's runtime; the newest answer wins), `pick(_:keepOpen:)` (reacts through
 `ReactionsModel.add`, which never takes a reaction back, from where it was opened, and closes
 unless Shift was held; a locked item is never picked), `detail(of:)` for the footer, and
-`onChange` (lay out again, or reveal the selection) and `onClose`. It closes itself when its
+`onChange` (lay out again, or reveal the selection) and `onClose`. Emoji of one person show
+(`Item.glyph`, from the record's `skinTones`) and react in `skinTone`, the store's
+`skinTone()`, read again on `EventBatch.skinToneChanged`; `toneChoices`, `toneGlyph` and
+`toneButtonLabel` are the hand button's list in the official order and words, driven by
+`openTones()`, `moveTone(_:)`, `chooseTone(_:)` (kept through `Account.setSkinTone`) and
+`closeTones()`, with `.tones` in `onChange`. `quick(for:from:)` and `menu(for:)` give their
+emoji in the tone too, named as the official client names them there (`:thumbsup::skin-tone-3:`). It closes itself when its
 message, channel or server goes or reactions stop showing (not when a forum post's bar opened
 it), and reads its sections again, the
 selection kept, when a server's emoji (`EventBatch.emojisChanged`), the servers, a member, the

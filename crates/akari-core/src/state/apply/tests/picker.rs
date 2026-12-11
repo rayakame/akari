@@ -1,5 +1,5 @@
 use super::*;
-use crate::emoji::EmojiVersion;
+use crate::emoji::{EmojiVersion, SkinTone};
 use crate::model::EmojiId;
 use crate::state::picker::{EmojiAccess, EmojiSection, PickerEmoji};
 use crate::state::reactions::ReactionEmoji;
@@ -649,6 +649,35 @@ fn a_pick_of_five_symbols_reacts_without_the_variation_selector() {
     assert_eq!(sent("❤"), ReactionEmoji::unicode("❤\u{fe0f}"));
 }
 
+// The user's tone goes with an emoji of one person only, as in Discord's picker.
+#[test]
+fn a_pick_reacts_in_the_users_skin_tone() {
+    let mut state = picker_state(true);
+    note(&mut state, &custom(DANCE), 1, NOW);
+    let dance = state.recent_reactions(ChannelId::new(GENERAL), ALL, NOW)[0].clone();
+    let sent = |listed: &str, tone: SkinTone| {
+        PickerEmoji::Unicode(crate::emoji::UnicodeEmoji::get(listed).unwrap())
+            .with_skin_tone(tone)
+            .reaction()
+    };
+
+    assert_eq!(
+        sent("👍", SkinTone::Medium),
+        ReactionEmoji::unicode("👍\u{1f3fd}")
+    );
+    assert_eq!(
+        sent("☝\u{fe0f}", SkinTone::Dark),
+        ReactionEmoji::unicode("☝\u{1f3ff}")
+    );
+    assert_eq!(sent("👍", SkinTone::Default), ReactionEmoji::unicode("👍"));
+    assert_eq!(sent("🤝", SkinTone::Dark), ReactionEmoji::unicode("🤝"));
+    assert_eq!(
+        sent("⚧\u{fe0f}", SkinTone::Dark),
+        ReactionEmoji::unicode("⚧")
+    );
+    assert_eq!(dance.with_skin_tone(SkinTone::Dark), dance);
+}
+
 fn search(state: &State, channel: u64, query: &str) -> Vec<String> {
     shown(state.search_emoji(ChannelId::new(channel), query, ALL, 500, NOW))
 }
@@ -834,6 +863,10 @@ fn search_leaves_out_what_the_picker_hides_and_what_the_host_cant_draw() {
     let state = picker_state(false);
 
     assert!(!search(&state, GENERAL, "subs").contains(&"subs".to_owned()));
+    assert!(
+        !search(&state, GENERAL, "lost").contains(&"lost".to_owned()),
+        "unavailable (boost-lost) emoji should be omitted from search results"
+    );
     let garden = state.search_emoji(ChannelId::new(GARDEN), "wave", ALL, 500, NOW);
     assert!(
         garden
@@ -934,5 +967,85 @@ fn search_in_an_unknown_channel_finds_unicode_only() {
         found
             .iter()
             .all(|emoji| matches!(emoji, PickerEmoji::Unicode(_)))
+    );
+}
+
+#[test]
+fn quick_reactions_skips_unusable_recent_entries_and_caps_at_three() {
+    let mut state = picker_state(false);
+    note(&mut state, &custom(LOST), 10, NOW);
+    note(&mut state, &custom(POG), 9, NOW);
+    note(&mut state, &custom(WAVE), 8, NOW);
+    note(&mut state, &unicode("🔥"), 7, NOW);
+    note(&mut state, &custom(DANCE), 6, NOW);
+    note(&mut state, &unicode("👍"), 5, NOW);
+    note(&mut state, &unicode("👀"), 4, NOW);
+
+    assert_eq!(
+        shown(state.quick_reactions(ChannelId::new(GENERAL), ALL, NOW)),
+        ["wave", "fire", "thumbsup"]
+    );
+    // In GARDEN (G3, no external emoji permission), G3's pog is usable while G1's wave is filtered
+    // out; in DM without Nitro, both custom emoji are locked and unicode entries fill the top three.
+    assert_eq!(
+        shown(state.quick_reactions(ChannelId::new(GARDEN), ALL, NOW)),
+        ["pog", "fire", "thumbsup"]
+    );
+    assert_eq!(
+        shown(state.quick_reactions(ChannelId::new(DM), ALL, NOW)),
+        ["fire", "thumbsup", "eyes"]
+    );
+    // With fewer than three usable recent entries, QUICK_DEFAULTS fills the remainder without
+    // duplicating what is already present.
+    let mut few = picker_state(false);
+    note(&mut few, &custom(LOST), 5, NOW);
+    note(&mut few, &custom(POG), 4, NOW);
+    note(&mut few, &unicode("💯"), 3, NOW);
+    assert_eq!(
+        shown(few.quick_reactions(ChannelId::new(GENERAL), ALL, NOW)),
+        ["100", "laughing", "sparkling_heart"]
+    );
+}
+
+#[test]
+fn skin_toned_recent_reactions_surface_default_tone_in_picker_and_quick_bar() {
+    let mut state = picker_state(false);
+    note(&mut state, &unicode("👍🏽"), 2, NOW);
+    note(&mut state, &unicode("👍"), 1, NOW + 1);
+
+    assert_eq!(
+        shown(state.recent_reactions(ChannelId::new(GENERAL), ALL, NOW + 1)),
+        ["thumbsup"]
+    );
+    let quick = shown(state.quick_reactions(ChannelId::new(GENERAL), ALL, NOW + 1));
+    assert_eq!(quick[0], "thumbsup");
+}
+
+#[test]
+fn search_handles_signed_shortcodes_without_matching_unrelated_emoji() {
+    let state = picker_state(false);
+    let search = |q: &str| shown(state.search_emoji(ChannelId::new(GENERAL), q, ALL, 20, NOW));
+
+    assert_eq!(search("+"), ["thumbsup"]);
+    assert_eq!(search("+1"), ["thumbsup"]);
+    assert_eq!(search(":+1:"), ["thumbsup"]);
+    let minus = search("-");
+    assert_eq!(minus.first().map(String::as_str), Some("thumbsdown"));
+    assert!(
+        minus.len() < 20,
+        "not every name with a separator: {minus:?}"
+    );
+    assert_eq!(search("-1"), ["thumbsdown"]);
+    assert_eq!(search(":-1:"), ["thumbsdown"]);
+}
+
+#[test]
+fn search_with_zero_limit_returns_empty() {
+    let state = picker_state(true);
+
+    assert!(
+        state
+            .search_emoji(ChannelId::new(GENERAL), "wave", ALL, 0, NOW)
+            .is_empty()
     );
 }

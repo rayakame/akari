@@ -442,6 +442,7 @@ pub(crate) struct State {
     page_tickets: u64,
     // Explicit content scans asked and given up on this session.
     scans: super::media::Scans,
+    tone: super::picker::ToneWish,
     clock: Arc<Clock>,
 }
 
@@ -496,6 +497,7 @@ impl State {
             post_counts: forum::PostCounts::default(),
             page_tickets: 0,
             scans: super::media::Scans::default(),
+            tone: super::picker::ToneWish::default(),
             clock,
         }
     }
@@ -520,6 +522,7 @@ impl State {
         if std::mem::take(&mut next.settings.unreadable) {
             next.settings.folders = self.entities.settings.folders.clone();
             next.settings.display = self.entities.settings.display;
+            next.settings.skin_tone = self.entities.settings.skin_tone;
         }
     }
 
@@ -796,6 +799,10 @@ impl State {
         if old.settings.display != next.settings.display {
             events.push(StoreEvent::DisplaySettingsChanged);
         }
+        let wanted = self.tone.wanted;
+        if wanted.unwrap_or(old.settings.skin_tone) != wanted.unwrap_or(next.settings.skin_tone) {
+            events.push(StoreEvent::SkinToneChanged);
+        }
         let settings: BTreeSet<Option<GuildId>> = [&old.settings.guilds, &next.settings.guilds]
             .into_iter()
             .flat_map(HashMap::keys)
@@ -961,11 +968,13 @@ impl State {
                 }
             }
             E::UserSettingsProtoUpdate(update) => {
+                let shown = self.skin_tone();
                 self.tracking_server_list(events, |state, events| {
                     if state.entities.settings.apply_proto(*update) {
                         events.push(StoreEvent::DisplaySettingsChanged);
                     }
                 });
+                self.tone_moved(shown, events);
             }
             E::NotificationSettingsUpdate(settings) => {
                 self.set_notification_flags(settings.flags, None, events);

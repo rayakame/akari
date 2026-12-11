@@ -129,6 +129,7 @@ nonisolated final class FormattedAccount: Account, @unchecked Sendable {
 
 nonisolated final class FormattedStore: Store, @unchecked Sendable {
     override func displaySettings() -> DisplaySettings { displayDefaults() }
+    override func skinTone() -> SkinTone { .default }
     /// Every message's reactions; while `reactable`, the user may react, take a reaction back
     /// and remove others'.
     let shownReactions = OSAllocatedUnfairLock<[Reaction]>(initialState: [])
