@@ -658,6 +658,25 @@ struct MessageListModelTests {
         #expect(model.actionsVersion == before + 1)
     }
 
+    // The hovered bar's quick reactions follow the user's servers, their emoji and the user's roles.
+    @Test(arguments: [
+        StoreEvent.guildEmojisChanged(guildId: id(2)),
+        .guildRemoved(guildId: id(2)),
+        .guildUnavailable(guildId: id(2)),
+        .serverListChanged,
+        .currentMemberUpdated(guildId: id(2)),
+        .currentUserUpdated,
+    ])
+    func emojiServerAndRoleChangesBumpActionsVersion(_ event: StoreEvent) {
+        shown(window([1]))
+        let model = loaded()
+        let before = model.actionsVersion
+
+        model.apply(EventBatch([event]))
+
+        #expect(model.actionsVersion == before + 1)
+    }
+
     @Test
     func unrelatedGuildChangesKeepActionsVersionSteady() {
         shown(window([1]))
@@ -668,7 +687,6 @@ struct MessageListModelTests {
             EventBatch([
                 .guildUpdated(guildId: id(2)),
                 .channelUpdated(channelId: id(20), guildId: id(2)),
-                .currentMemberUpdated(guildId: id(2)),
             ]))
 
         #expect(model.actionsVersion == before)

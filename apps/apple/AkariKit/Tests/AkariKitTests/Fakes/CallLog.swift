@@ -23,6 +23,7 @@ final class CallLog: Sendable {
         case joinThread(ChannelId, ThreadLocation)
         case leaveThread(ChannelId, ThreadLocation)
         case markUnread(ChannelId, MessageId)
+        case setSkinTone(SkinTone)
         // The emoji as the path names it: itself, or `name:id`.
         case react(ChannelId, MessageId, String, ReactionLocation)
         case unreact(ChannelId, MessageId, String, ReactionLocation)
@@ -39,6 +40,7 @@ final class CallLog: Sendable {
         case loadOlderPosts(ChannelId, ForumView)
         case searchPosts(ChannelId, String, ForumView)
         case requestPostPreviews(ChannelId, [ChannelId])
+        case searchEmoji(ChannelId, String, EmojiVersion, limit: UInt32)
         case flushCache
     }
 
@@ -49,6 +51,7 @@ final class CallLog: Sendable {
         case serverList
         case guildSettings(GuildId?)
         case displaySettings
+        case skinTone
         case mutedChannels([ChannelId])
         case guild(GuildId)
         case unavailableGuildIds
@@ -87,6 +90,9 @@ final class CallLog: Sendable {
         case unreadPosts([ChannelId])
         case newPosts([ChannelId])
         case postNewCounts([ChannelId])
+        case customEmojiSections(ChannelId)
+        case recentReactions(ChannelId, EmojiVersion)
+        case quickReactions(ChannelId, EmojiVersion)
     }
 
     private let state = Locked<(calls: [Call], offMainThread: Int)>(([], 0))

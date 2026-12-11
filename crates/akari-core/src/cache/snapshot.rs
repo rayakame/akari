@@ -151,8 +151,16 @@ fn settings_changes(
         writer.put_display_settings(&new.display)?;
         counts.0 += 1;
     }
+    if old.skin_tone != new.skin_tone {
+        writer.put_skin_tone(new.skin_tone)?;
+        counts.0 += 1;
+    }
     if old.age_agreements != new.age_agreements {
         writer.put_age_agreements(&new.age_agreements)?;
+        counts.0 += 1;
+    }
+    if old.reaction_uses != new.reaction_uses {
+        writer.put_reaction_uses(&new.reaction_uses)?;
         counts.0 += 1;
     }
     Ok(counts)

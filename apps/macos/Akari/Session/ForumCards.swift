@@ -364,7 +364,7 @@ struct TagEmojiView: View {
         case .unicode(let text):
             Text(text)
                 .font(.system(size: size))
-        case .custom(_, let key):
+        case .custom(_, _, _, let key):
             RemoteImage(key: key, place: .emoji, fit: .contain)
                 .frame(width: size, height: size)
         }
@@ -504,11 +504,12 @@ struct ForumCardReaction: View {
     }
 
     static func label(of reaction: ForumModel.Card.Reaction) -> String {
+        let spoken = ReactionPill.spokenName(of: reaction.emoji)
         if reaction.count == 0 {
-            return "\(reaction.name), press to react"
+            return "\(spoken), press to react"
         }
         let reactions = reaction.count == 1 ? "1 reaction" : "\(reaction.count) reactions"
-        return "\(reaction.name), \(reactions)"
+        return "\(spoken), \(reactions)"
     }
 
     // Pure-SwiftUI sizing spacer matching the chip's layout without mounting live AppKit views.

@@ -3,7 +3,7 @@
 Two kinds of per-user settings come with READY: the settings proto (server order and
 folders, among much else) and the user guild settings (mutes, notification levels,
 suppress settings). The state store reads both and keeps them current from the gateway.
-Akari writes neither.
+Akari writes one setting of them, the emoji picker's skin tone ([below](#the-skin-tone)).
 
 ## The settings proto
 
@@ -54,6 +54,43 @@ A value Akari doesn't know (a new spoiler word, a sticker setting above 2) reads
 default. A full `USER_SETTINGS_PROTO_UPDATE` without the field resets them to the defaults, a
 partial one keeps them, and the disk cache keeps them for the next launch, as the folders.
 
+### The skin tone
+
+The emoji picker's skin tone ([emoji-picker.md](../ui/emoji-picker.md#the-skin-tone)) is
+`text_and_images.diversity_surrogate`, field 1, a `StringValue` holding the modifier itself
+(U+1F3FB to U+1F3FF, light to dark), `""` for the default (read from the official client's
+descriptors and its settings manager, desktop 0.0.425). The official client moved it there from
+its own storage (`EmojiDiversitySurrogate`) in a settings migration; every client of the account
+reads the same tone.
+
+- `Store::skin_tone` is the user's pick while its save is on its way, else Discord's value;
+  `SkinToneChanged` says when it changes (a pick, a refusal, another device, a new session), apart
+  from `DisplaySettingsChanged`, which re-reads every message. An absent, empty or unknown value
+  is the default. A field 1 that appears twice is merged as protobuf merges a message: the later
+  value replaces the earlier one, an empty later wrapper keeps it.
+- **The write** is `PATCH /users/@me/settings-proto/1` with `{"settings": "<base64>"}` and nothing
+  else (the official client adds `required_data_version` only when it replays an edit made
+  offline). The proto holds only field 6: `text_and_images` as Discord last sent it in this
+  session (READY, then each update that carried it), every field byte for byte, unknown ones
+  too, every old field 1 left out, and field 1 first with the new tone. The default goes as a
+  present but empty wrapper (`0a 00`), as the official client writes it; merged over an old
+  value, that alone would keep the old one, which is why the old entries go.
+- Akari sends a pick at once, one write at a time, the newest pick next; a pick equal to
+  Discord's while nothing is on its way sends nothing. Before this session's READY (after a
+  restore from the disk cache), and after a READY whose proto didn't decode, nothing is written
+  over settings Akari hasn't read: the pick shows and waits. A refusal (after the REST layer's
+  own 429 waits) shows Discord's value again unless the user picked again meanwhile; the log
+  names only the error's kind, never the token or the body. A 2xx makes the sent tone Discord's
+  value; the answer's settings aren't read: the gateway brings what others change.
+- The official client shows a pick at once too, but saves it 10 s later, merging later picks
+  into that save, and flushes it when the window goes. Akari's save at once needs no flush.
+- The disk cache keeps Discord's tone (key `skin_tone`), never a pick on its way nor the bytes a
+  write keeps.
+- Not observed: whether Discord merges field 6 into what it has or replaces it (the official
+  client sends the whole field, so both work), whether it echoes the update to the writing
+  session, the route's rate limit, and the answer's shape (`{settings, out_of_date?}` in the
+  client's code).
+
 **The server list** (`Store::server_list`) follows the folders:
 
 - An entry with an `id` is a folder: its available guilds in order, its name (`None` when
@@ -73,7 +110,8 @@ partial one keeps them, and the disk cache keeps them for the next launch, as th
   type 1 is these preloaded settings, and `partial` means "merge with what you have"
   ([User Settings Proto Update](https://docs.discord.food/gateway/gateway-events#user-settings-proto-update)).
   Akari replaces the folders when the update carries field 14, keeps them when a partial
-  one doesn't, and clears them when a full one doesn't. Other types are ignored.
+  one doesn't, and clears them when a full one doesn't; `text_and_images` (with the skin
+  tone) the same way. Other types are ignored.
 - **A proto that doesn't decode** changes nothing: READY keeps the folders and display
   settings the store had (from the last session or the disk cache), an update is skipped. Both
   log a warning with the byte offset, never the bytes.
@@ -82,7 +120,8 @@ partial one keeps them, and the disk cache keeps them for the next launch, as th
 - **Writes** (`PATCH /users/@me/settings-proto/1`) must send the whole top-level field they
   change, or its other subfields reset to their defaults
   ([Modify User Settings Proto](https://docs.discord.food/resources/user-settings-proto#modify-user-settings-proto)).
-  Akari doesn't write the proto.
+  Akari writes only the skin tone, with the whole of `text_and_images`
+  ([The skin tone](#the-skin-tone)).
 
 ## User guild settings
 

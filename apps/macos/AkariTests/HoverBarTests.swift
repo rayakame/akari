@@ -25,7 +25,8 @@ final class BarList {
 
     /// With `timers`, relative times change when the test fires them, at the clock's time.
     init(
-        scale: CGFloat? = nil, height: CGFloat = 400, table: MessageTableView = MessageTableView(),
+        scale: CGFloat? = nil, width: CGFloat = 600, height: CGFloat = 400,
+        table: MessageTableView = MessageTableView(),
         clock: TimeRefreshTests.Clock? = nil, timers: TimeRefreshTests.Timers? = nil,
         notifications: NotificationCenter = NotificationCenter()
     ) {
@@ -41,8 +42,8 @@ final class BarList {
             onScreen: { timers != nil || MessageTableController.isOnScreen($0) })
         window =
             scale.map { ScaledWindow.make(scale: $0) }
-            ?? TestWindow.make(size: NSSize(width: 600, height: height), style: [.titled, .resizable])
-        window.setContentSize(NSSize(width: 600, height: height))
+            ?? TestWindow.make(size: NSSize(width: width, height: height), style: [.titled, .resizable])
+        window.setContentSize(NSSize(width: width, height: height))
         window.contentView = controller.scrollView
         controller.actions = actions
         controller.modifiers = { [unowned self] in shift ? .shift : [] }
@@ -1419,6 +1420,25 @@ struct HoverBarTests {
         #expect(try list.barOwner() == 2)
     }
 
+    @Test
+    func anActionsVersionChangeReadsTheHoveredRowsQuickReactionsAgain() throws {
+        let list = BarList()
+        list.showGroups()
+        list.actions.quick[2] = [QuickReaction(emoji: .unicode("👍"), mine: false)]
+        try list.hover(2)
+        #expect(list.bar.quick.map(\.emoji) == [.unicode("👍")])
+
+        list.actions.calls = []
+        list.actions.quick[2] = [QuickReaction(emoji: .unicode("🎉"), mine: false)]
+        list.controller.show(
+            MessageTableState(rows: list.rows, reachedOldest: true, actionsVersion: 1))
+
+        #expect(list.actions.calls.contains("bar of 2"))
+        #expect(list.bar.quick.map(\.emoji) == [.unicode("🎉")])
+        #expect(list.hovered == [2])
+        #expect(try list.barOwner() == 2)
+    }
+
     // A relative time that changes reloads its row and may move the rows under a still pointer.
     @Test
     func aTimeRefreshReadsTheHoveredRowsBarAgain() throws {
@@ -2310,10 +2330,11 @@ struct MessageBridgeTests {
         let reacting = try Reacting()
         let bridge = reacting.bridge
         #expect(
-            bridge.quickReactions(for: message, shift: false, from: .hoverBar).map(\.name) == ["💯", "😆", "💖"])
+            bridge.quickReactions(for: message, shift: false, from: .hoverBar).map(\.name)
+                == [":100:", ":laughing:", ":sparkling_heart:"])
         #expect(bridge.quickReactions(for: message, shift: true, from: .hoverBar).isEmpty)
         let removable = bridge.removableReactions(for: message)
-        #expect(removable.map(\.name) == ["👍"])
+        #expect(removable.map(\.name) == [":thumbsup:"])
 
         bridge.removeReactions(of: removable[0], on: message, shift: false)
         #expect(reacting.session.messageConfirmation?.title == "Remove Reactions for Emoji")
@@ -2322,6 +2343,26 @@ struct MessageBridgeTests {
 
         #expect(reacting.session.messageConfirmation == nil)
         try await eventually { reacting.calls == ["remove 👍 of 2"] }
+        reacting.session.close()
+    }
+
+    @Test
+    func theBridgeListsTheMenusEmojiAndOpensThePickerFromWhereTheClickWas() throws {
+        let reacting = try Reacting()
+        let bridge = reacting.bridge
+        reacting.account.formattedStore.recent.withLock { $0 = [pickerEmoji("🔥")] }
+
+        #expect(
+            bridge.menuReactions(for: message).map(\.name) == [":fire:", ":100:", ":laughing:", ":sparkling_heart:"])
+        #expect(
+            bridge.quickReactions(for: message, shift: false, from: .hoverBar).map(\.name)
+                == [":100:", ":laughing:", ":sparkling_heart:"])
+        let picker = try #require(bridge.emojiPicker(for: message, from: .inlineButton))
+
+        #expect(picker.messageId == message.message.id)
+        #expect(picker.location == .inlineButton)
+        #expect(picker.isOpen)
+        picker.close()
         reacting.session.close()
     }
 
@@ -2344,11 +2385,11 @@ struct MessageBridgeTests {
         list.controller.actions = reacting.bridge
         list.show([message.reacting(reactions(pill("👍")))])
         let thumbs = try #require(try list.cell(of: 2) as? MessageCell).reactions?.pills.first
-        #expect(thumbs?.toolTip == "👍 reacted by 1 person")
+        #expect(thumbs?.toolTip == ":thumbsup: reacted by 1 person")
 
         reacting.bridge.reactionHovered(pill("👍"), on: message)
 
-        try await eventually { thumbs?.toolTip == "👍 reacted by Ann" }
+        try await eventually { thumbs?.toolTip == ":thumbsup: reacted by Ann" }
         #expect(reacting.calls == ["reactors 👍"])
         reacting.session.close()
     }

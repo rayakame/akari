@@ -2,6 +2,7 @@ use super::*;
 use crate::model::{ChannelId, MessageId};
 use crate::model::{EmojiId, TagId};
 use crate::state::apply::wall_millis;
+use crate::state::reactions::ReactionEmoji;
 use crate::state::{
     ForumLayout, ForumSort, ForumTag, ForumView, OlderThreads, PostCount, PostPreview, StoreEvent,
     TagEmoji, TagMatching,
@@ -147,6 +148,67 @@ fn only_forum_and_media_channels_have_forum_settings() {
     media["type"] = 16.into();
     apply(&mut state, "CHANNEL_CREATE", media);
     assert_eq!(forum_settings(&state).tags.len(), 2);
+}
+
+fn default_reaction(state: &State) -> Option<ReactionEmoji> {
+    state.forum_default_reaction(Snowflake::new(FORUM))
+}
+
+#[test]
+fn a_unicode_default_reaction_is_offered_as_it_is() {
+    let mut state = ready_state();
+    assert_eq!(default_reaction(&state), None, "no forum");
+    apply(&mut state, "CHANNEL_CREATE", forum());
+
+    assert_eq!(default_reaction(&state), Some(ReactionEmoji::unicode("👍")));
+    assert_eq!(state.forum_default_reaction(Snowflake::new(GENERAL)), None);
+}
+
+// The official client offers a custom one only through `getUsableCustomEmojiById`, with that
+// emoji's name and animation.
+#[test]
+fn a_custom_default_reaction_is_offered_only_while_the_user_may_use_it() {
+    const PARTY: u64 = 600_000_000_000_000_010;
+    const VIP: &str = "500000000000000009";
+    let mut state = ready_state();
+    let mut custom = forum();
+    custom["default_reaction_emoji"] = json!({"emoji_id": PARTY.to_string(), "emoji_name": null});
+    apply(&mut state, "CHANNEL_CREATE", custom);
+    assert_eq!(default_reaction(&state), None, "not in the user's servers");
+
+    let emojis = |roles: &[&str]| {
+        json!({"guild_id": G1.to_string(), "emojis": [
+            {"id": PARTY.to_string(), "name": "party", "animated": true, "roles": roles},
+        ]})
+    };
+    apply(&mut state, "GUILD_EMOJIS_UPDATE", emojis(&[]));
+    let party = Some(ReactionEmoji::custom(
+        EmojiId::new(PARTY),
+        Some("party"),
+        true,
+    ));
+    assert_eq!(default_reaction(&state), party);
+
+    apply(&mut state, "GUILD_EMOJIS_UPDATE", emojis(&[VIP]));
+    assert_eq!(default_reaction(&state), None, "for a role the user lacks");
+
+    apply(
+        &mut state,
+        "GUILD_MEMBER_UPDATE",
+        json!({
+            "guild_id": G1.to_string(),
+            "user": {"id": ME.to_string(), "username": "akari_tester"},
+            "roles": [VIP],
+        }),
+    );
+    assert_eq!(default_reaction(&state), party);
+
+    apply(
+        &mut state,
+        "GUILD_EMOJIS_UPDATE",
+        json!({"guild_id": G1.to_string(), "emojis": []}),
+    );
+    assert_eq!(default_reaction(&state), None, "deleted");
 }
 
 // A post keeps its tags and Discord's count of every message ever sent in it; an update without

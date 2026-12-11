@@ -261,7 +261,35 @@ final class PostBarTests {
 
         store.update { $0.reactions[id(41)] = [reaction("👍", 2, me: true)] }
         model.apply(EventBatch([.messageReactionsChanged(channelId: id(41), messageId: id(41))]))
-        #expect(model.postBar?.reactions.map(\.name) == ["👍"])
+        #expect(model.postBar?.reactions.map(\.name) == [":thumbsup:"])
         #expect(model.postBar?.reactions.first?.count == 2)
+    }
+
+    @Test(arguments: [
+        StoreEvent.guildEmojisChanged(guildId: id(2)),
+        .guildAdded(guildId: id(2)),
+    ])
+    func customDefaultReactionRefreshesOnEmojiAndGuildListChanges(event: StoreEvent) {
+        world()
+        let initialKey = ImageKey.emoji(emojiId: id(9), animated: false)
+        let renamedKey = ImageKey.emoji(emojiId: id(9), animated: true)
+        store.update { state in
+            state.channels[id(13)]?.forum?.defaultReaction = .custom(
+                id: id(9), name: "old", animated: false, key: initialKey)
+            state.channels[id(13)]?.forum?.defaultReactionId = id(9)
+            state.allow(reacting(), message: 41, in: 41)
+        }
+        let model = list()
+        #expect(model.postBar?.defaultReaction?.name == "old")
+        #expect(model.postBar?.defaultReaction?.animated == false)
+
+        store.update { state in
+            state.channels[id(13)]?.forum?.defaultReaction = .custom(
+                id: id(9), name: "party", animated: true, key: renamedKey)
+        }
+        model.apply(EventBatch([event]))
+
+        #expect(model.postBar?.defaultReaction?.name == "party")
+        #expect(model.postBar?.defaultReaction?.animated == true)
     }
 }

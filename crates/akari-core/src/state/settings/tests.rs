@@ -3,7 +3,9 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::emoji::SkinTone;
 use crate::gateway::settings_proto::encode::{Wire, field};
+use crate::gateway::settings_proto::skin_tone_settings;
 use crate::gateway::{DispatchEvent, GatewayEvent, decode};
 use crate::model::Snowflake;
 use crate::state::apply::State;
@@ -1050,4 +1052,326 @@ fn the_store_reads_display_settings() {
         store.display_settings().animate_stickers,
         StickerAnimation::Never
     );
+}
+
+// The skin tone (text_and_images' diversity_surrogate)
+
+const LIGHT: &str = "\u{1f3fb}";
+const MEDIUM: &str = "\u{1f3fd}";
+const DARK: &str = "\u{1f3ff}";
+
+fn tone_fields(modifier: &str, rest: &[Vec<u8>]) -> Vec<u8> {
+    [vec![string_value(1, modifier)], rest.to_vec()]
+        .concat()
+        .concat()
+}
+
+fn tone_proto(modifier: &str, rest: &[Vec<u8>]) -> String {
+    STANDARD.encode(field(6, Wire::Bytes(tone_fields(modifier, rest))))
+}
+
+fn ready_proto(proto: &str) -> Value {
+    let mut ready = ready_value();
+    ready["user_settings_proto"] = proto.into();
+    ready
+}
+
+fn wish(state: &mut State, tone: SkinTone) -> Vec<String> {
+    let mut events = Vec::new();
+    state.wish_skin_tone(tone, &mut events);
+    events.iter().map(describe).collect()
+}
+
+fn ask(state: &mut State) -> Option<(SkinTone, String)> {
+    state
+        .skin_tone_ask(&mut Vec::new())
+        .map(|ask| (ask.tone, ask.settings))
+}
+
+fn answered(state: &mut State, tone: SkinTone, saved: bool) -> Vec<String> {
+    let mut events = Vec::new();
+    state.skin_tone_answered(tone, saved, &mut events);
+    events.iter().map(describe).collect()
+}
+
+fn written(sent: &[u8], modifier: &str) -> String {
+    skin_tone_settings(sent, modifier).unwrap()
+}
+
+#[test]
+fn ready_reads_the_skin_tone() {
+    let tone = |proto: &str| ready_with(proto).skin_tone();
+
+    assert_eq!(tone(&tone_proto(MEDIUM, &[])), SkinTone::Medium);
+    assert_eq!(tone(&tone_proto("", &[])), SkinTone::Default);
+    assert_eq!(tone(&tone_proto("light", &[])), SkinTone::Default);
+    assert_eq!(tone(&quiet_display()), SkinTone::Default);
+    assert_eq!(tone(&versions_only()), SkinTone::Default);
+}
+
+#[test]
+fn a_proto_update_changes_the_skin_tone_on_its_own() {
+    let quiet = [bool_value(11, false)];
+    let mut state = ready_with(&tone_proto(MEDIUM, &quiet));
+
+    let events = apply(
+        &mut state,
+        "USER_SETTINGS_PROTO_UPDATE",
+        &proto_update(&tone_proto(DARK, &quiet), true),
+    );
+    assert_eq!(events, ["SkinToneChanged"]);
+    assert_eq!(state.skin_tone(), SkinTone::Dark);
+
+    // A partial update without text_and_images keeps it.
+    let events = apply(
+        &mut state,
+        "USER_SETTINGS_PROTO_UPDATE",
+        &proto_update(&versions_only(), true),
+    );
+    assert_eq!(events, Vec::<String>::new());
+    assert_eq!(state.skin_tone(), SkinTone::Dark);
+
+    // A full one without it is the default.
+    let events = apply(
+        &mut state,
+        "USER_SETTINGS_PROTO_UPDATE",
+        &proto_update(&versions_only(), false),
+    );
+    assert_eq!(events, ["DisplaySettingsChanged", "SkinToneChanged"]);
+    assert_eq!(state.skin_tone(), SkinTone::Default);
+}
+
+#[test]
+fn a_display_change_alone_says_nothing_of_the_skin_tone() {
+    let mut state = ready_with(&tone_proto(MEDIUM, &[]));
+
+    let events = apply(
+        &mut state,
+        "USER_SETTINGS_PROTO_UPDATE",
+        &proto_update(&tone_proto(MEDIUM, &[bool_value(11, false)]), true),
+    );
+
+    assert_eq!(events, ["DisplaySettingsChanged"]);
+    assert_eq!(state.skin_tone(), SkinTone::Medium);
+}
+
+#[test]
+fn a_new_ready_reports_a_changed_skin_tone() {
+    let mut state = ready_with(&tone_proto(MEDIUM, &[]));
+
+    let events = apply(&mut state, "READY", &ready_proto(&tone_proto(DARK, &[])));
+
+    assert!(events.contains(&"SkinToneChanged".to_owned()), "{events:?}");
+    assert!(
+        !events.contains(&"DisplaySettingsChanged".to_owned()),
+        "{events:?}"
+    );
+    assert_eq!(state.skin_tone(), SkinTone::Dark);
+    let again = apply(&mut state, "READY", &ready_proto(&tone_proto(DARK, &[])));
+    assert!(!again.contains(&"SkinToneChanged".to_owned()), "{again:?}");
+}
+
+// Nothing is written over settings Akari couldn't read.
+#[test]
+fn an_unreadable_ready_keeps_the_skin_tone_and_holds_writes() {
+    let mut state = ready_with(&tone_proto(MEDIUM, &[]));
+
+    let events = apply(
+        &mut state,
+        "READY",
+        &ready_proto(&STANDARD.encode([0x72, 0x09])),
+    );
+
+    assert!(
+        !events.contains(&"SkinToneChanged".to_owned()),
+        "{events:?}"
+    );
+    assert_eq!(state.skin_tone(), SkinTone::Medium);
+    assert_eq!(wish(&mut state, SkinTone::Dark), ["SkinToneChanged"]);
+    assert_eq!(ask(&mut state), None);
+}
+
+#[test]
+fn a_pick_shows_at_once_and_stays_once_saved() {
+    let sent = tone_fields(MEDIUM, &[bool_value(11, false), every_wire(41)]);
+    let mut state = ready_with(&STANDARD.encode(field(6, Wire::Bytes(sent.clone()))));
+
+    assert_eq!(wish(&mut state, SkinTone::Dark), ["SkinToneChanged"]);
+    assert_eq!(state.skin_tone(), SkinTone::Dark);
+    assert_eq!(
+        ask(&mut state),
+        Some((SkinTone::Dark, written(&sent, DARK)))
+    );
+    // One request at a time.
+    assert_eq!(ask(&mut state), None);
+
+    assert_eq!(
+        answered(&mut state, SkinTone::Dark, true),
+        Vec::<String>::new()
+    );
+    assert_eq!(state.skin_tone(), SkinTone::Dark);
+    assert_eq!(ask(&mut state), None);
+}
+
+#[test]
+fn a_refused_pick_goes_back_to_discords_tone() {
+    let mut state = ready_with(&tone_proto(MEDIUM, &[]));
+    wish(&mut state, SkinTone::Dark);
+    ask(&mut state);
+
+    assert_eq!(
+        answered(&mut state, SkinTone::Dark, false),
+        ["SkinToneChanged"]
+    );
+    assert_eq!(state.skin_tone(), SkinTone::Medium);
+    assert_eq!(ask(&mut state), None);
+}
+
+#[test]
+fn the_newest_pick_goes_out_after_the_one_on_its_way() {
+    let mut state = ready_with(&tone_proto(MEDIUM, &[]));
+    wish(&mut state, SkinTone::Dark);
+    ask(&mut state);
+
+    assert_eq!(wish(&mut state, SkinTone::Light), ["SkinToneChanged"]);
+    assert_eq!(ask(&mut state), None);
+    assert_eq!(
+        answered(&mut state, SkinTone::Dark, true),
+        Vec::<String>::new()
+    );
+    assert_eq!(state.skin_tone(), SkinTone::Light);
+    assert_eq!(ask(&mut state).map(|(tone, _)| tone), Some(SkinTone::Light));
+    // Refused, it goes back to what Discord has now.
+    assert_eq!(
+        answered(&mut state, SkinTone::Light, false),
+        ["SkinToneChanged"]
+    );
+    assert_eq!(state.skin_tone(), SkinTone::Dark);
+}
+
+#[test]
+fn discords_tone_picked_while_another_is_on_its_way_goes_out_after_it() {
+    let mut state = ready_with(&tone_proto(MEDIUM, &[]));
+    wish(&mut state, SkinTone::Dark);
+    ask(&mut state);
+
+    assert_eq!(wish(&mut state, SkinTone::Medium), ["SkinToneChanged"]);
+    answered(&mut state, SkinTone::Dark, true);
+
+    assert_eq!(state.skin_tone(), SkinTone::Medium);
+    assert_eq!(
+        ask(&mut state).map(|(tone, _)| tone),
+        Some(SkinTone::Medium)
+    );
+}
+
+#[test]
+fn picking_the_tone_shown_or_saved_asks_nothing() {
+    let mut state = ready_with(&tone_proto(MEDIUM, &[]));
+
+    assert_eq!(wish(&mut state, SkinTone::Medium), Vec::<String>::new());
+    assert_eq!(ask(&mut state), None);
+    assert_eq!(wish(&mut state, SkinTone::Dark), ["SkinToneChanged"]);
+    assert_eq!(wish(&mut state, SkinTone::Medium), ["SkinToneChanged"]);
+    assert_eq!(ask(&mut state), None);
+}
+
+// Before this session's READY Akari doesn't know the settings it would write over.
+#[test]
+fn a_pick_before_ready_waits_for_it_and_builds_on_its_settings() {
+    let mut state = State::new();
+    assert_eq!(wish(&mut state, SkinTone::Dark), ["SkinToneChanged"]);
+    assert_eq!(ask(&mut state), None);
+
+    let sent = tone_fields(MEDIUM, &[bool_value(14, false)]);
+    let proto = STANDARD.encode(field(6, Wire::Bytes(sent.clone())));
+    apply(&mut state, "READY", &ready_proto(&proto));
+
+    assert_eq!(state.skin_tone(), SkinTone::Dark);
+    assert_eq!(
+        ask(&mut state),
+        Some((SkinTone::Dark, written(&sent, DARK)))
+    );
+}
+
+#[test]
+fn a_pick_kept_across_ready_shows_over_its_tone() {
+    let mut state = ready_with(&tone_proto(MEDIUM, &[]));
+    wish(&mut state, SkinTone::Dark);
+
+    let events = apply(&mut state, "READY", &ready_proto(&tone_proto(LIGHT, &[])));
+
+    assert!(
+        !events.contains(&"SkinToneChanged".to_owned()),
+        "{events:?}"
+    );
+    assert_eq!(state.skin_tone(), SkinTone::Dark);
+}
+
+#[test]
+fn a_remote_change_doesnt_move_a_pick_on_its_way() {
+    let mut state = ready_with(&tone_proto(MEDIUM, &[]));
+    wish(&mut state, SkinTone::Dark);
+    ask(&mut state);
+
+    let events = apply(
+        &mut state,
+        "USER_SETTINGS_PROTO_UPDATE",
+        &proto_update(&tone_proto(LIGHT, &[]), true),
+    );
+    assert_eq!(events, Vec::<String>::new());
+    assert_eq!(state.skin_tone(), SkinTone::Dark);
+
+    assert_eq!(
+        answered(&mut state, SkinTone::Dark, false),
+        ["SkinToneChanged"]
+    );
+    assert_eq!(state.skin_tone(), SkinTone::Light);
+}
+
+#[test]
+fn a_write_builds_on_the_newest_settings() {
+    let mut state = ready_with(&tone_proto(MEDIUM, &[bool_value(11, false)]));
+    let newer = tone_fields(MEDIUM, &[bool_value(11, true)]);
+    apply(
+        &mut state,
+        "USER_SETTINGS_PROTO_UPDATE",
+        &proto_update(&STANDARD.encode(field(6, Wire::Bytes(newer.clone()))), true),
+    );
+
+    wish(&mut state, SkinTone::Dark);
+    assert_eq!(
+        ask(&mut state),
+        Some((SkinTone::Dark, written(&newer, DARK)))
+    );
+    answered(&mut state, SkinTone::Dark, true);
+
+    apply(
+        &mut state,
+        "USER_SETTINGS_PROTO_UPDATE",
+        &proto_update(&versions_only(), false),
+    );
+    wish(&mut state, SkinTone::Light);
+    assert_eq!(
+        ask(&mut state),
+        Some((SkinTone::Light, written(&[], LIGHT)))
+    );
+}
+
+#[test]
+fn the_store_reads_the_skin_tone() {
+    let store = Store::new(DEFAULT_LIMITS);
+    store.apply(dispatch("READY", &ready_proto(&tone_proto(DARK, &[]))));
+
+    assert_eq!(store.skin_tone(), SkinTone::Dark);
+}
+
+fn every_wire(number: u64) -> Vec<u8> {
+    [
+        field(number, Wire::Varint(300)),
+        field(number, Wire::Fixed64(7)),
+        field(number, Wire::Bytes(b"skip me".to_vec())),
+        field(number, Wire::Fixed32(9)),
+    ]
+    .concat()
 }

@@ -3803,3 +3803,129 @@ fn reactions_prefer_fresh_or_deleted_forum_preview_over_unchecked_window_copy() 
     state2.finish_post_batch(forum_id2, &batch2, Some(deleted_answer), &mut Vec::new());
     assert_eq!(reactions(&state2, POST, POST), []);
 }
+
+fn used(state: &State) -> Vec<(String, u32)> {
+    state
+        .entities
+        .settings
+        .reaction_uses
+        .uses()
+        .iter()
+        .map(|used| {
+            (
+                used.emoji.name.as_deref().unwrap_or_default().to_owned(),
+                used.count,
+            )
+        })
+        .collect()
+}
+
+// Adding the user's reaction is a use of its emoji (the quick reactions and the picker's
+// Frequently Used); taking it back, a click on what is the user's already, or a refused click,
+// isn't.
+#[test]
+fn adding_a_reaction_counts_its_emoji_as_used() {
+    let mut state = viewing(GENERAL);
+    apply(&mut state, "MESSAGE_CREATE", message(10, GENERAL));
+
+    want(&mut state, GENERAL, 10, FIRE, true);
+    assert_eq!(used(&state), [(FIRE.to_owned(), 1)]);
+    want(&mut state, GENERAL, 10, FIRE, true);
+    assert_eq!(used(&state), [(FIRE.to_owned(), 1)], "already the user's");
+    want(&mut state, GENERAL, 10, FIRE, false);
+    assert_eq!(used(&state), [(FIRE.to_owned(), 1)], "taken back");
+    want(&mut state, GENERAL, 10, FIRE, true);
+    assert_eq!(used(&state), [(FIRE.to_owned(), 2)]);
+
+    want(&mut state, GENERAL, 99, UP, true);
+    assert_eq!(
+        used(&state),
+        [(FIRE.to_owned(), 2)],
+        "a message the store doesn't have"
+    );
+}
+
+// Its late echoes count nothing; once the PUT's is held back, reacting again is a use.
+#[test]
+fn a_reaction_made_again_while_its_echoes_are_late_counts_once_more() {
+    let mut state = on_ten();
+    settled(&mut state, true);
+    assert_eq!(used(&state), [(UP.to_owned(), 1)]);
+
+    assert_eq!(
+        add(&mut state, GENERAL, 10, ME, UP),
+        NOTHING,
+        "the PUT's echo"
+    );
+    assert_eq!(used(&state), [(UP.to_owned(), 1)]);
+    assert!(click(&mut state, true).changed);
+    assert_eq!(used(&state), [(UP.to_owned(), 2)], "made again");
+}
+
+// Someone reacted ™ in the official client, which names it without U+FE0F; the user's pick of ™
+// joins that reaction.
+#[test]
+fn a_picked_trade_mark_joins_the_official_clients_reaction() {
+    let mut state = viewing(GENERAL);
+    apply(&mut state, "MESSAGE_CREATE", message(10, GENERAL));
+    add(&mut state, GENERAL, 10, MIRA, "™");
+    let picked =
+        crate::state::picker::PickerEmoji::Unicode(crate::emoji::UnicodeEmoji::get("™").unwrap())
+            .reaction();
+
+    let now = state.now_millis();
+    state.want_reaction(
+        Snowflake::new(GENERAL),
+        Snowflake::new(10),
+        &picked,
+        OwnChange::React,
+        now,
+        &mut Vec::new(),
+    );
+
+    assert_eq!(reactions(&state, GENERAL, 10), one("™", 2, true));
+}
+
+#[test]
+fn custom_default_reaction_preserves_animated() {
+    let mut state = viewing(GENERAL);
+    let dance = 900_000_000_000_000_001u64;
+    apply(
+        &mut state,
+        "GUILD_EMOJIS_UPDATE",
+        json!({
+            "guild_id": G1.to_string(),
+            "emojis": [{
+                "id": dance.to_string(),
+                "name": "dance",
+                "animated": true,
+                "available": true,
+            }],
+        }),
+    );
+    apply(&mut state, "MESSAGE_CREATE", message(10, GENERAL));
+
+    let asked = ReactionEmoji::custom(Snowflake::new(dance), None, false);
+    let now = state.now_millis();
+    let wanted = state
+        .want_reaction(
+            Snowflake::new(GENERAL),
+            Snowflake::new(10),
+            &asked,
+            OwnChange::React,
+            now,
+            &mut Vec::new(),
+        )
+        .unwrap();
+
+    assert_eq!(wanted.emoji.name.as_deref(), Some("dance"));
+    assert!(
+        wanted.emoji.animated,
+        "wanted custom default reaction should preserve animated from guild emoji"
+    );
+    let stored = state.reactions(Snowflake::new(GENERAL), Snowflake::new(10));
+    assert!(
+        stored[0].emoji.animated,
+        "optimistic stored reaction should preserve animated from guild emoji"
+    );
+}

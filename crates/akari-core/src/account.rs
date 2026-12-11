@@ -1521,6 +1521,12 @@ impl Account {
             scan_timing,
             unauthorized.clone(),
         ));
+        runtime.spawn(settings::run_skin_tone_writes(
+            shared.store.clone(),
+            shared.rest.clone(),
+            shared.store.subscribe(),
+            unauthorized.clone(),
+        ));
         runtime.spawn(previews::run_post_data(
             shared.store.clone(),
             shared.rest.clone(),
@@ -2281,7 +2287,7 @@ async fn pump(mut finish: Finish) {
                 let preparing = {
                     let _gate = shared.acks.gate();
                     shared.acks.forget_all();
-                    shared.store.begin_ready()
+                    shared.store.begin_ready(ready.user.user.id)
                 };
                 let store = shared.store.clone();
                 let prepared =
@@ -2368,6 +2374,7 @@ mod expressions;
 mod previews;
 mod reactions;
 mod scans;
+mod settings;
 
 #[cfg(test)]
 mod tests;

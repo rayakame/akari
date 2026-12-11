@@ -9,10 +9,11 @@ use crate::images::ImageKey;
 use crate::names::{Names, Speaker};
 
 /// A Unicode emoji's name as Discord's hover card and popout show it, without colons
-/// (`grinning`, `thumbsup_tone3`, `flag_de`); `None` for anything that isn't one emoji.
+/// (`grinning`, `thumbsup_tone3`, `flag_de`), the name the emoji picker shows; `None` for
+/// anything that isn't one emoji.
 #[uniffi::export]
 pub fn emoji_shortcode(emoji: String) -> Option<String> {
-    akari_markdown::emoji_shortcode(&emoji)
+    akari_core::emoji::shortcode(&emoji)
 }
 
 /// A message's content as Discord formats it. Offsets are UTF-16 code units into `content`.

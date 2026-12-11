@@ -16,12 +16,13 @@ use crate::state::{
     Attachment, Call, Channel, ChannelSettings, CurrentUser, Delivery, Discriminator,
     DisplaySettings, Embed, EmbedAuthor, EmbedField, EmbedFooter, EmbedMedia, EmbedProvider,
     ExplicitContentSettings, FolderEntry, ForumLayout, ForumSettings, ForumSort, ForumTag, Guild,
-    GuildSettings, ImageHash, Member, Message, MessageReference, NotificationLevel,
+    GuildEmoji, GuildSettings, ImageHash, Member, Message, MessageReference, NotificationLevel,
     PermissionOverwrite, Reaction, ReactionEmoji, Redaction, ReplyPreview, ReplyTarget, Role,
     RoleSubscription, SpoilerSetting, Sticker, StickerAnimation, SystemData, TagEmoji, TagMatching,
     ThreadInfo, ThreadMembership, Unreads, User, UserSettings,
 };
 use crate::state::{CachedWindow, DEFAULT_LIMITS, ReadState, Store, StoreEvent};
+use crate::state::{ReactionUse, ReactionUses};
 
 pub(crate) struct TempDir(PathBuf);
 
@@ -119,9 +120,27 @@ pub(crate) fn guild(id: u64, name: &str) -> Guild {
         default_message_notifications: crate::state::NotificationLevel::OnlyMentions,
         community: id == 100,
         emojis: if id == 100 {
-            [Snowflake::new(7001), Snowflake::new(7002)].into()
+            [
+                GuildEmoji {
+                    id: Snowflake::new(7001),
+                    name: "wave".into(),
+                    animated: false,
+                    available: true,
+                    managed: false,
+                    roles: Box::new([]),
+                },
+                GuildEmoji {
+                    id: Snowflake::new(7002),
+                    name: "dance".into(),
+                    animated: true,
+                    available: false,
+                    managed: true,
+                    roles: [Snowflake::new(id + 1)].into(),
+                },
+            ]
+            .into()
         } else {
-            Box::new([])
+            Arc::new([])
         },
         age_restricted: id == 100,
     }
@@ -484,7 +503,9 @@ fn write_entities(cache: &mut Cache, entities: &Entities) {
             writer.put_folders(entities.settings.folders.as_deref())?;
             writer.put_notification_flags(entities.settings.notification_flags)?;
             writer.put_display_settings(&entities.settings.display)?;
+            writer.put_skin_tone(entities.settings.skin_tone)?;
             writer.put_age_agreements(&entities.settings.age_agreements)?;
+            writer.put_reaction_uses(&entities.settings.reaction_uses)?;
             Ok(())
         })
         .unwrap();
@@ -562,7 +583,26 @@ pub(crate) fn with_settings(mut entities: Entities) -> Entities {
         .into(),
         notification_flags: 16,
         unreadable: false,
+        skin_tone: SkinTone::MediumDark,
+        text_and_images: None,
         age_agreements: Arc::new([Snowflake::new(100), Snowflake::new(200)].into()),
+        reaction_uses: Arc::new(ReactionUses::from_uses(vec![
+            ReactionUse {
+                emoji: ReactionEmoji::unicode("👍"),
+                count: 7,
+                last_used: 1_790_000_000_000,
+            },
+            ReactionUse {
+                emoji: ReactionEmoji::custom(Snowflake::new(7002), Some("dance"), true),
+                count: 1,
+                last_used: 1_790_000_100_000,
+            },
+            ReactionUse {
+                emoji: ReactionEmoji::custom(Snowflake::new(7003), None, false),
+                count: 2,
+                last_used: 1_780_000_000_000,
+            },
+        ])),
     };
     entities
 }
@@ -713,6 +753,57 @@ fn settings_survive_a_restart() {
     assert_eq!(read.value.settings, entities.settings);
 }
 
+// Discord's tone is kept; the bytes a write keeps are this session's only.
+#[test]
+fn the_skin_tone_survives_a_restart_without_its_settings_bytes() {
+    let dir = TempDir::new();
+    let mut cache = open(&dir);
+    let mut entities = with_settings(entities());
+    entities.settings.text_and_images = Some(Arc::from([0x0a, 0x00].as_slice()));
+
+    write_entities(&mut cache, &entities);
+    drop(cache);
+    let read = open(&dir).read_entities().unwrap().value.settings;
+
+    assert_eq!(read.skin_tone, SkinTone::MediumDark);
+    assert_eq!(read.text_and_images, None);
+}
+
+#[test]
+fn a_file_without_the_skin_tone_reads_the_default() {
+    let dir = TempDir::new();
+    let mut cache = open(&dir);
+    write_entities(&mut cache, &with_settings(entities()));
+    drop(cache);
+    raw(&dir.file(ME))
+        .execute("DELETE FROM user_settings WHERE key = 'skin_tone'", [])
+        .unwrap();
+
+    let read = open(&dir).read_entities().unwrap();
+
+    assert_eq!(read.skipped, 0);
+    assert_eq!(read.value.settings.skin_tone, SkinTone::Default);
+}
+
+#[test]
+fn an_unknown_skin_tone_is_skipped() {
+    let dir = TempDir::new();
+    let mut cache = open(&dir);
+    write_entities(&mut cache, &with_settings(entities()));
+    drop(cache);
+    raw(&dir.file(ME))
+        .execute(
+            "UPDATE user_settings SET data = '\"x\"' WHERE key = 'skin_tone'",
+            [],
+        )
+        .unwrap();
+
+    let read = open(&dir).read_entities().unwrap();
+
+    assert_eq!(read.skipped, 1);
+    assert_eq!(read.value.settings.skin_tone, SkinTone::Default);
+}
+
 #[test]
 fn no_folders_and_an_empty_list_stay_apart() {
     for folders in [None, Some(Arc::from(Vec::new()))] {
@@ -780,11 +871,11 @@ fn the_settings_tables_exist() {
     }
 }
 
-// Their attachments (before 6) and embeds (before 7) have no scan version, which would cover
-// their media as pending scans; before 8 a reply has no line and a message no reactions.
+// Before 6 attachments and before 7 embeds have no scan version (their media would wait as
+// pending scans), before 8 replies no line and messages no reactions, before 9 emoji no names.
 #[test]
 fn files_from_before_media_kept_their_scans_are_discarded() {
-    for version in [4, 5, 6, 7] {
+    for version in [4, 5, 6, 7, 8] {
         let dir = TempDir::new();
         let mut cache = open(&dir);
         write_entities(&mut cache, &entities());
@@ -1866,5 +1957,93 @@ async fn ready_reports_only_badges_that_changed_since_the_cache() {
             format!("BadgeChanged({FIXTURE_GENERAL})"),
             format!("GuildBadgeChanged({FIXTURE_GUILD})")
         ]
+    );
+}
+
+#[tokio::test]
+async fn a_reaction_used_writes_only_its_row() {
+    let dir = TempDir::new();
+    let thread = started(&dir).await;
+    let state = with_settings(entities());
+    thread
+        .flush(Snapshot {
+            entities: state.clone(),
+            ..Snapshot::default()
+        })
+        .await
+        .unwrap();
+    let mut next = rebuilt(&state);
+    Arc::make_mut(&mut next.settings.reaction_uses)
+        .note(&ReactionEmoji::unicode("🔥"), 1_790_000_200_000);
+
+    let flushed = thread
+        .flush(Snapshot {
+            entities: next.clone(),
+            ..Snapshot::default()
+        })
+        .await
+        .unwrap();
+    drop(thread);
+
+    assert_eq!(
+        flushed,
+        Flushed {
+            other: 1,
+            ..Flushed::default()
+        }
+    );
+    let read = open(&dir).read_entities().unwrap().value;
+    assert_eq!(read.settings.reaction_uses, next.settings.reaction_uses);
+}
+
+#[tokio::test]
+async fn cached_guild_emojis_are_sorted_and_deduplicated_on_read() {
+    let dir = TempDir::new();
+    let thread = started(&dir).await;
+    let mut state = entities();
+    let guild = Arc::make_mut(state.guilds.get_mut(&Snowflake::new(100)).unwrap());
+    guild.emojis = [
+        GuildEmoji {
+            id: Snowflake::new(7003),
+            name: "third".into(),
+            animated: false,
+            available: true,
+            managed: false,
+            roles: Box::new([]),
+        },
+        GuildEmoji {
+            id: Snowflake::new(7001),
+            name: "first".into(),
+            animated: false,
+            available: true,
+            managed: false,
+            roles: Box::new([]),
+        },
+        GuildEmoji {
+            id: Snowflake::new(7003),
+            name: "dup".into(),
+            animated: true,
+            available: true,
+            managed: false,
+            roles: Box::new([]),
+        },
+    ]
+    .into();
+    thread.flush(snapshot_of(state)).await.unwrap();
+    drop(thread);
+
+    let read = open(&dir).read_entities().unwrap().value;
+    let restored = &read.guilds[&Snowflake::new(100)].emojis;
+    let ids: Vec<u64> = restored.iter().map(|e| e.id.get()).collect();
+    assert_eq!(ids, [7001, 7003]);
+    assert!(
+        restored
+            .binary_search_by_key(&Snowflake::new(7001), |e| e.id)
+            .is_ok()
+    );
+    assert!(
+        restored
+            .binary_search_by_key(&Snowflake::new(7003), |e| e.id)
+            .is_ok()
     );
 }

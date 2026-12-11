@@ -44,7 +44,11 @@ impl Account {
 impl Account {
     /// The account's state; it stays readable after the account is closed.
     pub fn store(&self) -> Arc<Store> {
-        Store::new(self.core.store().clone(), self.contents.clone())
+        Store::new(
+            self.core.store().clone(),
+            self.contents.clone(),
+            self.runtime,
+        )
     }
 
     /// Connects, or resumes after `disconnect()`. Fails with `Closed` after `close()`.
@@ -105,6 +109,12 @@ impl Account {
     /// The user agreed to see the guild's age-restricted channels; kept with the account.
     pub fn agree_to_age_restricted(&self, guild_id: GuildId) {
         self.core.agree_to_age_restricted(guild_id);
+    }
+
+    /// The skin tone for emoji of one person: the store has it at once, Discord's settings
+    /// once this session's READY came; a refusal shows Discord's tone again.
+    pub fn set_skin_tone(&self, tone: crate::emoji::SkinTone) {
+        self.core.set_skin_tone(tone.into());
     }
 
     /// Keeps the channel's messages and adds new ones from the gateway.

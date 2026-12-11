@@ -29,8 +29,19 @@ struct ReactionRowsTests {
         MessageListModel(channelId: id(channel), userId: id(1), account: account, store: store)
     }
 
+    @Test
+    func aListsEmojiPickerHearsTheListsEvents() throws {
+        let list = list()
+        let picker = try #require(list.reactions.openPicker(for: list.rows[1], from: .picker))
+
+        list.apply(EventBatch([.messageDeleted(channelId: here, messageId: id(2))]))
+
+        #expect(!picker.isOpen)
+        #expect(list.reactions.picker == nil)
+    }
+
     func pills(_ list: MessageListModel) -> [[String]?] {
-        list.rows.map { $0.reactions?.pills.map { "\($0.name) \($0.count)\($0.mine ? " mine" : "")" } }
+        list.rows.map { $0.reactions?.pills.map { "\($0.emoji.name ?? "") \($0.count)\($0.mine ? " mine" : "")" } }
     }
 
     @Test
@@ -192,11 +203,16 @@ struct ReactionRowsTests {
 
     // MARK: A forum post
 
-    func post(defaultReaction: TagEmoji? = nil, first: MessageActions? = reacting()) {
+    // `hidden`: a custom default the core leaves out, as the user may not use it.
+    func post(
+        defaultReaction: TagEmoji? = nil, hidden: EmojiId? = nil,
+        first: MessageActions? = reacting()
+    ) {
         var forum = channel(13, kind: .guildForum, name: "ideas")
         forum.forum = ForumSettings(
-            tags: [], defaultReaction: defaultReaction, sort: .latestActivity, layout: .list,
-            tagMatching: .some, postSlowmode: 0, template: nil)
+            tags: [], defaultReaction: defaultReaction, defaultReactionId: hidden,
+            sort: .latestActivity, layout: .list, tagMatching: .some, postSlowmode: 0,
+            template: nil)
         store.update { state in
             state.list([forum], in: 1)
             state.channels[id(41)] = thread(41, in: 13, name: "A post")
@@ -219,7 +235,7 @@ struct ReactionRowsTests {
         let list = list(41)
 
         #expect(pills(list) == [nil, ["👀 1"]])
-        #expect(list.postBar?.reactions.map(\.name) == ["👍", "🎉"])
+        #expect(list.postBar?.reactions.map(\.emoji.name) == ["👍", "🎉"])
         #expect(list.postBar?.reacts == true)
         #expect(list.postBar?.toggles == true)
         #expect(list.postBar?.defaultReaction == nil)
@@ -245,7 +261,7 @@ struct ReactionRowsTests {
         list.apply(EventBatch([.restored]))
 
         #expect(pills(list) == [nil, nil])
-        #expect(list.postBar?.reactions.map(\.name) == ["👍"])
+        #expect(list.postBar?.reactions.map(\.emoji.name) == ["👍"])
     }
 
     @Test
@@ -300,6 +316,46 @@ struct ReactionRowsTests {
         #expect(list.postBar?.defaultReaction == .unicode("🔥"))
         #expect(list.postBar?.reacts == true)
         #expect(list.postBar?.toggles == true)
+    }
+
+    @Test(arguments: [
+        StoreEvent.guildEmojisChanged(guildId: id(2)),
+        .guildAdded(guildId: id(2)),
+        .currentMemberUpdated(guildId: id(2)),
+    ])
+    func postBarRefreshesWhenHiddenCustomDefaultReactionBecomesUsable(event: StoreEvent) {
+        post(defaultReaction: nil, hidden: id(9))
+        let list = list(41)
+        #expect(list.postBar?.defaultReaction == nil)
+
+        let key = ImageKey.emoji(emojiId: id(9), animated: true)
+        store.update { state in
+            state.channels[id(13)]?.forum?.defaultReaction = .custom(
+                id: id(9), name: "party", animated: true, key: key)
+        }
+        list.apply(EventBatch([event]))
+
+        #expect(list.postBar?.defaultReaction?.id == id(9))
+        #expect(list.postBar?.defaultReaction?.name == "party")
+        #expect(list.postBar?.defaultReaction?.animated == true)
+    }
+
+    @Test(arguments: [
+        StoreEvent.guildEmojisChanged(guildId: id(2)),
+        .guildAdded(guildId: id(2)),
+        .currentMemberUpdated(guildId: id(2)),
+        .guildUpdated(guildId: id(2)),
+    ])
+    func aPostWithoutACustomDefaultReactionIgnoresOtherServersEmojiAndRoles(event: StoreEvent) {
+        for offered in [nil, TagEmoji.unicode(emoji: "🔥")] {
+            post(defaultReaction: offered)
+            let list = list(41)
+            store.log.forget()
+
+            list.apply(EventBatch([event]))
+
+            #expect(!store.log.reads.contains(.channel(id(13))))
+        }
     }
 
     // MARK: The timeline's changes

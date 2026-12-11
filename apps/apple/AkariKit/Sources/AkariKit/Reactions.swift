@@ -35,11 +35,26 @@ public struct ReactionPill: Equatable, Sendable, Identifiable {
     public var id: ID { ID(emoji) }
     public var count: UInt32 { UInt32(clamping: UInt64(normal) + UInt64(burst)) }
 
-    /// The emoji as text names it: itself, or a custom one's `:name:`.
+    /// The emoji's name as the official client shows it: `:thumbsup:`, a custom one's `:name:`.
     public var name: String { Self.name(of: emoji) }
 
+    /// A Unicode emoji without a short name (©) is named by itself.
     public static func name(of emoji: ReactionEmoji) -> String {
-        emoji.id == nil ? emoji.name ?? "" : ":\(emoji.name ?? "emoji"):"
+        if emoji.id != nil {
+            return ":\(emoji.name ?? "emoji"):"
+        }
+        let glyph = emoji.name ?? ""
+        return emojiReactionShortcode(emoji: glyph).map { ":\($0):" } ?? glyph
+    }
+
+    /// The name as VoiceOver reads it: without its colons, underscores as spaces.
+    public static func spokenName(of emoji: ReactionEmoji) -> String {
+        spoken(name(of: emoji))
+    }
+
+    static func spoken(_ name: String) -> String {
+        name.replacingOccurrences(of: ":", with: " ")
+            .replacingOccurrences(of: "_", with: " ").trimmingCharacters(in: .whitespaces)
     }
 
     /// The official client's words for a pill, as VoiceOver reads it.
@@ -47,8 +62,7 @@ public struct ReactionPill: Equatable, Sendable, Identifiable {
 
     /// Without the press where the pill only shows.
     public func accessibilityLabel(toggles: Bool) -> String {
-        let spoken = name.replacingOccurrences(of: ":", with: " ")
-            .replacingOccurrences(of: "_", with: " ").trimmingCharacters(in: .whitespaces)
+        let spoken = Self.spokenName(of: emoji)
         let reactions = count == 1 ? "1 reaction" : "\(count) reactions"
         guard toggles else {
             return "\(spoken), \(reactions)"
@@ -88,21 +102,48 @@ public struct ReactionRow: Equatable, Sendable {
 
 /// An emoji the hover bar and the menu offer for one click.
 public struct QuickReaction: Equatable, Sendable, Identifiable {
+    /// A picked emoji in the user's skin tone: its own name and the tone's number.
+    struct Toned: Equatable, Sendable {
+        let name: String
+        let number: Int
+
+        init?(_ picked: PickerEmoji, _ tone: SkinTone) {
+            guard case .unicode(let unicode) = picked, tone.form(of: unicode) != nil,
+                let number = SkinTone.toned.firstIndex(of: tone)
+            else {
+                return nil
+            }
+            name = unicode.name
+            self.number = number + 1
+        }
+    }
+
     public let emoji: ReactionEmoji
     /// The user reacted with it already: the click takes it back.
     public let mine: Bool
+    private let toned: Toned?
 
     public init(emoji: ReactionEmoji, mine: Bool) {
+        self.init(emoji: emoji, mine: mine, toned: nil)
+    }
+
+    init(emoji: ReactionEmoji, mine: Bool, toned: Toned?) {
         self.emoji = emoji
         self.mine = mine
+        self.toned = toned
     }
 
     public var id: ReactionPill.ID { ReactionPill.ID(emoji) }
-    public var name: String { ReactionPill.name(of: emoji) }
+    /// As the official client names it here: `:thumbsup::skin-tone-3:` in a tone, else as its pill.
+    public var name: String {
+        toned.map { ":\($0.name)::skin-tone-\($0.number):" } ?? ReactionPill.name(of: emoji)
+    }
     /// The official client's tooltip under the emoji's name.
     public var hint: String { mine ? "Click to remove" : "Click to react" }
+    /// The emoji without its tone, as the official client's.
     public var accessibilityLabel: String {
-        mine ? "Click to remove \(name)" : "Click to react with \(name)"
+        let spoken = toned.map { ReactionPill.spoken(":\($0.name):") } ?? ReactionPill.spokenName(of: emoji)
+        return mine ? "Click to remove \(spoken)" : "Click to react with \(spoken)"
     }
 }
 
@@ -110,6 +151,8 @@ public struct QuickReaction: Equatable, Sendable, Identifiable {
 public enum ReactionWords {
     public static let add = "Add Reaction"
     public static let reactToPost = "React to Post"
+    /// Add Reaction's submenu's last item: the emoji picker.
+    public static let viewMore = "View More"
     public static let window = "Reactions"
     public static let remove = "Remove Reaction"
     public static let tooManyTitle = "We appreciate the enthusiasm, but..."
@@ -151,7 +194,7 @@ public enum ReactionWords {
 
     /// A tab of the reactions window, as VoiceOver reads it.
     public static func tab(_ pill: ReactionPill) -> String {
-        "\(pill.name) \(pill.count == 1 ? "1 reaction" : "\(pill.count) reactions")"
+        "\(ReactionPill.spokenName(of: pill.emoji)) \(pill.count == 1 ? "1 reaction" : "\(pill.count) reactions")"
     }
 }
 
@@ -161,11 +204,12 @@ extension ReactionEmoji {
         ReactionEmoji(id: nil, name: emoji, animated: false, key: nil)
     }
 
-    /// A forum's default reaction; a custom one comes without its name.
+    /// A forum's default reaction; a custom one carries its name and animation when its server is
+    /// known.
     public init(_ emoji: TagEmoji) {
         switch emoji {
-        case .custom(let id, let key):
-            self.init(id: id, name: nil, animated: false, key: key)
+        case .custom(let id, let name, let animated, let key):
+            self.init(id: id, name: name, animated: animated, key: key)
         case .unicode(let emoji):
             self.init(id: nil, name: emoji, animated: false, key: nil)
         }

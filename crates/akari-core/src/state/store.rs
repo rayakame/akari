@@ -15,6 +15,7 @@ use super::embeds::ShownEmbed;
 use super::events::{ConnectionState, StoreEvent};
 use super::media::{AgeGate, ShownAttachment};
 use super::order;
+use super::picker::{self, EmojiAccess, EmojiSection, PickerEmoji};
 use super::reactions::{Reaction, ReactionEmoji};
 use super::read_states::{Ack, ReadState};
 use super::replies::{ReplyTarget, ReplyTo};
@@ -32,6 +33,7 @@ use super::windows::{
     WindowLimits,
 };
 use crate::backlog::Backlog;
+use crate::emoji::{EmojiVersion, Query};
 use crate::gateway::{DispatchEvent, GatewayGuild, Ready};
 use crate::load_report::PageOutcome;
 use crate::model::{self, ChannelId, EmojiId, GuildId, MessageId, Permissions, Timestamp, UserId};
@@ -376,12 +378,12 @@ impl Store {
     }
 
     pub(crate) fn prepare_ready(&self, ready: Ready) -> PreparedReady {
-        self.prepare(self.begin_ready(), ready)
+        self.prepare(self.begin_ready(ready.user.user.id), ready)
     }
 
     // From here until the swap, local acks also go into READY's journal.
-    pub(crate) fn begin_ready(&self) -> Preparing {
-        self.write("READY", |inner, _| inner.state.begin_journal());
+    pub(crate) fn begin_ready(&self, user: UserId) -> Preparing {
+        self.write("READY", |inner, _| inner.state.begin_journal(user));
         Preparing {
             store: self.clone(),
             swapped: false,
@@ -801,18 +803,22 @@ impl Store {
         });
     }
 
-    // The emoji as the message the row shows has it, which knows a custom emoji's name.
+    // The emoji as the message the row shows has it, which knows a custom emoji's name, else as
+    // the user's server has it.
     pub(crate) fn reaction_emoji(
         &self,
         channel: ChannelId,
         row: MessageId,
         emoji: &ReactionEmoji,
     ) -> ReactionEmoji {
-        self.reactions(channel, row)
+        let mut named = self
+            .reactions(channel, row)
             .iter()
             .find(|known| known.emoji.same(emoji))
             .map_or(emoji, |known| &known.emoji)
-            .clone()
+            .clone();
+        self.read(|inner| inner.state.name_custom_emoji(&mut named));
+        named
     }
 
     // The store's own record of each user it knows unchanged.
@@ -1141,6 +1147,12 @@ impl Store {
         self.read(|inner| inner.state.display_settings())
     }
 
+    /// The skin tone the picker applies to emoji of one person: the user's pick at once, else
+    /// Discord's synced setting. `SkinToneChanged` says when to read it again.
+    pub fn skin_tone(&self) -> crate::emoji::SkinTone {
+        self.read(|inner| inner.state.skin_tone())
+    }
+
     /// Muted now by its own settings, for a thread by its own membership. Neither a muted
     /// category nor a muted guild makes its channels muted, nor a muted channel its threads;
     /// see [`guild_settings`](Self::guild_settings).
@@ -1180,6 +1192,13 @@ impl Store {
     /// emoji from a server the user isn't in, or one that's down.
     pub fn emoji_guild(&self, emoji: EmojiId) -> Option<GuildId> {
         self.read(|inner| inner.state.emoji_guild(emoji))
+    }
+
+    /// The reaction a forum's post cards offer before they have any: its default reaction, a
+    /// custom one with its server's name and animation. A custom one the user may not use (from a
+    /// server the user isn't in, deleted, or for roles the user lacks) is left out.
+    pub fn forum_default_reaction(&self, forum: ChannelId) -> Option<ReactionEmoji> {
+        self.read(|inner| inner.state.forum_default_reaction(forum))
     }
 
     /// Guilds that are down or blocked in the user's region.
@@ -1351,6 +1370,66 @@ impl Store {
         order::private_channel_order(listed)
     }
 
+    /// The user's servers' custom emoji as the picker lists them for reacting in `channel`: the
+    /// channel's own server first, then the rest in the rail's order, each server's emoji by
+    /// name, those the user may use there first.
+    /// Left out, as in Discord's picker: another server's emoji where the channel doesn't allow
+    /// external emoji, emoji for roles the user lacks, and servers left without any. Empty for a
+    /// channel the store doesn't know. Read again on `GuildEmojisChanged`.
+    pub fn custom_emoji_sections(&self, channel: ChannelId) -> Vec<EmojiSection> {
+        let now = self.now_millis();
+        self.read(|inner| inner.state.custom_emoji_sections(channel, now))
+    }
+
+    /// Whether the user may react with the custom emoji in `channel`; `None` for an emoji none of
+    /// the user's servers has, or a channel the store doesn't know.
+    pub fn emoji_access(&self, channel: ChannelId, emoji: EmojiId) -> Option<EmojiAccess> {
+        let now = self.now_millis();
+        self.read(|inner| inner.state.emoji_access(channel, emoji, now))
+    }
+
+    /// The user's recently used reactions as the picker's Frequently Used lists them in
+    /// `channel`, best first: Akari's own count of the emoji the user reacted with (at most
+    /// [`RECENT_REACTIONS`](super::RECENT_REACTIONS)), until the first one Discord's starter list
+    /// of ten, the usable ones first, without what the picker leaves out there, unavailable
+    /// emoji, custom emoji none of the user's servers has, and Unicode emoji newer than `newest`
+    /// (what the host's font draws). No event: read it when the picker opens.
+    pub fn recent_reactions(&self, channel: ChannelId, newest: EmojiVersion) -> Vec<PickerEmoji> {
+        let now = self.now_millis();
+        self.read(|inner| inner.state.recent_reactions(channel, newest, now))
+    }
+
+    /// The hover bar's three quick reactions in `channel`: the recently used ones the user may
+    /// use there (💯, 👍 and 👎 before the first), filled from 💯, 😆 and 💖 as Discord's client
+    /// does, none newer than `newest`. No event: read it when the bar shows.
+    pub fn quick_reactions(&self, channel: ChannelId, newest: EmojiVersion) -> Vec<PickerEmoji> {
+        let now = self.now_millis();
+        self.read(|inner| inner.state.quick_reactions(channel, newest, now))
+    }
+
+    /// The emoji whose names match `query` (a Unicode emoji's short name, other short codes and
+    /// Unicode's name; a custom emoji's name; any case, colons around left out, spaces, hyphens
+    /// and underscores not counted), at most `limit`, as the picker lists them in `channel`:
+    /// those the user may use first, then by how well they match (the whole name, its start, a
+    /// word's start, anywhere), then the channel's own server, Unicode, the other servers.
+    /// Unicode emoji newer than `newest` are left out. The store's lock is held for the custom
+    /// emoji only.
+    pub fn search_emoji(
+        &self,
+        channel: ChannelId,
+        query: &str,
+        newest: EmojiVersion,
+        limit: usize,
+    ) -> Vec<PickerEmoji> {
+        let Some(query) = Query::new(query) else {
+            return Vec::new();
+        };
+        let now = self.now_millis();
+        let mut found = self.read(|inner| inner.state.custom_matches(channel, &query, now));
+        found.extend(picker::unicode_matches(&query, newest));
+        picker::ranked(found, limit)
+    }
+
     /// The current user's permissions in a guild channel or thread; in a thread,
     /// `SEND_MESSAGES` means the user may send there. `None` for DMs and for channels,
     /// guilds or memberships the store doesn't know.
@@ -1408,6 +1487,22 @@ impl Store {
     /// channel turned them off. The parent's `ChannelUpdated` says to read it again.
     pub fn hides_media_downloads(&self, channel: ChannelId) -> bool {
         self.read(|inner| inner.state.hides_media_downloads(channel))
+    }
+
+    pub(crate) fn wish_skin_tone(&self, tone: crate::emoji::SkinTone) {
+        self.write("tone", |inner, events| {
+            inner.state.wish_skin_tone(tone, events);
+        });
+    }
+
+    pub(crate) fn skin_tone_ask(&self) -> Option<picker::ToneAsk> {
+        self.write("tone", |inner, events| inner.state.skin_tone_ask(events))
+    }
+
+    pub(crate) fn skin_tone_answered(&self, tone: crate::emoji::SkinTone, saved: bool) {
+        self.write("tone", |inner, events| {
+            inner.state.skin_tone_answered(tone, saved, events);
+        });
     }
 
     pub(crate) fn agree_to_age_restricted(&self, guild: GuildId) {
