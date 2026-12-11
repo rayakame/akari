@@ -29,7 +29,7 @@ public final class ComposerModel {
             switch error {
             case .RateLimited(let retryAfter):
                 return "You're sending messages too quickly. Try again in "
-                    + (retryAfter.map(wait) ?? "a moment") + "."
+                    + (retryAfter.flatMap { wait($0, number: number) } ?? "a moment") + "."
             case .Discord(_, 50013, _):
                 return "You don't have permission to send that here."
             case .Discord(_, 50007, _):
@@ -54,13 +54,21 @@ public final class ComposerModel {
             }
         }
 
-        private static func wait(_ seconds: TimeInterval) -> String {
-            let whole = Int(seconds.rounded(.up))
-            if whole < 60 {
-                return whole == 1 ? "1 second" : "\(whole) seconds"
+        private static func wait(_ seconds: TimeInterval, number: (Int) -> String) -> String? {
+            guard seconds.isFinite, seconds > 0 else {
+                return nil
             }
-            let minutes = Int((seconds / 60).rounded(.up))
-            return minutes == 1 ? "1 minute" : "\(minutes) minutes"
+            let rounded = seconds.rounded(.up)
+            if rounded < 60 {
+                guard let whole = Int(exactly: rounded) else {
+                    return nil
+                }
+                return whole == 1 ? "1 second" : "\(number(whole)) seconds"
+            }
+            guard let minutes = Int(exactly: (seconds / 60).rounded(.up)) else {
+                return nil
+            }
+            return minutes == 1 ? "1 minute" : "\(number(minutes)) minutes"
         }
     }
 
@@ -101,6 +109,7 @@ public final class ComposerModel {
     @ObservationIgnored private let store: Store
     @ObservationIgnored private let drafts: Drafts
     @ObservationIgnored private var guildId: GuildId?
+    @ObservationIgnored private var parentId: ChannelId?
     @ObservationIgnored private var cooldownEnd: Task<Void, Never>?
     @ObservationIgnored var onSend: (() -> Void)?
 
@@ -175,7 +184,11 @@ public final class ComposerModel {
         let guildChanged =
             guildId.map { batch.guildsChanged.contains($0) || batch.membersChanged.contains($0) }
             ?? false
-        let channelChanged = batch.channelsChanged[guildId]?.contains(channelId) == true
+        let changedChannels = batch.channelsChanged[guildId]
+        let channelChanged =
+            changedChannels?.contains(channelId) == true
+            || parentId.map { changedChannels?.contains($0) == true } == true
+            || (guildId == nil && batch.channelsChanged.values.contains { $0.contains(channelId) })
         if batch.everythingChanged || guildChanged || channelChanged {
             readCanSend()
         }
@@ -213,6 +226,7 @@ public final class ComposerModel {
             return
         }
         guildId = channel.guildId
+        parentId = channel.isThread ? channel.parentId : nil
         locked = channel.thread?.locked == true
         // DMs have no permissions to check.
         canSend =

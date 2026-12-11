@@ -506,6 +506,48 @@ fn the_window_counts_from_the_later_of_message_and_archive_timestamp() {
     assert!(listed(&state, THREAD));
 }
 
+// The message a thread started from carries the thread as Discord has it now.
+#[test]
+fn a_fetched_starter_that_brings_its_thread_back_into_its_window_lists_it() {
+    let mut thread = Value::Null;
+    let mut state = ready_thread(120, |ready| {
+        thread = ready["guilds"][0]["threads"][0].clone();
+    });
+    let id = Snowflake::new(THREAD);
+    state.view_channel(id, &mut Vec::new());
+    let mut row = message(400_000_000_000_000_021, THREAD);
+    row["type"] = 21.into();
+    row["message_reference"] = json!({
+        "message_id": THREAD.to_string(), "channel_id": GENERAL.to_string(),
+    });
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(id, LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    let page = vec![serde_json::from_str(&row.to_string()).unwrap()];
+    state.finish_load(ticket, page, true, &mut events);
+    assert!(state.starter_to_fetch(id).is_some());
+    assert!(!listed(&state, THREAD));
+
+    thread["thread_metadata"]["archive_timestamp"] = model::iso(wall_millis()).into();
+    let mut origin = message(THREAD, GENERAL);
+    origin["thread"] = thread;
+    let origin = serde_json::from_str(&origin.to_string()).unwrap();
+    let mut events = Vec::new();
+    state.settle_starter(
+        id,
+        crate::state::windows::StarterFetch::Found(Box::new(origin)),
+        &mut events,
+    );
+
+    let events: Vec<String> = events.iter().map(describe).collect();
+    assert!(listed(&state, THREAD), "{events:?}");
+    assert_eq!(
+        listing_events(&events),
+        [&format!("ThreadListingChanged({THREAD})")]
+    );
+}
+
 // READY's muted member, joined when ready.json says.
 fn muted_member() -> Option<ThreadMembership> {
     Some(ThreadMembership {

@@ -9,7 +9,7 @@ final class MediaViewer {
     private(set) var panel: ContainerPanel?
     private(set) var view: ViewerView?
     private weak var parent: NSWindow?
-    private var observers: [NSObjectProtocol] = []
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     var focus = WindowFocus()
     var pasteboard = NSPasteboard.general
     var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
@@ -36,7 +36,7 @@ final class MediaViewer {
         panel.setAccessibilitySubrole(.dialog)
         panel.setAccessibilityLabel(Self.label)
         let actions = ViewerActions(
-            model: model, pasteboard: pasteboard, openURL: { [weak self] in self?.openURL($0) },
+            model: model, pasteboard: pasteboard, openURL: { [weak self] in self?.openExternal($0) },
             chooseSaveURL: { [weak self] name in await self?.saveURL(for: name) },
             onFailure: { [weak self] message in self?.fail(message) })
         let view = ViewerView(model: model, images: images, placeholders: placeholders, actions: actions)
@@ -89,8 +89,8 @@ final class MediaViewer {
     }
 
     private func dismiss(animated: Bool, refocus: Bool) {
-        for observer in observers {
-            NotificationCenter.default.removeObserver(observer)
+        for (center, observer) in observers {
+            center.removeObserver(observer)
         }
         observers = []
         guard let panel, let view else {
@@ -134,6 +134,7 @@ final class MediaViewer {
     // Follows its window's size; goes with it when it closes, minimizes or changes full screen.
     private func watch(_ parent: NSWindow, panel: NSPanel) {
         let center = NotificationCenter.default
+        let appNotifications = focus.notifications
         let gone: @Sendable (Notification) -> Void = { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.dismiss(animated: false, refocus: false)
@@ -143,27 +144,36 @@ final class MediaViewer {
             NSWindow.willCloseNotification, NSWindow.willMiniaturizeNotification,
             NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification,
         ] {
-            observers.append(center.addObserver(forName: name, object: parent, queue: nil, using: gone))
+            observers.append(
+                (center, center.addObserver(forName: name, object: parent, queue: nil, using: gone)))
         }
         observers.append(
-            center.addObserver(forName: NSWindow.didResizeNotification, object: parent, queue: nil) {
-                [weak self, weak parent] _ in
-                MainActor.assumeIsolated {
-                    if let parent, let panel = self?.panel, panel.frame != parent.frame {
-                        panel.setFrame(parent.frame, display: true)
+            (
+                center,
+                center.addObserver(forName: NSWindow.didResizeNotification, object: parent, queue: nil) {
+                    [weak self, weak parent] _ in
+                    MainActor.assumeIsolated {
+                        if let parent, let panel = self?.panel, panel.frame != parent.frame {
+                            panel.setFrame(parent.frame, display: true)
+                        }
                     }
                 }
-            })
+            ))
         let motion: @Sendable (Notification) -> Void = { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.updateMotion()
             }
         }
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
-            observers.append(center.addObserver(forName: name, object: panel, queue: nil, using: motion))
+            observers.append(
+                (center, center.addObserver(forName: name, object: panel, queue: nil, using: motion)))
         }
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
-            observers.append(center.addObserver(forName: name, object: nil, queue: nil, using: motion))
+            observers.append(
+                (
+                    appNotifications,
+                    appNotifications.addObserver(forName: name, object: nil, queue: nil, using: motion)
+                ))
         }
     }
 
@@ -178,6 +188,13 @@ final class MediaViewer {
                     + (plays ? "plays (the viewer key and the app active)" : "rests (the viewer not key or the app not active)"))
         }
         view?.animates = plays
+    }
+
+    private func openExternal(_ url: URL) {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return
+        }
+        openURL(url)
     }
 
     private func saveURL(for name: String) async -> URL? {

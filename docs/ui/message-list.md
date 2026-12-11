@@ -177,7 +177,8 @@ to, with a brief highlight, and "pinned messages" opens the channel's pins popou
 client, read 2026-10-20). A line that doesn't refer to its message has "a message" in plain
 gray text. *Akari: "a message" has the
 pointing hand and the underline and jumps as the unread bar does: it loads the messages around
-the pinned one unless they're loaded and nothing else is loading a place for the list, and the
+the pinned one unless they're loaded, not stale after a reconnect, and nothing else is loading a
+place for the list, and the
 message goes to the vertical middle of what the list shows, below a locked thread's banner and
 the unread bar (36 each) while either can show and above the strip and the jump bar at its
 bottom, as far as the list scrolls (the official client centers it, observed 2026-10-20); one
@@ -354,7 +355,9 @@ official web client on 2026-10-17 (German and English UI) and from the user's sc
   name is known, the line is left out (**unverified** what the official client shows then).*
 - **The starter.** A thread started from a message begins with that message, drawn as it is in
   the channel: its author, its time and its content, not as a reply. It is a group of its own,
-  and the next message starts a new one with a full header, whatever the time between them.
+  and the next message starts a new one with a full header, whatever the time between them. It
+  has no menu and no reactions: its only control is a Jump to the original
+  ([message-actions.md](message-actions.md#a-threads-starter-row)).
 - **A starter that can't be loaded** (deleted, or not readable): after the day divider, a
   system line with the thread symbol, "Sorry, we couldn't load the first message in this
   thread", and its time; then the other messages.
@@ -368,15 +371,15 @@ official web client on 2026-10-17 (German and English UI) and from the user's sc
 user message without one, and the permission), then a separator and "Copy Text"
 ([thread-create.md](thread-create.md#where-it-starts)). A right-click or Control-click anywhere
 on the message opens it; over the author's name and avatar, Discord opens the user's menu
-instead.
+instead. A thread's starter has none, loaded or not
+([message-actions.md](message-actions.md#a-threads-starter-row)).
 - *Akari:* the message's whole box opens it: the area hover highlights, from the header with
   name, time and avatar to the space beside and after the text, a follow-up's lines and the
   thread box. The space before a group and the scrollbar's gutter belong to no message and open
   nothing. Over the name and the avatar it's the message's menu until Akari has the user's. A
-  thread's starter shows its parent message's menu. A system line opens one where it has
-  something to offer: "Copy Text" for one with content, such as "started a thread"; a message
-  with nothing to offer opens none. Links have no menu of their own: theirs is the message's,
-  with "Copy" when text is selected.
+  system line opens one where it has something to offer: "Copy Text" for one with content, such
+  as "started a thread"; a message with nothing to offer opens none. Links have no menu of their
+  own: theirs is the message's, with "Copy" when text is selected.
 
 ### The thread box
 

@@ -52,6 +52,16 @@ nonisolated final class FormattedAccount: Account, @unchecked Sendable {
     }
 
     let markedGuildsRead = OSAllocatedUnfairLock<[[GuildId]]>(initialState: [])
+    let links = OSAllocatedUnfairLock<[ImageKey: String]>(initialState: [:])
+    let linkLookups = OSAllocatedUnfairLock<Int>(initialState: 0)
+
+    override func originalUrl(key: ImageKey) async throws -> String {
+        guard let link = links.withLock({ $0[key] }) else {
+            throw ImageError.Unavailable
+        }
+        linkLookups.withLock { $0 += 1 }
+        return link
+    }
 
     override func markGuildsRead(guildIds: [GuildId]) {
         markedGuildsRead.withLock { $0.append(guildIds) }

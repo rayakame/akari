@@ -17,7 +17,9 @@ struct JumpFlashTests {
     let list: MessageTableTests
 
     init() {
-        list = MessageTableTests(onScreen: MessageTableController.isOnScreen, now: { [clock] in clock.now })
+        list = MessageTableTests(
+            onScreen: MessageTableController.isOnScreen, now: { [clock] in clock.now },
+            notifications: NotificationCenter())
         list.window.appearance = NSAppearance(named: .darkAqua)
         list.controller.reducesMotion = { false }
     }
@@ -80,7 +82,7 @@ struct JumpFlashTests {
     @Test
     func theFlashFollowsALegacyScrollersGutter() throws {
         list.controller.scrollView.scrollerStyle = .legacy
-        NotificationCenter.default.post(
+        list.notifications.post(
             name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
 
         jumped(to: 120)

@@ -11,7 +11,7 @@ extension Account {
     }
 
     /// Saves the original to `destination`, replacing it only once the original is whole;
-    /// cancelling the task leaves the file as it was. Returns the bytes written.
+    /// cancelling the task before then leaves the file as it was. Returns the bytes written.
     public func saveOriginal(_ key: ImageKey, to destination: URL) async throws -> UInt64 {
         try await saveOriginal(key: key, destination: destination.path).awaitingCancellation()
     }

@@ -134,18 +134,27 @@ struct MessageMenuAreaTests {
         }
     }
 
-    // A loaded starter draws its parent's message: its menu copies that message's text.
+    // The official client gives a thread's starter row no menu: not the original's, not its own.
     @Test(arguments: Click.allCases)
-    func aThreadsStarterMessageOpensTheOriginalsMenu(click: Click) throws {
+    func aThreadsStarterRowOpensNoMenu(click: Click) throws {
+        actions.startsThreads = [5, 31, 32]
         let original = row(5, by: author(2, "Ray"), at: list.noon, content: "the original").message
         let first = row(
             31, by: author(2, "Ray"), at: list.noon, kind: .threadStarterMessage, content: "")
-        let starter = MessageListModel.Row(
-            id: first.id, message: first.message, starter: .loaded(original))
-        list.show([starter])
+        let gone = row(
+            32, by: author(2, "Ray"), at: list.noon, kind: .threadStarterMessage, content: "gone")
+        list.show([
+            MessageListModel.Row(id: first.id, message: first.message, starter: .loaded(original))
+        ])
         let cell = try messageCell(31)
         for point in Self.grid(cell.box, in: cell) {
-            #expect(try menu(click, at: point)?.items.map(\.title) == ["Copy Text"], "at \(point)")
+            #expect(try menu(click, at: point) == nil, "at \(point)")
+        }
+
+        list.show([MessageListModel.Row(id: gone.id, message: gone.message, starter: .unavailable)])
+        let notice = try #require(try list.cell(of: 32) as? NoticeCell)
+        for point in Self.grid(notice.box, in: notice) {
+            #expect(try menu(click, at: point) == nil, "unavailable at \(point)")
         }
     }
 

@@ -141,17 +141,34 @@ func settleEvents(in window: NSWindow) throws {
     let posted = NSPoint(x: 1, y: 1)
     let deadline = Date(timeIntervalSinceNow: 5)
     while true {
-        let marker = try #require(
-            NSEvent.mouseEvent(
-                with: .otherMouseUp, location: posted, modifierFlags: [], timestamp: 0,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
-                pressure: 0))
-        NSApp.postEvent(marker, atStart: true)
-        let read = NSApp.nextEvent(matching: .otherMouseUp, until: .distantPast, inMode: .default, dequeue: true)
-        if read?.locationInWindow == posted {
+        var matched = false
+        var wrongLocation: NSPoint?
+        var failure: (any Error)?
+        autoreleasepool {
+            do {
+                let marker = try #require(
+                    NSEvent.mouseEvent(
+                        with: .otherMouseUp, location: posted, modifierFlags: [], timestamp: 0,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                        pressure: 0))
+                NSApp.postEvent(marker, atStart: true)
+                let read = NSApp.nextEvent(matching: .otherMouseUp, until: .distantPast, inMode: .default, dequeue: true)
+                if read?.locationInWindow == posted {
+                    matched = true
+                } else {
+                    wrongLocation = read?.locationInWindow
+                }
+            } catch {
+                failure = error
+            }
+        }
+        if let failure {
+            throw failure
+        }
+        if matched {
             return
         }
-        try #require(Date() < deadline, "events for window \(window.windowNumber) come back at \(String(describing: read?.locationInWindow))")
+        try #require(Date() < deadline, "events for window \(window.windowNumber) come back at \(String(describing: wrongLocation))")
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
     }
 }
@@ -175,15 +192,34 @@ struct Rendered {
         _ view: Content, appearance: NSAppearance.Name = .darkAqua,
         size: NSSize = NSSize(width: 1100, height: 600)
     ) throws {
-        let window = TestWindow.make(size: size, style: [.titled, .fullSizeContentView])
-        window.titlebarAppearsTransparent = true
-        window.appearance = NSAppearance(named: appearance)
-        let host = NSHostingView(rootView: view)
-        window.contentView = host
-        host.layoutSubtreeIfNeeded()
-        rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: rep)
-        scale = CGFloat(rep.pixelsWide) / host.bounds.width
+        var capturedRep: NSBitmapImageRep?
+        var capturedScale: CGFloat = 1
+        var failure: (any Error)?
+        autoreleasepool {
+            let window = TestWindow.make(size: size, style: [.titled, .fullSizeContentView])
+            defer {
+                window.contentView = nil
+                window.close()
+            }
+            window.titlebarAppearsTransparent = true
+            window.appearance = NSAppearance(named: appearance)
+            let host = NSHostingView(rootView: view)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            do {
+                let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                capturedRep = bitmap
+                capturedScale = CGFloat(bitmap.pixelsWide) / host.bounds.width
+            } catch {
+                failure = error
+            }
+        }
+        if let failure {
+            throw failure
+        }
+        rep = try #require(capturedRep)
+        scale = capturedScale
     }
 
     var width: CGFloat { CGFloat(rep.pixelsWide) / scale }

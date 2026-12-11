@@ -296,25 +296,90 @@ async fn the_last_waiter_gone_cancels_the_download() {
     assert_eq!(requests.len(), 2, "a new download, not the cancelled one");
 }
 
-// Notes when each image request arrived.
-#[derive(Clone, Default)]
-struct Arrivals(Arc<Mutex<Vec<String>>>);
+// Holds each request until the test releases it, counting how many are held at once.
+struct ConcurrencyGate {
+    in_flight: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
+    arrived: std::sync::atomic::AtomicUsize,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Semaphore,
+}
 
-impl Respond for Arrivals {
-    fn respond(&self, request: &Request) -> ResponseTemplate {
-        self.0.lock().unwrap().push(request.url.path().to_owned());
-        webp(80).set_delay(Duration::from_millis(500))
+impl ConcurrencyGate {
+    fn new() -> Self {
+        Self {
+            in_flight: std::sync::atomic::AtomicUsize::new(0),
+            peak: std::sync::atomic::AtomicUsize::new(0),
+            arrived: std::sync::atomic::AtomicUsize::new(0),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Semaphore::new(0),
+        }
+    }
+
+    async fn wait_arrived(&self, target: usize) {
+        use std::sync::atomic::Ordering;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let notified = self.entered.notified();
+                if self.arrived.load(Ordering::SeqCst) >= target {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("expected {target} requests to arrive"));
     }
 }
 
 #[tokio::test]
 async fn at_most_eight_downloads_run_at_once() {
-    let online = connected().await;
-    let arrivals = Arrivals::default();
-    Mock::given(method("GET"))
-        .respond_with(arrivals.clone())
-        .mount(&online.server)
-        .await;
+    use std::sync::atomic::Ordering;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let gate = Arc::new(ConcurrencyGate::new());
+    let body = webp_bytes(80, 80, false);
+    let response = {
+        let mut raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        raw.extend_from_slice(&body);
+        Arc::new(raw)
+    };
+    let server = {
+        let gate = gate.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let gate = gate.clone();
+                let response = response.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0_u8; 512];
+                    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let now = gate.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    gate.peak.fetch_max(now, Ordering::SeqCst);
+                    gate.arrived.fetch_add(1, Ordering::SeqCst);
+                    gate.entered.notify_waiters();
+
+                    let _permit = gate.release.acquire().await.unwrap();
+                    gate.in_flight.fetch_sub(1, Ordering::SeqCst);
+                    let _ = stream.write_all(&response).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        })
+    };
+
+    let online = connected_with(Some(format!("http://{addr}")), TempDir::new()).await;
     let account = Arc::new(online.account);
     let keys: Vec<ImageKey> = (0..20)
         .map(|n| ImageKey::Avatar {
@@ -332,13 +397,32 @@ async fn at_most_eight_downloads_run_at_once() {
         })
     };
 
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    let early = arrivals.0.lock().unwrap().len();
-    let answers = all.await.unwrap();
+    gate.wait_arrived(8).await;
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(gate.arrived.load(Ordering::SeqCst), 8);
+    assert_eq!(gate.in_flight.load(Ordering::SeqCst), 8);
+    assert_eq!(gate.peak.load(Ordering::SeqCst), 8);
 
-    assert!((1..=8).contains(&early), "{early} before any answered");
+    // Release one slot at a time so each completion hands off to exactly one queued download.
+    for expected in 9..=20 {
+        gate.release.add_permits(1);
+        gate.wait_arrived(expected).await;
+        assert_eq!(
+            gate.peak.load(Ordering::SeqCst),
+            8,
+            "concurrency exceeded 8 at arrival {expected}"
+        );
+    }
+
+    gate.release.add_permits(8);
+    let answers = all.await.unwrap();
+    server.abort();
+
     assert!(answers.iter().all(Result::is_ok));
-    assert_eq!(arrivals.0.lock().unwrap().len(), 20);
+    assert_eq!(gate.arrived.load(Ordering::SeqCst), 20);
+    assert_eq!(gate.peak.load(Ordering::SeqCst), 8);
 }
 
 #[tokio::test]
@@ -944,6 +1028,64 @@ async fn an_embeds_video_gives_its_still_and_its_copy() {
 }
 
 #[tokio::test]
+async fn original_url_rejects_non_http_schemes_for_embeds_and_attachments() {
+    let online = connected().await;
+    let proxy = format!("{}/external/sig/https/example.com/card.png", online.uri());
+    load_message(&online, |message| {
+        message["attachments"] = json!([
+            {
+                "id": ATTACHMENT.to_string(),
+                "filename": "report.pdf",
+                "size": 128,
+                "url": "file:///etc/passwd",
+                "proxy_url": "file:///etc/passwd",
+            },
+            {
+                "id": (ATTACHMENT + 1).to_string(),
+                "filename": "other.pdf",
+                "size": 128,
+                "url": "https://evil.example/attachments/1/2/other.pdf",
+                "proxy_url": "https://evil.example/attachments/1/2/other.pdf",
+            },
+        ]);
+        message["embeds"] = json!([{
+            "type": "image",
+            "image": {
+                "url": "file:///etc/passwd",
+                "proxy_url": proxy,
+                "width": 640,
+                "height": 360,
+            },
+        }]);
+    })
+    .await;
+
+    let embed_key = ImageKey::EmbedMedia {
+        channel: general(),
+        message: Snowflake::new(MESSAGE),
+        embed: 0,
+        slot: EmbedSlot::Image,
+    };
+    let untrusted_attachment = ImageKey::Attachment {
+        channel: general(),
+        message: Snowflake::new(MESSAGE),
+        id: Snowflake::new(ATTACHMENT + 1),
+    };
+    assert_eq!(
+        online.account.original_url(&embed_key).await,
+        Err(ImageError::Unsupported)
+    );
+    assert_eq!(
+        online.account.original_url(&attachment_key()).await,
+        Err(ImageError::Unsupported)
+    );
+    assert_eq!(
+        online.account.original_url(&untrusted_attachment).await,
+        Err(ImageError::Unsupported)
+    );
+}
+
+#[tokio::test]
 async fn a_file_gone_from_disk_is_fetched_again() {
     let online = connected().await;
     serve(&online.server, AVATAR_PATH, webp(80)).await;
@@ -1524,8 +1666,8 @@ async fn a_proxy_answer_of_the_sources_size_answers_every_ask() {
     assert!(larger.from_disk, "the source's own size answers every ask");
 }
 
-// A CDN that announces 300 000 bytes and sends 1 000, then closes, or holds the connection.
-async fn partial_cdn(close: bool) -> String {
+// A CDN that announces 300 000 bytes and sends 1 000, then closes.
+async fn partial_cdn() -> String {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1541,13 +1683,43 @@ async fn partial_cdn(close: bool) -> String {
                 answer.extend(vec![7_u8; 1000]);
                 let _ = stream.write_all(&answer).await;
                 let _ = stream.flush().await;
-                if !close {
-                    tokio::time::sleep(Duration::from_secs(30)).await;
-                }
             });
         }
     });
     format!("http://{address}/")
+}
+
+// A CDN that sends `first` bytes, says when they're out, and sends the `rest` once released.
+async fn held_cdn(
+    first: usize,
+    rest: usize,
+) -> (
+    String,
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sent, out) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        let _ = stream.read(&mut request).await;
+        let head = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\n\r\n",
+            first + rest
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(&vec![1_u8; first]).await.unwrap();
+        let _ = sent.send(());
+        let _ = released.await;
+        stream.write_all(&vec![2_u8; rest]).await.unwrap();
+        stream.flush().await.unwrap();
+    });
+    (format!("http://{address}/"), out, release)
 }
 
 // A folder with a file the user chose to replace.
@@ -1568,9 +1740,18 @@ fn files_in(folder: &std::path::Path) -> Vec<String> {
     names
 }
 
+// The part files in the account's image folder, of every launch.
+fn parts(dir: &TempDir) -> Vec<String> {
+    let Ok(runs) = std::fs::read_dir(dir.path().join(ME.to_string()).join("tmp")) else {
+        return Vec::new();
+    };
+    runs.flat_map(|run| files_in(&run.unwrap().path()))
+        .collect()
+}
+
 #[tokio::test]
 async fn a_failed_save_keeps_the_file_that_was_there() {
-    let cdn = partial_cdn(true).await;
+    let cdn = partial_cdn().await;
     let online = connected_with(Some(cdn.clone()), TempDir::new()).await;
     let fresh = now_seconds() + 86_400;
     load_message(&online, |message| {
@@ -1587,11 +1768,12 @@ async fn a_failed_save_keeps_the_file_that_was_there() {
     assert_eq!(saved, Err(ImageError::Unavailable));
     assert_eq!(std::fs::read(&destination).unwrap(), b"the old file");
     assert_eq!(files_in(destination.parent().unwrap()), ["photo.png"]);
+    assert_eq!(parts(&online.dir), Vec::<String>::new());
 }
 
 #[tokio::test]
 async fn a_cancelled_save_keeps_the_file_that_was_there() {
-    let cdn = partial_cdn(false).await;
+    let (cdn, sent, _release) = held_cdn(32 << 20, 1000).await;
     let online = connected_with(Some(cdn.clone()), TempDir::new()).await;
     let fresh = now_seconds() + 86_400;
     load_message(&online, |message| {
@@ -1606,20 +1788,63 @@ async fn a_cancelled_save_keeps_the_file_that_was_there() {
         let destination = destination.clone();
         tokio::spawn(async move { account.save_original(&attachment_key(), &destination).await })
     };
-    // The save is writing once a second file is in the folder.
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while files_in(&folder).len() < 2 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    // More is out than the sockets can buffer: the save has taken most of it and is writing.
+    tokio::time::timeout(Duration::from_secs(10), sent)
+        .await
+        .unwrap()
+        .unwrap();
 
     saving.abort();
     let _ = saving.await;
 
     assert_eq!(std::fs::read(&destination).unwrap(), b"the old file");
     assert_eq!(files_in(&folder), ["photo.png"]);
+    assert_eq!(parts(&online.dir), Vec::<String>::new());
+}
+
+// A sandboxed app may write the file its save panel chose, and nothing else in that folder.
+#[tokio::test]
+async fn a_save_writes_nothing_beside_the_chosen_file() {
+    const FIRST: usize = 32 << 20;
+    let (cdn, sent, release) = held_cdn(FIRST, 1000).await;
+    let online = connected_with(Some(cdn.clone()), TempDir::new()).await;
+    let fresh = now_seconds() + 86_400;
+    load_message(&online, |message| {
+        message["attachments"] = json!([attachment_json_at(&cdn, fresh)]);
+    })
+    .await;
+    let destination = chosen_file(&online);
+    let account = Arc::new(online.account);
+    let folder = destination.parent().unwrap().to_path_buf();
+    let saving = {
+        let account = account.clone();
+        let destination = destination.clone();
+        tokio::spawn(async move { account.save_original(&attachment_key(), &destination).await })
+    };
+    // More is out than the sockets can buffer: the save has taken most of it and is writing.
+    tokio::time::timeout(Duration::from_secs(10), sent)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        files_in(&folder),
+        ["photo.png"],
+        "while the save is writing"
+    );
+    assert_eq!(std::fs::read(&destination).unwrap(), b"the old file");
+    assert_eq!(parts(&online.dir).len(), 1, "the part is the account's");
+
+    release.send(()).unwrap();
+    let saved = saving.await.unwrap();
+
+    assert_eq!(saved, Ok(FIRST as u64 + 1000));
+    assert_eq!(files_in(&folder), ["photo.png"]);
+    assert_eq!(
+        std::fs::metadata(&destination).unwrap().len(),
+        FIRST as u64 + 1000
+    );
+    assert_eq!(parts(&online.dir), Vec::<String>::new());
 }
 
 // Notes when each request arrived; images take two seconds, the attachment answers at once.

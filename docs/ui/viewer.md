@@ -89,7 +89,8 @@ bottom and 24 at the sides:
 ## Actions
 
 - **Save Image / Save Video** (not for GIFVs): a save panel with the file's name, then the
-  original, written whole or not at all.
+  original, which replaces the chosen file only once all of it is here (on another volume by a
+  copy, and a copy that fails partway leaves no file).
 - **Open in Browser**: the original (a fresh signed link); a video's is the file that plays.
 - **More**:
   - **Copy Image** (still images): the original on the pasteboard.

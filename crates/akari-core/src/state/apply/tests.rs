@@ -111,6 +111,25 @@ fn describe(event: &StoreEvent) -> String {
         StoreEvent::PostCountsChanged { forum_id } => {
             format!("PostCountsChanged({})", forum_id.get())
         }
+        StoreEvent::MessageReactionsChanged {
+            channel_id,
+            message_id,
+        } => format!(
+            "MessageReactionsChanged({}, {})",
+            channel_id.get(),
+            message_id.get()
+        ),
+        StoreEvent::ReplyTargetChanged {
+            channel_id,
+            target_id,
+        } => format!(
+            "ReplyTargetChanged({}, {})",
+            channel_id.get(),
+            target_id.get()
+        ),
+        StoreEvent::PinsUnreadChanged { channel_id } => {
+            format!("PinsUnreadChanged({})", channel_id.get())
+        }
         StoreEvent::OlderThreadsChanged { parent_id } => {
             format!("OlderThreadsChanged({})", parent_id.get())
         }
@@ -1123,17 +1142,62 @@ fn a_window_opened_before_the_first_ready_survives_it() {
 
     let events = apply(&mut state, "READY", ready_value());
 
-    assert_eq!(events, ["Ready"]);
+    assert_eq!(
+        events,
+        [format!("MessagesStale({GENERAL})"), "Ready".into()]
+    );
     assert_eq!(message_ids(&state, GENERAL), Some(vec![10, 11]));
 }
 
+#[test]
+fn a_window_loaded_before_first_ready_is_marked_stale() {
+    let mut state = State::new();
+    state.view_channel(Snowflake::new(GENERAL), &mut Vec::new());
+    let ticket = state
+        .begin_load(
+            Snowflake::new(GENERAL),
+            LoadKind::Latest,
+            1,
+            &mut Vec::new(),
+        )
+        .unwrap();
+    let page: Vec<model::Message> = [message(10, GENERAL), message(11, GENERAL)]
+        .into_iter()
+        .map(|value| serde_json::from_str(&value.to_string()).unwrap())
+        .collect();
+    state.finish_load(ticket, page, true, &mut Vec::new());
+
+    let events = apply(&mut state, "READY", ready_value());
+
+    assert!(
+        events.contains(&format!("MessagesStale({GENERAL})")),
+        "expected MessagesStale for pre-READY window: {events:?}"
+    );
+    assert_eq!(state.stale_channels(), vec![Snowflake::new(GENERAL)]);
+}
+
+#[test]
+fn an_empty_window_opened_before_first_ready_is_not_marked_stale() {
+    let mut state = State::new();
+    state.view_channel(Snowflake::new(GENERAL), &mut Vec::new());
+
+    let events = apply(&mut state, "READY", ready_value());
+
+    assert_eq!(events, ["Ready"]);
+    assert!(state.stale_channels().is_empty());
+}
+
 mod acks;
+mod actions;
 mod badges;
 mod embeds;
 mod expressions;
 mod forum;
 mod media;
+mod pins;
+mod reactions;
 mod read_states;
+mod replies;
 mod thread_boxes;
 mod thread_browser;
 mod thread_create;

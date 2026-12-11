@@ -742,13 +742,38 @@ async fn a_new_ready_lets_a_channel_be_acked_again() {
     );
 }
 
-// The host sets the channel again once it's online and its list is refreshed.
+// The pre-READY window is marked stale on READY and only acked once its refresh completes.
 #[tokio::test]
 async fn ready_acks_nothing_for_a_channel_read_before_it() {
+    struct HeldPage {
+        arrived: std::sync::mpsc::Sender<()>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        body: Value,
+    }
+    impl Respond for HeldPage {
+        fn respond(&self, _: &Received) -> ResponseTemplate {
+            let _ = self.arrived.send(());
+            let _ = self.release.lock().unwrap().recv_timeout(WAIT);
+            ResponseTemplate::new(200).set_body_json(&self.body)
+        }
+    }
+
     let mut fake = FakeGateway::start().await;
     let server = MockServer::start().await;
     mock_acks(&server, 200).await;
     mock_page(&server, ("limit", "50"), page(&[NEWEST])).await;
+    let (arrived, on_arrival) = std::sync::mpsc::channel();
+    let (release, on_release) = std::sync::mpsc::channel();
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v9/channels/{GENERAL}/messages")))
+        .and(wiremock::matchers::query_param("limit", "100"))
+        .respond_with(HeldPage {
+            arrived,
+            release: std::sync::Mutex::new(on_release),
+            body: page(&[NEWEST]),
+        })
+        .mount(&server)
+        .await;
     let account = start_with(&fake, &server);
     let subscription = account.store().subscribe();
     account
@@ -759,10 +784,12 @@ async fn ready_acks_nothing_for_a_channel_read_before_it() {
 
     let _connection = online(&mut fake, &account).await;
     events_until(&subscription, "Online").await;
+    wait_for(on_arrival, "refresh requested").await;
 
     assert_eq!(handed(&account), []);
     assert!(badge(&account, GENERAL).unread);
-    account.set_reading(&[general()]);
+    let _ = release.send(());
+    events_until(&subscription, &format!("MessagesRefreshed({GENERAL})")).await;
     assert_eq!(handed(&account), [paced(GENERAL, NEWEST)]);
 }
 

@@ -15,6 +15,9 @@ const GLOBAL_WINDOW: Duration = Duration::from_secs(1);
 pub(crate) enum Method {
     Get,
     Post,
+    // No route sends one yet.
+    #[cfg_attr(not(test), expect(dead_code))]
+    Put,
     Patch,
     Delete,
 }
@@ -56,7 +59,7 @@ struct LimitedBody {
     code: Option<u32>,
 }
 
-fn seconds(value: f64) -> Option<Duration> {
+pub(super) fn seconds(value: f64) -> Option<Duration> {
     Duration::try_from_secs_f64(value).ok()
 }
 
@@ -164,13 +167,17 @@ impl Limits {
         if limits.remaining.is_some() || limits.reset_after.is_some() {
             let bucket = self.buckets.entry(key).or_default();
             bucket.remaining = limits.remaining;
-            bucket.reset_at = limits.reset_after.map(|after| now + after);
+            bucket.reset_at = limits.reset_after.and_then(|after| now.checked_add(after));
         }
-        if let Some(after) = limits.retry_after.filter(|_| limits.limited) {
+        if let Some(until) = limits
+            .retry_after
+            .filter(|_| limits.limited)
+            .and_then(|after| now.checked_add(after))
+        {
             if limits.global {
-                self.global_until = Some(now + after);
+                self.global_until = Some(until);
             } else {
-                self.paused.insert(route.clone(), now + after);
+                self.paused.insert(route.clone(), until);
             }
         }
     }

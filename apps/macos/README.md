@@ -85,10 +85,11 @@ Reactions, replies, voice, notifications and settings come later.
 
 ## Messages and the composer
 
-- **Sending:** Return sends; Shift+Return and Option+Return add a line; Return while an input
-  method is composing commits the composition. The composer grows to half the message area,
-  keeps a draft per channel for the session, counts down from 200 characters left, and holds a
-  message back during a slowmode cooldown (`docs/ui/composer.md`).
+- **Sending:** Return sends; Shift+Return and Option+Return add a line, and so does Return
+  inside an open code block; Return while an input method is composing commits the composition.
+  The composer grows to half the message area, keeps a draft per channel for the session, counts
+  down from 200 characters left, and holds a message back during a slowmode cooldown
+  (`docs/ui/composer.md`).
 - **Pending and failed messages:** pending ones are dimmed; failed ones are red with "Retry" and
   "Delete", and the reason shows under the composer.
 - **History:** older pages load before the top is reached and newer ones near the bottom while
@@ -186,8 +187,8 @@ token after every rebuild. A development certificate keeps the signature stable:
 3. Run `xcodegen generate` again and build.
 
 Without `Local.xcconfig` the app still builds and runs, signed ad hoc, with the prompts.
-The app uses App Sandbox with outgoing network connections only, so it needs no
-provisioning profile.
+The app uses App Sandbox with outgoing network connections and the files the user picks in a
+save panel, and nothing more, so it needs no provisioning profile.
 
 Debug builds and the test host are `app.akari.Akari.dev`, with their own container (settings
 and cache) and their own Keychain service, `app.akari.dev.tokens`; a Debug run logs in

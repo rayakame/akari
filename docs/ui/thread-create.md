@@ -75,7 +75,8 @@ closes, keeping what's typed.
 
 ## Creating
 
-Return in the name field or the composer creates it; there is no button.
+Return in the name field or the composer creates it (inside an open code block the composer's
+Return starts a new line, [composer.md](composer.md)); there is no button.
 
 - The first message is required: "Starter Message is required." above the composer, with a red
   border around it (Chris saw the period; the client's string has none). The name is required

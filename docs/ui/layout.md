@@ -154,9 +154,10 @@ sidebar, canary 645444, 2026-10-21) and observed 2026-10-17:
   public thread doesn't. Losing the thread closes and forgets it: Discord's split store drops
   an entry the user can no longer view, which for a private thread means being removed from it
   or leaving it (without Manage Threads), and for any thread losing its channel's view. *Akari
-  also asks Discord once per launch about a remembered thread READY didn't list as joined (the
-  cache keeps those, deleted ones too) and drops it when Discord says it's gone or hidden.
-  Leaving a server forgets its splits; an outage keeps them.*
+  also asks Discord after every READY about a remembered thread READY didn't list as an active
+  joined one (the cache keeps the others, archived and deleted ones too) and drops it when
+  Discord says it's gone or hidden. Leaving a server forgets its splits, and READY without the
+  channel forgets the channel's; an outage keeps them.*
 - **Reading:** both lists are read at once, each while it's at its bottom; a split that appears
   on its own (a remembered thread Discord answered for after a relaunch) is read after the next
   click or key press. Escape in either marks both read and jumps both to the present; with

@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use super::apply::wall_millis;
 use super::events::StoreEvent;
-use super::types::{Delivery, Message, ReferencedMessage, StarterMessage, User};
+use super::reactions::{ReactionChange, react};
+use super::replies::{ReplyPreview, ReplyTarget, ReplyTargets};
+use super::types::{Delivery, Message, StarterMessage, User};
 use crate::gateway::MessageUpdate;
 use crate::load_report::PageOutcome;
 use crate::model::{self, ChannelId, MessageId, MessageType, UserId};
@@ -51,10 +53,13 @@ pub(crate) struct LoadTicket {
     pub(crate) kind: LoadKind,
     pub(crate) cursor: Cursor,
     generation: u64,
+    stale_epoch: u64,
     placing: u64,
     holds: bool,
     // The channel's newest message when the load began.
     newest: Option<MessageId>,
+    // The window's missed changes when the load began; its page has those.
+    missed: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -62,6 +67,16 @@ pub(crate) struct CachedWindow {
     // Milliseconds since the Unix epoch, so it orders against earlier sessions' windows.
     pub(crate) viewed_at: i64,
     pub(crate) messages: Vec<Arc<Message>>,
+    // By the target's channel and ID; not loaded ones are left out.
+    pub(crate) targets: CachedTargets,
+}
+
+pub(crate) type CachedTargets = HashMap<(ChannelId, MessageId), ReplyTarget>;
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CachedMessages {
+    pub(crate) messages: Vec<Arc<Message>>,
+    pub(crate) targets: CachedTargets,
 }
 
 /// A snapshot of a viewed channel's loaded messages.
@@ -87,6 +102,10 @@ struct Window {
     latest: bool,
     oldest: bool,
     stale: bool,
+    stale_epoch: u64,
+    // Copies up to this message are from before the session, or from the disk, and no page
+    // has read them again: they may have missed reactions.
+    unchecked_through: Option<MessageId>,
     // Loads that end at the present still running; live messages wait for them.
     holding: u32,
     // Live messages that arrived while stale or holding; appending them would leave a gap.
@@ -107,8 +126,10 @@ struct Window {
     // Pending and failed messages; never trimmed.
     outbox: Vec<Arc<Message>>,
     loading: u32,
-    // Edits and deletes while a load runs; its page may predate them.
-    missed: Vec<Missed>,
+    // Edits, deletes and reactions while a load runs, each with its number; a page may predate
+    // those that came after its load began.
+    missed: Vec<(u64, Missed)>,
+    misses: u64,
     viewed_at: i64,
     // A page landed; until then the window holds at most live messages and isn't cached.
     filled: bool,
@@ -120,6 +141,7 @@ struct Window {
 enum Missed {
     Updated(Box<MessageUpdate>),
     Deleted(MessageId),
+    Reacted(MessageId, ReactionChange),
 }
 
 impl Window {
@@ -131,27 +153,53 @@ impl Window {
         self.holding > 0 || (self.stale && self.latest)
     }
 
+    fn miss(&mut self, missed: impl FnOnce() -> Missed) {
+        if self.loading > 0 {
+            self.misses += 1;
+            self.missed.push((self.misses, missed()));
+        }
+    }
+
     fn forget_missed(&mut self) {
         if self.loading == 0 {
             self.missed.clear();
         }
     }
 
+    // A page read the channel again from `first` to its present.
+    fn checked_from(&mut self, first: Option<MessageId>) {
+        let Some(first) = first else {
+            return;
+        };
+        let older = self.messages.partition_point(|message| message.id < first);
+        let unchecked = self.messages[..older].last().map(|message| message.id);
+        self.unchecked_through = self.unchecked_through.min(unchecked);
+    }
+
+    #[must_use]
     fn release_or_drop_held(
         &mut self,
         channel_id: ChannelId,
         limit: usize,
         events: &mut Vec<StoreEvent>,
-    ) {
+    ) -> Vec<ChannelId> {
         if self.appends_live() {
-            self.release_held(channel_id, limit, events);
+            self.release_held(channel_id, limit, events)
         } else if !self.holds_live() {
-            self.held.clear();
+            let loosened = self
+                .held
+                .drain(..)
+                .filter_map(|message| message.replied_to().map(|(ch, _)| ch))
+                .collect();
             self.held_deleted = None;
             self.held_dropped = None;
+            loosened
+        } else {
+            Vec::new()
         }
     }
 
+    #[must_use]
     fn merge(
         &mut self,
         channel_id: ChannelId,
@@ -160,7 +208,7 @@ impl Window {
         reached_end: bool,
         limit: usize,
         events: &mut Vec<StoreEvent>,
-    ) {
+    ) -> Vec<ChannelId> {
         let mut added = Added::default();
         for message in batch {
             match Window::position(&self.messages, message.id) {
@@ -185,29 +233,43 @@ impl Window {
             End::Older => End::Newer,
             End::Newer => End::Older,
         };
-        self.trim(channel_id, limit, away_from_the_load, events);
+        self.trim(channel_id, limit, away_from_the_load, events)
     }
 
-    fn release_held(&mut self, channel_id: ChannelId, limit: usize, events: &mut Vec<StoreEvent>) {
+    #[must_use]
+    fn release_held(
+        &mut self,
+        channel_id: ChannelId,
+        limit: usize,
+        events: &mut Vec<StoreEvent>,
+    ) -> Vec<ChannelId> {
         let newest = self.messages.last().map(|message| message.id);
-        let held: Vec<_> = std::mem::take(&mut self.held)
-            .into_iter()
-            .filter(|message| newest.is_none_or(|newest| message.id > newest))
-            .collect();
+        let mut loosened = Vec::new();
+        let mut held = Vec::new();
+        for message in std::mem::take(&mut self.held) {
+            if newest.is_none_or(|newest| message.id > newest) {
+                held.push(message);
+            } else if let Some((ch, _)) = message.replied_to() {
+                loosened.push(ch);
+            }
+        }
         let dropped = self
             .held_dropped
             .take()
             .filter(|dropped| newest < Some(*dropped));
-        self.merge(channel_id, held, End::Newer, false, usize::MAX, events);
+        loosened.extend(self.merge(channel_id, held, End::Newer, false, usize::MAX, events));
         // Appended live, the held messages would have trimmed every row before the dropped ones.
         if let Some(dropped) = dropped {
-            self.drop_older(|id| id <= dropped, channel_id, events);
+            loosened.extend(self.drop_older(|id| id <= dropped, channel_id, events));
         }
-        self.trim(channel_id, limit, End::Older, events);
+        loosened.extend(self.trim(channel_id, limit, End::Older, events));
         self.present_through = self.present_through.max(self.held_deleted.take());
+        loosened
     }
 
-    // The page is the channel's newest; within its range it is the truth.
+    // The page is the channel's newest: the truth from its oldest message onward, or for the whole
+    // window when short. Returns the deleted rows and the channels whose reply targets may loosen.
+    #[must_use]
     fn reconcile(
         &mut self,
         channel_id: ChannelId,
@@ -215,13 +277,24 @@ impl Window {
         reached_end: bool,
         limit: usize,
         events: &mut Vec<StoreEvent>,
-    ) {
-        if let (Some(first), Some(last)) = (page.first(), page.last()) {
-            let (first, last) = (first.id, last.id);
+    ) -> (Vec<MessageId>, Vec<ChannelId>) {
+        let mut deleted = Vec::new();
+        let mut loosened = Vec::new();
+        let floor = page
+            .first()
+            .map(|message| message.id)
+            .filter(|_| !reached_end);
+        // An empty page can't tell deleted messages from a missing READ_MESSAGE_HISTORY.
+        if !page.is_empty() {
             let ids: HashSet<MessageId> = page.iter().map(|message| message.id).collect();
             self.messages.retain(|message| {
-                let gone = (first..=last).contains(&message.id) && !ids.contains(&message.id);
+                let in_range = floor.is_none_or(|first| message.id >= first);
+                let gone = in_range && !ids.contains(&message.id);
                 if gone {
+                    if let Some((ch, _)) = message.replied_to() {
+                        loosened.push(ch);
+                    }
+                    deleted.push(message.id);
                     events.push(StoreEvent::MessageDeleted {
                         channel_id,
                         message_id: message.id,
@@ -230,22 +303,24 @@ impl Window {
                 !gone
             });
         }
-        self.merge(
+        loosened.extend(self.merge(
             channel_id,
             page,
             End::Older,
             reached_end,
             usize::MAX,
             events,
-        );
+        ));
         if self.holding == 0 {
-            self.release_held(channel_id, usize::MAX, events);
+            loosened.extend(self.release_held(channel_id, usize::MAX, events));
         }
         self.stale = false;
         self.latest = true;
-        self.trim(channel_id, limit, End::Older, events);
+        loosened.extend(self.trim(channel_id, limit, End::Older, events));
+        (deleted, loosened)
     }
 
+    #[must_use]
     fn place(
         &mut self,
         channel_id: ChannelId,
@@ -253,7 +328,7 @@ impl Window {
         limit: usize,
         announce: bool,
         events: &mut Vec<StoreEvent>,
-    ) {
+    ) -> Vec<ChannelId> {
         match Window::position(&self.messages, message.id) {
             Ok(index) => {
                 if self.messages[index] != message {
@@ -262,51 +337,68 @@ impl Window {
                         events.push(StoreEvent::MessageUpdated(message));
                     }
                 }
+                Vec::new()
             }
             Err(_) if self.holds_live() => {
                 upsert(&mut self.held, message);
                 let excess = self.held.len().saturating_sub(limit);
-                if let Some(dropped) = self.held.drain(..excess).next_back() {
-                    self.held_dropped = self.held_dropped.max(Some(dropped.id));
+                let mut trimmed = Vec::new();
+                let mut last_dropped = None;
+                for dropped in self.held.drain(..excess) {
+                    if let Some((target_channel, _)) = dropped.replied_to() {
+                        trimmed.push(target_channel);
+                    }
+                    last_dropped = Some(dropped.id);
                 }
+                if let Some(dropped) = last_dropped {
+                    self.held_dropped = self.held_dropped.max(Some(dropped));
+                }
+                trimmed
             }
             Err(index) if self.appends_live() => {
                 self.messages.insert(index, message.clone());
                 if announce {
                     events.push(StoreEvent::MessageInserted(message));
                 }
-                self.trim(channel_id, limit, End::Older, events);
+                self.trim(channel_id, limit, End::Older, events)
             }
-            Err(_) => {}
+            Err(_) => Vec::new(),
         }
     }
 
+    #[must_use]
     fn drop_before(
         &mut self,
         first: Option<MessageId>,
         channel_id: ChannelId,
         events: &mut Vec<StoreEvent>,
-    ) {
-        if let Some(first) = first {
-            self.drop_older(|id| id < first, channel_id, events);
+    ) -> Vec<ChannelId> {
+        match first {
+            Some(first) => self.drop_older(|id| id < first, channel_id, events),
+            None => Vec::new(),
         }
     }
 
+    #[must_use]
     fn drop_older(
         &mut self,
         older: impl Fn(MessageId) -> bool,
         channel_id: ChannelId,
         events: &mut Vec<StoreEvent>,
-    ) {
+    ) -> Vec<ChannelId> {
         let count = self
             .messages
             .iter()
             .take_while(|message| older(message.id))
             .count();
         if count == 0 {
-            return;
+            return Vec::new();
         }
-        self.messages.drain(..count);
+        let loosened = self
+            .messages
+            .drain(..count)
+            .filter_map(|message| message.replied_to().map(|(ch, _)| ch))
+            .collect();
         self.oldest = false;
         events.push(match self.range() {
             Some((first, last)) => StoreEvent::MessagesTrimmed {
@@ -316,6 +408,7 @@ impl Window {
             },
             None => StoreEvent::MessagesCleared { channel_id },
         });
+        loosened
     }
 
     fn reaches(&self, page: &[Arc<Message>]) -> bool {
@@ -332,27 +425,34 @@ impl Window {
         Some((self.messages.first()?.id, self.messages.last()?.id))
     }
 
+    #[must_use]
     fn trim(
         &mut self,
         channel_id: ChannelId,
         limit: usize,
         end: End,
         events: &mut Vec<StoreEvent>,
-    ) {
+    ) -> Vec<ChannelId> {
         let excess = self.messages.len().saturating_sub(limit);
         if excess == 0 {
-            return;
+            return Vec::new();
         }
-        match end {
+        let trimmed: Vec<ChannelId> = match end {
             End::Older => {
-                self.messages.drain(..excess);
                 self.oldest = false;
+                self.messages
+                    .drain(..excess)
+                    .filter_map(|message| message.replied_to().map(|(ch, _)| ch))
+                    .collect()
             }
             End::Newer => {
-                self.messages.truncate(limit);
                 self.latest = false;
+                self.messages
+                    .drain(limit..)
+                    .filter_map(|message| message.replied_to().map(|(ch, _)| ch))
+                    .collect()
             }
-        }
+        };
         if let Some((first, last)) = self.range() {
             events.push(StoreEvent::MessagesTrimmed {
                 channel_id,
@@ -360,6 +460,7 @@ impl Window {
                 last,
             });
         }
+        trimmed
     }
 }
 
@@ -399,12 +500,15 @@ pub(crate) struct Windows {
     order: VecDeque<ChannelId>,
     windows: HashMap<ChannelId, Window>,
     generations: u64,
-    // Threads whose first message came without the one it started from: what the fetch found.
+    // Sent along with the thread's first message, or what the fetch found.
     starters: HashMap<ChannelId, Starter>,
+    targets: ReplyTargets,
 }
 
-#[derive(Debug, Clone)]
-#[cfg_attr(test, derive(PartialEq))]
+// `Some(None)`: Discord sent it along as deleted.
+type Referenced = Option<Option<Box<model::Message>>>;
+
+#[derive(Debug, Clone, PartialEq)]
 enum Starter {
     Fetching,
     Found(Arc<Message>),
@@ -412,6 +516,9 @@ enum Starter {
     // A request that failed; the thread's next page asks again.
     Failed,
 }
+
+// The starter row's ID and what it showed.
+type ShownStarter = (Option<MessageId>, Option<Starter>);
 
 /// What fetching a thread's starter found.
 #[derive(Debug)]
@@ -429,6 +536,7 @@ impl Windows {
             windows: HashMap::new(),
             generations: 0,
             starters: HashMap::new(),
+            targets: ReplyTargets::default(),
         }
     }
 
@@ -455,32 +563,46 @@ impl Windows {
                 .and_then(|(channel, id)| self.message(channel, id))
                 .unwrap_or_else(|| message.clone())
         };
-        Some(match &row.referenced_message {
-            ReferencedMessage::Message(message) => StarterMessage::Loaded(fresh(message)),
-            ReferencedMessage::Deleted => StarterMessage::Unavailable,
-            ReferencedMessage::NotIncluded if origin.is_none() => StarterMessage::Unavailable,
-            ReferencedMessage::NotIncluded => match self.starters.get(&thread) {
-                Some(Starter::Found(message)) => StarterMessage::Loaded(fresh(message)),
-                Some(Starter::Gone | Starter::Failed) => StarterMessage::Unavailable,
-                Some(Starter::Fetching) | None => StarterMessage::Loading,
-            },
+        Some(match self.starters.get(&thread) {
+            Some(Starter::Found(message)) => StarterMessage::Loaded(fresh(message)),
+            Some(Starter::Gone | Starter::Failed) => StarterMessage::Unavailable,
+            Some(Starter::Fetching) | None if origin.is_none() => StarterMessage::Unavailable,
+            Some(Starter::Fetching) | None => StarterMessage::Loading,
         })
+    }
+
+    // The message `thread`'s starter row `id` shows in its own place, once it is loaded.
+    pub(crate) fn shown_by_row(&self, thread: ChannelId, id: MessageId) -> Option<Arc<Message>> {
+        let row = self.message(thread, id)?;
+        if row.kind != MessageType::ThreadStarterMessage {
+            return None;
+        }
+        match self.starter_message(thread) {
+            Some(StarterMessage::Loaded(starter)) => Some(starter),
+            _ => None,
+        }
+    }
+
+    // `id` of `channel` as a viewed thread's starter, without checking `channel`'s own window.
+    pub(crate) fn starter_of(&self, channel: ChannelId, id: MessageId) -> Option<Arc<Message>> {
+        self.starters
+            .iter()
+            .find_map(|(thread, state)| match state {
+                Starter::Found(starter)
+                    if starter.channel_id == channel
+                        && starter.id == id
+                        && self.starter_row(*thread).is_some() =>
+                {
+                    Some(starter.clone())
+                }
+                _ => None,
+            })
     }
 
     // `id` of `channel` as its window or a viewed thread's starter shows it.
     pub(crate) fn shown(&self, channel: ChannelId, id: MessageId) -> Option<Arc<Message>> {
-        self.message(channel, id).or_else(|| {
-            self.windows
-                .keys()
-                .find_map(|thread| match self.starter_message(*thread) {
-                    Some(StarterMessage::Loaded(starter))
-                        if starter.channel_id == channel && starter.id == id =>
-                    {
-                        Some(starter)
-                    }
-                    _ => None,
-                })
-        })
+        self.message(channel, id)
+            .or_else(|| self.starter_of(channel, id))
     }
 
     // The starter rows of viewed threads that show `id` of `channel`.
@@ -489,24 +611,19 @@ impl Windows {
         channel: ChannelId,
         id: MessageId,
     ) -> Vec<Arc<Message>> {
-        self.windows
-            .keys()
-            .filter(|thread| {
-                matches!(
-                    self.starter_message(**thread),
-                    Some(StarterMessage::Loaded(starter))
-                        if starter.channel_id == channel && starter.id == id
-                )
+        self.starters
+            .iter()
+            .filter_map(|(thread, state)| match state {
+                Starter::Found(starter) if starter.channel_id == channel && starter.id == id => {
+                    self.starter_row(*thread).cloned()
+                }
+                _ => None,
             })
-            .filter_map(|thread| self.starter_row(*thread).cloned())
             .collect()
     }
 
     pub(crate) fn wanted_starter(&self, thread: ChannelId) -> Option<(ChannelId, MessageId)> {
         let row = self.starter_row(thread)?;
-        if row.referenced_message != ReferencedMessage::NotIncluded {
-            return None;
-        }
         match self.starters.get(&thread) {
             None | Some(Starter::Failed) => Self::origin(row),
             Some(Starter::Fetching | Starter::Found(_) | Starter::Gone) => None,
@@ -531,16 +648,23 @@ impl Windows {
         if !matches!(self.starters.get(&thread), Some(Starter::Fetching)) {
             return;
         }
+        let mut named = None;
         let settled = match fetch {
-            StarterFetch::Found(message) => {
-                Starter::Found(Arc::new(Message::from_wire(*message, &mut |user| {
+            StarterFetch::Found(mut message) => {
+                let referenced = message.referenced_message.take();
+                let found = Arc::new(Message::from_wire(*message, &mut |user| {
                     intern(user, users, &[])
-                })))
+                }));
+                named = self.keep_referenced(&found, referenced, users, events);
+                Starter::Found(found)
             }
             StarterFetch::Gone => Starter::Gone,
             StarterFetch::Failed => Starter::Failed,
         };
         self.starters.insert(thread, settled);
+        if let Some(target_channel) = named {
+            self.loosen_targets(target_channel);
+        }
         if let Some(row) = self.starter_row(thread) {
             events.push(StoreEvent::MessageUpdated(row.clone()));
         }
@@ -553,6 +677,35 @@ impl Windows {
         }
         self.starters.insert(thread, Starter::Failed);
         if let Some(row) = self.starter_row(thread) {
+            events.push(StoreEvent::MessageUpdated(row.clone()));
+        }
+    }
+
+    fn starter_shown(&self, thread: ChannelId) -> ShownStarter {
+        (
+            self.starter_row(thread).map(|row| row.id),
+            self.starters.get(&thread).cloned(),
+        )
+    }
+
+    // A row that stays equal while its starter changes has no event of its own.
+    fn announce_starter(
+        &self,
+        thread: ChannelId,
+        before: &ShownStarter,
+        events: &mut Vec<StoreEvent>,
+    ) {
+        let Some(row) = self.starter_row(thread) else {
+            return;
+        };
+        if before.0 != Some(row.id) || self.starters.get(&thread) == before.1.as_ref() {
+            return;
+        }
+        let announced = events.iter().any(|event| {
+            matches!(event, StoreEvent::MessageUpdated(updated)
+                if updated.id == row.id && updated.channel_id == thread)
+        });
+        if !announced {
             events.push(StoreEvent::MessageUpdated(row.clone()));
         }
     }
@@ -592,7 +745,21 @@ impl Windows {
                 break;
             };
             if let Some(evicted) = self.order.remove(index) {
-                self.windows.remove(&evicted);
+                let mut cross: Vec<ChannelId> = self
+                    .windows
+                    .remove(&evicted)
+                    .into_iter()
+                    .flat_map(|window| window.messages.into_iter().chain(window.held))
+                    .filter_map(|message| message.replied_to().map(|(ch, _)| ch))
+                    .filter(|ch| *ch != evicted)
+                    .collect();
+                cross.sort_unstable();
+                cross.dedup();
+                self.drop_starter(evicted);
+                self.prune_targets(evicted);
+                for target_channel in cross {
+                    self.loosen_targets(target_channel);
+                }
                 events.push(StoreEvent::MessagesCleared {
                     channel_id: evicted,
                 });
@@ -610,11 +777,19 @@ impl Windows {
                     return None;
                 }
                 let skip = window.messages.len().saturating_sub(per_window);
+                let messages = window.messages[skip..].to_vec();
+                let targets = messages
+                    .iter()
+                    .filter_map(|message| message.replied_to())
+                    .map(|(channel, id)| ((channel, id), self.targets.get(channel, id)))
+                    .filter(|(_, target)| *target != ReplyTarget::NotLoaded)
+                    .collect();
                 Some((
                     *channel,
                     CachedWindow {
                         viewed_at: window.viewed_at,
-                        messages: window.messages[skip..].to_vec(),
+                        messages,
+                        targets,
                     },
                 ))
             })
@@ -664,6 +839,15 @@ impl Windows {
             .outbox
             .iter()
             .find(|message| message.id == id && message.delivery == Delivery::Pending)
+            .cloned()
+    }
+
+    pub(crate) fn outbox_message(&self, channel: ChannelId, id: MessageId) -> Option<Arc<Message>> {
+        self.windows
+            .get(&channel)?
+            .outbox
+            .iter()
+            .find(|message| message.id == id)
             .cloned()
     }
 
@@ -730,14 +914,19 @@ impl Windows {
         users: &HashMap<UserId, Arc<User>>,
         events: &mut Vec<StoreEvent>,
     ) {
-        if message.channel_id == channel {
+        // Without its pending row the echo placed it, and the row may have changed since.
+        let queued = self
+            .windows
+            .get(&channel)
+            .is_some_and(|window| window.outbox.iter().any(|queued| queued.id == pending_id));
+        if message.channel_id == channel && queued {
             self.receive(message, Some(pending_id), users, events);
         }
     }
 
     fn receive(
         &mut self,
-        message: model::Message,
+        mut message: model::Message,
         pending_id: Option<MessageId>,
         users: &HashMap<UserId, Arc<User>>,
         events: &mut Vec<StoreEvent>,
@@ -759,24 +948,163 @@ impl Windows {
         if pending.is_none() && !visible && !window.appends_live() && !window.holds_live() {
             return;
         }
-        let message = Arc::new(Message::from_wire(message, &mut |user| {
-            intern(user, users, &window.messages)
-        }));
+        let referenced = message.referenced_message.take();
+        let mut message =
+            Message::from_wire(message, &mut |user| intern(user, users, &window.messages));
+        let known = [&window.messages, &window.held]
+            .into_iter()
+            .find_map(|copies| copies.get(Window::position(copies, message.id).ok()?));
+        // Neither a create nor a send's answer has reactions; the gateway tells of others' after.
+        if let Some(known) = known {
+            message.reactions = known.own_reactions();
+        }
+        let message = Arc::new(message);
+        let starter = self.starter_shown(channel_id);
+        let named = self.keep_referenced(&message, referenced, users, events);
+        self.targets.arrived(&message, events);
         let Some(window) = self.windows.get_mut(&channel_id) else {
             return;
         };
-        match pending {
+        let mut trimmed_targets = match pending {
             Some((pending_id, index)) => {
                 window.outbox.remove(index);
-                window.place(channel_id, message.clone(), limit, false, events);
+                let trimmed = window.place(channel_id, message.clone(), limit, false, events);
                 events.push(StoreEvent::MessageReplaced {
                     channel_id,
                     pending_id,
                     message,
                 });
+                trimmed
             }
             None => window.place(channel_id, message, limit, true, events),
+        };
+        self.announce_starter(channel_id, &starter, events);
+        if let Some(target_channel) = named {
+            trimmed_targets.push(target_channel);
         }
+        trimmed_targets.sort_unstable();
+        trimmed_targets.dedup();
+        for target_channel in trimmed_targets {
+            self.loosen_targets(target_channel);
+        }
+    }
+
+    fn keep_referenced(
+        &mut self,
+        message: &Message,
+        referenced: Referenced,
+        users: &HashMap<UserId, Arc<User>>,
+        events: &mut Vec<StoreEvent>,
+    ) -> Option<ChannelId> {
+        if message.kind == MessageType::ThreadStarterMessage {
+            return match referenced {
+                Some(Some(mut original)) => {
+                    let answered = original.referenced_message.take();
+                    let original = Arc::new(Message::from_wire(*original, &mut |user| {
+                        intern(user, users, &[])
+                    }));
+                    let named = self.keep_referenced(&original, answered, users, events);
+                    self.starters
+                        .insert(message.channel_id, Starter::Found(original));
+                    named
+                }
+                Some(None) => {
+                    self.starters.insert(message.channel_id, Starter::Gone);
+                    None
+                }
+                None => None,
+            };
+        }
+        let (channel, id) = message.replied_to()?;
+        let (target, edited_timestamp) = match referenced {
+            Some(Some(original)) => {
+                let edited = original.edited_timestamp;
+                let preview = ReplyPreview::from_wire(*original, &mut |user| {
+                    intern(user, users, self.messages(channel))
+                });
+                (ReplyTarget::Loaded(Arc::new(preview)), edited)
+            }
+            Some(None) => (ReplyTarget::Deleted, None),
+            None => match self.message(channel, id) {
+                Some(loaded) => (
+                    ReplyTarget::Loaded(Arc::new(ReplyPreview::of(&loaded))),
+                    loaded.edited_timestamp,
+                ),
+                None => {
+                    self.targets.name(channel, id);
+                    return Some(channel);
+                }
+            },
+        };
+        self.targets
+            .set(channel, id, target, edited_timestamp, events);
+        Some(channel)
+    }
+
+    pub(crate) fn reply_target(&self, channel: ChannelId, id: MessageId) -> ReplyTarget {
+        self.targets.get(channel, id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn targets_len(&self, channel: ChannelId) -> usize {
+        self.targets.len(channel)
+    }
+
+    fn named_targets(&self, channel: ChannelId) -> HashSet<MessageId> {
+        let rows = self.windows.values().flat_map(|window| {
+            window
+                .messages
+                .iter()
+                .chain(&window.held)
+                .chain(&window.outbox)
+        });
+        let starters = self.starters.values().filter_map(|starter| match starter {
+            Starter::Found(message) => Some(message),
+            _ => None,
+        });
+        rows.chain(starters)
+            .filter_map(|message| message.replied_to())
+            .filter(|(named, _)| *named == channel)
+            .map(|(_, id)| id)
+            .collect()
+    }
+
+    fn loosen_targets(&mut self, channel: ChannelId) {
+        if self.windows.contains_key(&channel) {
+            self.trim_targets(channel);
+        } else {
+            self.prune_targets(channel);
+        }
+    }
+
+    fn loosen_many(&mut self, mut channels: Vec<ChannelId>) {
+        channels.sort_unstable();
+        channels.dedup();
+        for target_channel in channels {
+            self.loosen_targets(target_channel);
+        }
+    }
+
+    fn trim_targets(&mut self, channel: ChannelId) {
+        if self.targets.over_limit(channel) {
+            let named = self.named_targets(channel);
+            self.targets.trim(channel, |id| named.contains(&id));
+        }
+    }
+
+    fn drop_starter(&mut self, thread: ChannelId) {
+        let answered = match self.starters.remove(&thread) {
+            Some(Starter::Found(starter)) => starter.replied_to(),
+            _ => None,
+        };
+        if let Some((channel, _)) = answered {
+            self.loosen_targets(channel);
+        }
+    }
+
+    fn prune_targets(&mut self, channel: ChannelId) {
+        let named = self.named_targets(channel);
+        self.targets.prune(channel, |id| named.contains(&id));
     }
 
     pub(crate) fn queue(
@@ -840,11 +1168,14 @@ impl Windows {
         else {
             return false;
         };
-        window.outbox.remove(index);
+        let removed = window.outbox.remove(index);
         events.push(StoreEvent::MessageDeleted {
             channel_id: channel,
             message_id: id,
         });
+        if let Some((target_channel, _)) = removed.replied_to() {
+            self.loosen_targets(target_channel);
+        }
         true
     }
 
@@ -858,9 +1189,12 @@ impl Windows {
         events: &mut Vec<StoreEvent>,
     ) {
         let limit = self.limits.messages;
-        if let Some(window) = self.windows.get_mut(&channel_id) {
-            window.merge(channel_id, batch, end, reached_end, limit, events);
-        }
+        let loosened = self
+            .windows
+            .get_mut(&channel_id)
+            .map(|window| window.merge(channel_id, batch, end, reached_end, limit, events))
+            .unwrap_or_default();
+        self.loosen_many(loosened);
     }
 
     // None if there's nothing to load: no window, one at the present for Newer, a fresh one
@@ -907,9 +1241,11 @@ impl Windows {
             kind,
             cursor,
             generation: window.generation,
+            stale_epoch: window.stale_epoch,
             placing,
             holds,
             newest,
+            missed: window.misses,
         })
     }
 
@@ -920,7 +1256,7 @@ impl Windows {
         users: &HashMap<UserId, Arc<User>>,
         reached_end: bool,
         events: &mut Vec<StoreEvent>,
-    ) -> PageOutcome {
+    ) -> (PageOutcome, Vec<MessageId>) {
         let window_limit = self.limits.messages;
         let generation = self.next_generation();
         let channel_id = ticket.channel;
@@ -935,13 +1271,17 @@ impl Windows {
             .get_mut(&channel_id)
             .filter(|window| window.generation == ticket.generation)
         else {
-            return PageOutcome::Outdated;
+            return (PageOutcome::Outdated, Vec::new());
         };
         let was_stale = window.stale;
         if ticket.holds {
             window.holding = window.holding.saturating_sub(1);
         }
         window.loading = window.loading.saturating_sub(1);
+        let stale = ticket.stale_epoch != window.stale_epoch
+            && (ticket.kind == LoadKind::Refresh
+                || (ticket.kind == LoadKind::Latest && window.latest)
+                || (ticket.kind == LoadKind::Newer && reached_end));
         // A trim or delete at the end the page continues from would leave a gap.
         let moved = match ticket.cursor {
             Cursor::Before(first) => {
@@ -952,37 +1292,86 @@ impl Windows {
         };
         let overtaken =
             matches!(ticket.kind, LoadKind::Around(_)) && ticket.placing < window.placing;
-        if moved || overtaken {
+        if stale || moved || overtaken {
             window.forget_missed();
-            window.release_or_drop_held(channel_id, window_limit, events);
-            return if moved {
+            let loosened = window.release_or_drop_held(channel_id, window_limit, events);
+            self.loosen_many(loosened);
+            let outcome = if stale || moved {
                 PageOutcome::Outdated
             } else {
                 PageOutcome::Overtaken
             };
+            return (outcome, Vec::new());
         }
-        let mut page: Vec<Arc<Message>> = page
+        let (mut page, referenced): (Vec<Arc<Message>>, Vec<Referenced>) = page
             .into_iter()
-            .map(|message| {
-                Arc::new(Message::from_wire(message, &mut |user| {
-                    intern(user, users, &window.messages)
-                }))
+            .map(|mut message| {
+                let referenced = message.referenced_message.take();
+                let message =
+                    Message::from_wire(message, &mut |user| intern(user, users, &window.messages));
+                (Arc::new(message), referenced)
             })
-            .collect();
+            .unzip();
+        let starter = self.starter_shown(channel_id);
+        let mut touched = HashSet::new();
+        for (message, referenced) in page.iter().zip(referenced) {
+            if let Some(target_channel) = self.keep_referenced(message, referenced, users, events) {
+                touched.insert(target_channel);
+            }
+        }
+        for message in &page {
+            self.targets.arrived(message, events);
+        }
+        let Some(window) = self.windows.get_mut(&channel_id) else {
+            return (PageOutcome::Outdated, Vec::new());
+        };
         page.sort_by_key(|message| message.id);
-        for missed in &window.missed {
+        let since_the_load = window
+            .missed
+            .iter()
+            .filter(|(number, _)| *number > ticket.missed);
+        for (_, missed) in since_the_load {
             match missed {
-                Missed::Deleted(id) => page.retain(|message| message.id != *id),
+                Missed::Deleted(id) => {
+                    page.retain(|message| message.id != *id);
+                    self.targets.delete(channel_id, *id, events);
+                }
+                Missed::Reacted(id, change) => {
+                    let Ok(index) = Window::position(&page, *id) else {
+                        continue;
+                    };
+                    // A copy of this session counted every reaction since; the page may or may
+                    // not have this one.
+                    let live = [&window.messages, &window.held]
+                        .into_iter()
+                        .find_map(|copies| {
+                            let index = Window::position(copies, *id).ok()?;
+                            copies.get(index)
+                        })
+                        .filter(|_| window.unchecked_through.is_none_or(|through| *id > through));
+                    match live {
+                        Some(live) if live.reactions != page[index].reactions => {
+                            page[index] = Arc::new(Message {
+                                reactions: live.reactions.clone(),
+                                ..(*page[index]).clone()
+                            });
+                        }
+                        Some(_) => {}
+                        None => {
+                            react(&mut page[index], std::slice::from_ref(change));
+                        }
+                    }
+                }
                 Missed::Updated(update) => {
+                    self.targets.update(
+                        update,
+                        &mut |user| intern(user, users, &window.messages),
+                        events,
+                    );
                     let Ok(index) = Window::position(&page, update.id) else {
                         continue;
                     };
-                    let page_is_newer =
-                        match (update.edited_timestamp, page[index].edited_timestamp) {
-                            (Some(Some(edit)), Some(shown)) => shown > edit,
-                            _ => false,
-                        };
-                    if !page_is_newer {
+                    if !edit_is_newer(page[index].edited_timestamp, update) {
                         page[index] =
                             Arc::new(page[index].patch((**update).clone(), &mut |user| {
                                 intern(user, users, &window.messages)
@@ -992,26 +1381,28 @@ impl Windows {
             }
         }
         window.forget_missed();
+        let mut reconciled_deleted = Vec::new();
+        let mut applied_page = true;
         match ticket.kind {
             LoadKind::Older => {
-                window.merge(
+                touched.extend(window.merge(
                     channel_id,
                     page,
                     End::Older,
                     reached_end,
                     window_limit,
                     events,
-                );
+                ));
             }
             LoadKind::Newer => {
-                window.merge(
+                touched.extend(window.merge(
                     channel_id,
                     page,
                     End::Newer,
                     reached_end,
                     window_limit,
                     events,
-                );
+                ));
                 // Older parts of a stale window aren't re-checked, like the official client.
                 window.stale &= !reached_end;
                 if reached_end {
@@ -1019,26 +1410,38 @@ impl Windows {
                 }
             }
             LoadKind::Latest if window.appends_live() => {
-                window.merge(
+                let first = page.first().map(|message| message.id);
+                touched.extend(window.merge(
                     channel_id,
                     page,
                     End::Older,
                     reached_end,
                     window_limit,
                     events,
-                );
+                ));
                 window.present_through = window.present_through.max(through);
+                window.checked_from(first);
             }
-            LoadKind::Refresh if !window.stale => {}
+            LoadKind::Refresh if !window.stale => {
+                applied_page = false;
+            }
             LoadKind::Latest | LoadKind::Refresh if window.stale && window.reaches(&page) => {
                 let first = page.first().map(|message| message.id);
-                window.reconcile(channel_id, page, reached_end, window_limit, events);
+                let (deleted, loosened) =
+                    window.reconcile(channel_id, page, reached_end, window_limit, events);
+                touched.extend(loosened);
+                for &id in &deleted {
+                    self.targets.delete(channel_id, id, events);
+                }
+                reconciled_deleted = deleted;
                 window.present_through = window.present_through.max(through);
                 if window.from_disk {
-                    window.drop_before(first, channel_id, events);
+                    touched.extend(window.drop_before(first, channel_id, events));
                 }
+                window.checked_from(first);
             }
             LoadKind::Refresh => {
+                applied_page = false;
                 window.latest = false;
                 events.push(StoreEvent::MessagesStale { channel_id });
             }
@@ -1052,13 +1455,24 @@ impl Windows {
                     window.latest = false;
                     events.push(StoreEvent::MessagesStale { channel_id });
                 }
-                window.release_or_drop_held(channel_id, window_limit, events);
-                return PageOutcome::Overtaken;
+                touched.extend(window.release_or_drop_held(channel_id, window_limit, events));
+                self.announce_starter(channel_id, &starter, events);
+                for target_channel in touched {
+                    self.loosen_targets(target_channel);
+                }
+                return (PageOutcome::Overtaken, Vec::new());
             }
             LoadKind::Latest | LoadKind::Around(_) => {
                 if !window.messages.is_empty() {
                     events.push(StoreEvent::MessagesCleared { channel_id });
                 }
+                touched.extend(
+                    window
+                        .messages
+                        .iter()
+                        .chain(&window.held)
+                        .filter_map(|message| message.replied_to().map(|(ch, _)| ch)),
+                );
                 let at_present = ticket.kind == LoadKind::Latest;
                 let held = std::mem::take(&mut window.held);
                 let held_deleted = window.held_deleted;
@@ -1074,6 +1488,8 @@ impl Windows {
                     outbox,
                     placing: window.placing,
                     around_placing: window.around_placing,
+                    stale_epoch: window.stale_epoch,
+                    viewed_at: window.viewed_at,
                     ..Window::default()
                 };
                 let mut added = Added::default();
@@ -1095,17 +1511,26 @@ impl Windows {
                     }
                 }
                 added.push(channel_id, events);
-                window.trim(channel_id, window_limit, End::Older, events);
+                touched.extend(window.trim(channel_id, window_limit, End::Older, events));
             }
         }
-        window.filled = true;
-        window.from_disk = false;
-        window.release_or_drop_held(channel_id, window_limit, events);
+        if applied_page {
+            window.filled = true;
+        }
+        if !window.stale {
+            window.from_disk = false;
+        }
+        touched.extend(window.release_or_drop_held(channel_id, window_limit, events));
         // A refresh that found nothing new sends no other event.
         if was_stale && !window.stale {
             events.push(StoreEvent::MessagesRefreshed { channel_id });
         }
-        PageOutcome::Applied
+        self.announce_starter(channel_id, &starter, events);
+        touched.insert(channel_id);
+        for target_channel in touched {
+            self.loosen_targets(target_channel);
+        }
+        (PageOutcome::Applied, reconciled_deleted)
     }
 
     // Escape or a mark as read, where no Latest load runs to drop the page.
@@ -1120,14 +1545,16 @@ impl Windows {
     pub(crate) fn fill_from_cache(
         &mut self,
         ticket: LoadTicket,
-        messages: Vec<Arc<Message>>,
+        cached: CachedMessages,
         events: &mut Vec<StoreEvent>,
     ) {
+        let CachedMessages { messages, targets } = cached;
         let channel_id = ticket.channel;
         let Some(window) = self.windows.get_mut(&channel_id).filter(|window| {
             window.generation == ticket.generation
                 && window.loading > 0
                 && window.messages.is_empty()
+                && !window.filled
                 && window.latest
         }) else {
             return;
@@ -1138,10 +1565,24 @@ impl Windows {
         }
         window.messages = messages;
         window.messages.sort_by_key(|message| message.id);
+        let newest = window.messages.last().map(|message| message.id);
+        window.unchecked_through = window.unchecked_through.max(newest);
         window.stale = true;
         window.from_disk = true;
+        // What this session learned since is newer than the file.
+        let mut touched = HashSet::new();
+        for ((channel, id), target) in targets {
+            if self.targets.get(channel, id) == ReplyTarget::NotLoaded {
+                self.targets.set(channel, id, target, None, events);
+                touched.insert(channel);
+            }
+        }
         added.push(channel_id, events);
         events.push(StoreEvent::MessagesStale { channel_id });
+        touched.insert(channel_id);
+        for target_channel in touched {
+            self.loosen_targets(target_channel);
+        }
     }
 
     pub(crate) fn abort_load(&mut self, ticket: LoadTicket, events: &mut Vec<StoreEvent>) {
@@ -1161,39 +1602,97 @@ impl Windows {
         }
         window.holding = window.holding.saturating_sub(1);
         // A stale window that can't be refreshed would hold live messages forever.
-        if window.holding == 0 && window.stale && window.latest {
+        if ticket.stale_epoch == window.stale_epoch
+            && window.holding == 0
+            && window.stale
+            && window.latest
+        {
             window.latest = false;
             events.push(StoreEvent::MessagesStale { channel_id });
         }
-        window.release_or_drop_held(channel_id, limit, events);
+        let loosened = window.release_or_drop_held(channel_id, limit, events);
+        self.loosen_many(loosened);
     }
 
     pub(crate) fn update(
         &mut self,
-        update: MessageUpdate,
+        update: &MessageUpdate,
         users: &HashMap<UserId, Arc<User>>,
         events: &mut Vec<StoreEvent>,
-    ) {
+    ) -> bool {
+        let recent = self
+            .windows
+            .get(&update.channel_id)
+            .map_or(&[][..], |window| window.messages.as_slice());
+        self.targets
+            .update(update, &mut |user| intern(user, users, recent), events);
         let Some(window) = self.windows.get_mut(&update.channel_id) else {
-            return;
+            return false;
         };
-        if window.loading > 0 {
-            window
-                .missed
-                .push(Missed::Updated(Box::new(update.clone())));
-        }
+        window.miss(|| Missed::Updated(Box::new(update.clone())));
         if let Ok(index) = Window::position(&window.messages, update.id) {
             let known = window.messages[index].clone();
-            let next =
-                Arc::new(known.patch(update, &mut |user| intern(user, users, &window.messages)));
+            if edit_is_newer(known.edited_timestamp, update) {
+                return false;
+            }
+            let next = Arc::new(known.patch(update.clone(), &mut |user| {
+                intern(user, users, &window.messages)
+            }));
             if next != known {
                 window.messages[index] = next.clone();
                 events.push(StoreEvent::MessageUpdated(next));
+                return true;
             }
         } else if let Ok(index) = Window::position(&window.held, update.id) {
-            let next =
-                window.held[index].patch(update, &mut |user| Arc::new(User::from_wire(user)));
+            if edit_is_newer(window.held[index].edited_timestamp, update) {
+                return false;
+            }
+            let next = window.held[index]
+                .patch(update.clone(), &mut |user| Arc::new(User::from_wire(user)));
             window.held[index] = Arc::new(next);
+        }
+        false
+    }
+
+    pub(crate) fn react(
+        &mut self,
+        channel_id: ChannelId,
+        id: MessageId,
+        changes: &[ReactionChange],
+        events: &mut Vec<StoreEvent>,
+    ) -> bool {
+        let mut row = false;
+        if let Some(window) = self.windows.get_mut(&channel_id) {
+            if window.loading > 0 {
+                for change in changes {
+                    window.miss(|| Missed::Reacted(id, change.clone()));
+                }
+            }
+            if let Ok(index) = Window::position(&window.messages, id) {
+                row = react(&mut window.messages[index], changes);
+            } else if let Ok(index) = Window::position(&window.held, id) {
+                react(&mut window.held[index], changes);
+            }
+        }
+        if row {
+            events.push(StoreEvent::MessageReactionsChanged {
+                channel_id,
+                message_id: id,
+            });
+        }
+        self.react_to_starters(channel_id, id, changes);
+        row
+    }
+
+    // A starter row shows no reactions, so its copy of the message changes without an event.
+    fn react_to_starters(&mut self, channel: ChannelId, id: MessageId, changes: &[ReactionChange]) {
+        for starter in self.starters.values_mut() {
+            if let Starter::Found(message) = starter
+                && message.channel_id == channel
+                && message.id == id
+            {
+                react(message, changes);
+            }
         }
     }
 
@@ -1203,14 +1702,17 @@ impl Windows {
         id: MessageId,
         events: &mut Vec<StoreEvent>,
     ) {
+        self.targets.delete(channel_id, id, events);
         let Some(window) = self.windows.get_mut(&channel_id) else {
             return;
         };
-        if window.loading > 0 {
-            window.missed.push(Missed::Deleted(id));
-        }
+        window.miss(|| Missed::Deleted(id));
+        let mut loosened = Vec::new();
         if let Ok(index) = Window::position(&window.messages, id) {
-            window.messages.remove(index);
+            let removed = window.messages.remove(index);
+            if let Some((target_channel, _)) = removed.replied_to() {
+                loosened.push(target_channel);
+            }
             if index == window.messages.len() && window.latest && !window.stale {
                 window.present_through = window.present_through.max(Some(id));
             }
@@ -1218,34 +1720,83 @@ impl Windows {
                 channel_id,
                 message_id: id,
             });
-        } else if let Ok(index) = Window::position(&window.held, id) {
-            window.held.remove(index);
+        }
+        if let Ok(index) = Window::position(&window.held, id) {
+            let removed = window.held.remove(index);
+            if let Some((target_channel, _)) = removed.replied_to() {
+                loosened.push(target_channel);
+            }
             window.held_deleted = window.held_deleted.max(Some(id));
+        }
+        loosened.sort_unstable();
+        loosened.dedup();
+        for target_channel in loosened {
+            if !self.windows.contains_key(&target_channel) {
+                self.prune_targets(target_channel);
+            }
         }
     }
 
     pub(crate) fn drop_channel(&mut self, channel: ChannelId) {
-        self.starters.remove(&channel);
         let generation = self.next_generation();
-        let Some(window) = self.windows.get_mut(&channel) else {
-            return;
-        };
-        // Our unsent messages stay readable and retryable, so a UI can offer their text again.
-        if !window.outbox.is_empty() {
-            let outbox = std::mem::take(&mut window.outbox);
-            *window = Window {
-                generation,
-                outbox,
-                ..Window::default()
-            };
-            return;
+        let mut cross = Vec::new();
+        if let Some(window) = self.windows.get_mut(&channel) {
+            cross.extend(
+                window
+                    .messages
+                    .iter()
+                    .chain(&window.held)
+                    .filter_map(|message| message.replied_to().map(|(ch, _)| ch))
+                    .filter(|ch| *ch != channel),
+            );
+            // Our unsent messages stay readable and retryable, so a UI can offer their text again.
+            if !window.outbox.is_empty() {
+                let outbox = std::mem::take(&mut window.outbox);
+                let viewed_at = window.viewed_at;
+                let stale_epoch = window.stale_epoch;
+                let placing = window.placing;
+                *window = Window {
+                    generation,
+                    outbox,
+                    viewed_at,
+                    stale_epoch,
+                    placing,
+                    ..Window::default()
+                };
+            } else {
+                self.windows.remove(&channel);
+                self.order.retain(|viewed| *viewed != channel);
+            }
         }
-        self.windows.remove(&channel);
-        self.order.retain(|viewed| *viewed != channel);
+        self.drop_starter(channel);
+        self.targets.drop_channel(channel);
+        cross.sort_unstable();
+        cross.dedup();
+        for target_channel in cross {
+            self.loosen_targets(target_channel);
+        }
     }
 
     pub(crate) fn channels(&self) -> impl Iterator<Item = ChannelId> + '_ {
         self.windows.keys().copied()
+    }
+
+    pub(crate) fn is_stale(&self, channel: ChannelId) -> bool {
+        self.windows
+            .get(&channel)
+            .is_some_and(|window| window.stale)
+    }
+
+    pub(crate) fn at_present(&self, channel: ChannelId) -> bool {
+        self.windows
+            .get(&channel)
+            .is_some_and(|window| window.latest && !window.stale)
+    }
+
+    pub(crate) fn is_checked(&self, channel: ChannelId, id: MessageId) -> bool {
+        self.windows.get(&channel).is_some_and(|window| {
+            !window.stale && window.unchecked_through.is_none_or(|through| id > through)
+        })
     }
 
     pub(crate) fn stale_channels(&self) -> Vec<ChannelId> {
@@ -1260,14 +1811,45 @@ impl Windows {
     }
 
     pub(crate) fn mark_stale(&mut self, events: &mut Vec<StoreEvent>) {
+        self.mark_stale_windows(true, events);
+    }
+
+    pub(crate) fn mark_loaded_stale(&mut self, events: &mut Vec<StoreEvent>) {
+        self.mark_stale_windows(false, events);
+    }
+
+    fn mark_stale_windows(&mut self, include_empty: bool, events: &mut Vec<StoreEvent>) {
         let mut channels: Vec<ChannelId> = self.windows.keys().copied().collect();
         channels.sort_unstable();
         for channel_id in channels {
             if let Some(window) = self.windows.get_mut(&channel_id) {
+                if !include_empty
+                    && window.messages.is_empty()
+                    && window.held.is_empty()
+                    && !window.filled
+                {
+                    continue;
+                }
+                let newest = [&window.messages, &window.held]
+                    .into_iter()
+                    .filter_map(|copies| copies.last())
+                    .map(|message| message.id)
+                    .max();
+                window.unchecked_through = window.unchecked_through.max(newest);
                 window.stale = true;
+                window.stale_epoch += 1;
                 events.push(StoreEvent::MessagesStale { channel_id });
             }
         }
+    }
+}
+
+pub(crate) fn edit_is_newer(shown: Option<model::Timestamp>, update: &MessageUpdate) -> bool {
+    match (update.edited_timestamp, shown) {
+        (Some(Some(edit)), Some(shown)) => shown > edit,
+        // Edits only move forward: an update of an unedited message is older.
+        (Some(None), Some(_)) => true,
+        _ => false,
     }
 }
 
@@ -1292,5 +1874,7 @@ fn intern(
         .unwrap_or_else(|| Arc::new(user))
 }
 
+#[cfg(test)]
+mod proptests;
 #[cfg(test)]
 mod tests;

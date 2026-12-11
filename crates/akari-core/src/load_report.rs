@@ -43,6 +43,7 @@ pub enum PageOutcome {
     /// Dropped for a later-placed request: an `Around` page for a `Latest`, `Around` or
     /// supersede; a `Latest` page that would replace the window for an `Around`.
     Overtaken,
-    /// Dropped: the window was replaced, or the end the page continues from changed, meanwhile.
+    /// Dropped: the window was replaced, or the end the page continues from changed, meanwhile;
+    /// or the page began before a new session and would have reached the present.
     Outdated,
 }

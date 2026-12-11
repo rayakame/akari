@@ -36,11 +36,15 @@ shadow*). A click outside it, Escape,
   the modal. Every mouse event outside the browser goes to the shield, the window server sends
   nothing to the covered window, and a press on the shield closes the browser and goes no further,
   whichever button; the shield shows the arrow and swallows the wheel. Both follow the window's
-  size; entering or leaving full screen, minimizing or closing the window, and the app going to
-  the background close the browser, as do Escape, the X, a row, and another channel or server.
+  size; entering or leaving full screen, minimizing or closing the window and another of the
+  app's windows taking the key (the session's own after ⌘`, a sheet on it, another window) close
+  the browser, as do Escape, the X, a row, and another channel or server. Another app coming
+  forward leaves it open, as Discord's, and the press on the shield that brings Akari back does
+  only that.
   This departs from Discord in two details (D126): both close on the press, any button (Discord's
   popout on the release, its modal on a left click), and the window's buttons and title bar are
-  under the shield while either shows.*
+  under the shield while either shows. A window the browser raised itself (a child, a sheet) or
+  a panel asked over it takes the key without closing it.*
 - **Focus**: both are modal dialogs ("Threads") with a focus lock, and the search field takes the
   focus when they open; Tab and Shift+Tab move only among what's inside. Closing gives the focus
   back to what had it when it opened, if nothing else took it meanwhile; Discord's typing then
@@ -50,7 +54,8 @@ shadow*). A click outside it, Escape,
   it; the Window menu's other commands (Fill, Center, Move & Resize, Zoom, Minimize, full
   screen) act on the session's window with the browser open: the panel hands them on, and the
   browser follows the window, or closes when it's minimized or goes full screen. On closing, the session's window takes
-  the key back and the channel's composer the focus (a Shift+click's split keeps its own). The
+  the key back and the channel's composer the focus (a Shift+click's split keeps its own), unless
+  the browser closed because another window took the key: that one keeps it. The
   channel stays read behind it: the panel's key, clicks and keys count as the window's. VoiceOver
   meets a dialog named "Threads" and starts in the field, or at the title without one.*
 
@@ -180,5 +185,5 @@ group, not a dialog: no focus lock, nothing focused.
 a borderless panel of its own beside the row, attached to the session's window, without a shield
 and never key (the list keeps its hover and the composer its focus); it takes its first click,
 shows the pointing hand over its rows and "See All" (from its own tracking, as a window that's
-never key gets no cursor rects), and goes with the app going to the background or the window
-closing, too.*
+never key gets no cursor rects), and goes with the window closing, too; another app coming
+forward leaves it.*

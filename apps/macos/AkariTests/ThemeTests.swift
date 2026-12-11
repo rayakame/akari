@@ -128,22 +128,24 @@ struct ThemeTests {
     }
 
     @Test
-    func tokensResolveOffTheMainThread() {
+    func tokensResolveOffTheMainThread() async {
         let color = Palette.chat
-        nonisolated(unsafe) var red: CGFloat = -1
 
-        // async: a sync call from the main thread would run the block on the main thread. The
-        // appearance is one no other test resolves, so the provider runs instead of a cache.
-        let done = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async {
-            NSAppearance(named: .accessibilityHighContrastDarkAqua)?
-                .performAsCurrentDrawingAppearance {
-                    red = color.usingColorSpace(.sRGB)?.redComponent ?? -1
-                }
-            done.signal()
+        // Blocking the main actor can deadlock AppKit's appearance setup. No other test resolves
+        // this appearance, so the provider runs instead of a cache.
+        let (red, offMain) = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                let offMain = !Thread.isMainThread
+                var resolved: CGFloat = -1
+                NSAppearance(named: .accessibilityHighContrastDarkAqua)?
+                    .performAsCurrentDrawingAppearance {
+                        resolved = color.usingColorSpace(.sRGB)?.redComponent ?? -1
+                    }
+                continuation.resume(returning: (resolved, offMain))
+            }
         }
-        done.wait()
 
+        #expect(offMain)
         #expect(abs(red - 0x1a / 255.0) < 0.01)
     }
 

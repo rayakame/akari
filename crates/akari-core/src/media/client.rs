@@ -225,10 +225,15 @@ impl MediaClient {
         Fetched::File(written as u64)
     }
 
-    /// Streams `url` into a file beside `destination`, whatever its size and type, and moves it
-    /// into place once it's whole: `destination` is replaced or untouched, never half written,
-    /// also when the future is dropped.
-    pub(crate) async fn save(&self, url: &Url, destination: &Path) -> Result<u64, Saved> {
+    /// Streams `url` into `part`, whatever its size and type, and lands it at `destination` once
+    /// it's whole (`PartFile::land`). Until then `destination` is untouched, also when the future
+    /// is dropped; from then on it lands all the same.
+    pub(crate) async fn save(
+        &self,
+        url: &Url,
+        part: PartFile,
+        destination: &Path,
+    ) -> Result<u64, Saved> {
         if !self.hosts.allows(url) {
             return Err(Saved::Refused);
         }
@@ -247,10 +252,15 @@ impl MediaClient {
             }
             status => return Err(Saved::Status(status)),
         }
-        let part = PartFile::beside(destination);
-        let mut file = tokio::fs::File::create(part.path())
-            .await
-            .map_err(|_| Saved::Io)?;
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        let mut file = match options.open(part.path()).await {
+            Ok(file) => file,
+            Err(_) => {
+                part.keep();
+                return Err(Saved::Io);
+            }
+        };
         let mut written = 0_u64;
         while let Some(chunk) = response.chunk().await.map_err(|_| Saved::Network)? {
             file.write_all(&chunk).await.map_err(|_| Saved::Io)?;
@@ -258,12 +268,10 @@ impl MediaClient {
         }
         file.flush().await.map_err(|_| Saved::Io)?;
         drop(file);
-        match tokio::fs::rename(part.path(), destination).await {
-            Ok(()) => {
-                part.keep();
-                Ok(written)
-            }
-            Err(_) => Err(Saved::Io),
+        let destination = destination.to_path_buf();
+        match tokio::task::spawn_blocking(move || part.land(&destination)).await {
+            Ok(Ok(())) => Ok(written),
+            _ => Err(Saved::Io),
         }
     }
 }
@@ -470,5 +478,72 @@ mod tests {
         let (now, most) = *running.lock().unwrap();
         assert_eq!(now, 0);
         assert!((1..=3).contains(&most), "{most}");
+    }
+
+    // A media client for a server that has one file.
+    async fn serving_a_file() -> (wiremock::MockServer, MediaClient, Url) {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/attachments/1/2/file.bin"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"downloaded".as_slice()))
+            .mount(&server)
+            .await;
+        let base = Url::parse(&server.uri()).unwrap();
+        let media = MediaClient {
+            http: reqwest::Client::new(),
+            hosts: Hosts::new(base.clone(), base.clone()),
+            permits: Permits::new(IN_FLIGHT),
+            saves: Permits::new(SAVES_IN_FLIGHT),
+            pauses: Mutex::new(HashMap::new()),
+        };
+        let url = base.join("/attachments/1/2/file.bin").unwrap();
+        (server, media, url)
+    }
+
+    #[tokio::test]
+    async fn save_refuses_preexisting_part_file() {
+        use crate::cache::tests::TempDir;
+
+        let (_server, media, url) = serving_a_file().await;
+        let dir = TempDir::new();
+        let part_path = dir.path().join("existing.part");
+        std::fs::write(&part_path, b"pre-existing").unwrap();
+        let destination = dir.path().join("out.bin");
+
+        let result = media
+            .save(&url, PartFile::new(part_path.clone()), &destination)
+            .await;
+
+        assert_eq!(result, Err(Saved::Io));
+        assert!(!destination.exists());
+        assert_eq!(std::fs::read(&part_path).unwrap(), b"pre-existing");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_saved_file_gets_the_usual_permissions() {
+        use crate::cache::tests::TempDir;
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_server, media, url) = serving_a_file().await;
+        let dir = TempDir::new();
+        let destination = dir.path().join("out.bin");
+        let usual = dir.path().join("usual.bin");
+        std::fs::File::create(&usual).unwrap();
+
+        let result = media
+            .save(
+                &url,
+                PartFile::new(dir.path().join("out.part")),
+                &destination,
+            )
+            .await;
+
+        assert_eq!(result, Ok(10));
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&destination), mode(&usual));
     }
 }

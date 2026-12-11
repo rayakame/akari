@@ -28,6 +28,8 @@ nonisolated final class FakeBrowserStore: @unchecked Sendable {
     var threadSlowmode: Slowmode?
     /// Ray's "hello" says it `longFirstLine` times, a line each.
     var longFirstLine = 1
+    /// Ray's "hello"s run on in one paragraph.
+    var firstLineWraps = false
     /// Ray's first line ends in a custom emoji.
     var firstLineEmoji = false
     private(set) var account: BrowserAccount?
@@ -37,7 +39,7 @@ nonisolated final class FakeBrowserStore: @unchecked Sendable {
         let store = BrowserStore(
             empty: empty, extra: extra, more: more, lines: lines, creation: creation,
             threadSlowmode: threadSlowmode, longFirstLine: longFirstLine,
-            firstLineEmoji: firstLineEmoji)
+            firstLineWraps: firstLineWraps, firstLineEmoji: firstLineEmoji)
         let account = BrowserAccount(store: store, holdsLoads: holdsLoads)
         self.account = account
         let session = SessionModel(
@@ -121,6 +123,7 @@ nonisolated final class BrowserStore: Store, @unchecked Sendable {
     private let creation: ThreadCreation
     private let slowmode: Slowmode?
     private let longFirstLine: Int
+    private let firstLineWraps: Bool
     private let firstLineEmoji: Bool
     private let channelsById: [ChannelId: Channel]
     private let joined: [ChannelId]
@@ -131,9 +134,11 @@ nonisolated final class BrowserStore: Store, @unchecked Sendable {
     init(
         empty: Bool, extra: Int = 0, more: Bool = false, lines: Bool = false,
         creation: ThreadCreation = ThreadCreation(public: false, private: false),
-        threadSlowmode: Slowmode? = nil, longFirstLine: Int = 1, firstLineEmoji: Bool = false
+        threadSlowmode: Slowmode? = nil, longFirstLine: Int = 1, firstLineWraps: Bool = false,
+        firstLineEmoji: Bool = false
     ) {
         self.longFirstLine = longFirstLine
+        self.firstLineWraps = firstLineWraps
         self.firstLineEmoji = firstLineEmoji
         self.empty = empty
         self.more = more
@@ -253,7 +258,8 @@ nonisolated final class BrowserStore: Store, @unchecked Sendable {
                 case 0:
                     (
                         FakeBrowserStore.ray, .default,
-                        Array(repeating: "hello", count: longFirstLine).joined(separator: "\n")
+                        Array(repeating: "hello", count: longFirstLine)
+                            .joined(separator: firstLineWraps ? " " : "\n")
                             + (firstLineEmoji ? " <:pog:5>" : "")
                     )
                 case 1: (FakeBrowserStore.ray, .threadCreated, "b1")

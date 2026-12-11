@@ -437,11 +437,11 @@ impl Shared {
             // when the page failed, e.g. offline.
             Some(cache) => {
                 let fill = async {
-                    if let Some(messages) = cache.read_window(channel).await
-                        && !messages.is_empty()
+                    if let Some(cached) = cache.read_window(channel).await
+                        && !cached.messages.is_empty()
                     {
-                        self.prepare(messages.clone(), &mut prepared).await;
-                        self.store.fill_from_cache(ticket, messages);
+                        self.prepare(cached.messages.clone(), &mut prepared).await;
+                        self.store.fill_from_cache(ticket, cached);
                     }
                 };
                 let mut request = std::pin::pin!(request);
@@ -1120,7 +1120,11 @@ impl Shared {
                 self.deliver(channel, pending, content),
             );
             if let Err(err) = jumped {
-                tracing::debug!(error = %err, "couldn't jump to the present before sending");
+                tracing::debug!(
+                    channel_id = channel.get(),
+                    error = err.kind(),
+                    "couldn't jump to the present before sending",
+                );
             }
             return delivered;
         }
@@ -1955,8 +1959,9 @@ impl Account {
         self.shared.images.original_url(key).await
     }
 
-    /// Writes the original to `destination`, whatever its size; returns its bytes. Nothing is
-    /// left at `destination` when it fails.
+    /// Writes the original to `destination`, whatever its size; returns its bytes. A failure or a
+    /// cancel before the original is whole leaves `destination` as it was. Then it replaces it in
+    /// one step, or, on another volume, is copied over it: a copy that fails leaves nothing there.
     pub async fn save_original(
         &self,
         key: &ImageKey,
@@ -2079,6 +2084,8 @@ async fn pump(mut finish: Finish) {
                         let subscriptions = shared.clone();
                         tokio::spawn(async move { subscriptions.resubscribe().await });
                         shared.ask_forum_unreads();
+                        // The open forum's first messages are asked for again.
+                        shared.previews.wake();
                     }
                     Err(_) => break Some(Arc::new(GatewayError::Stopped)),
                 }

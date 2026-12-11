@@ -208,6 +208,38 @@ struct MessageListModelTests {
         #expect(model.atPresent)
     }
 
+    // A page that replaces the window names no row of it: one it already had comes anew too.
+    @Test
+    func aReplacedWindowsRowsAreReadAnew() {
+        shown(window([1, 2, 3], latest: false, stale: true))
+        let model = loaded()
+
+        store.update { $0.show(message(2, content: "edited meanwhile")) }
+        shown(window([2, 3, 4], latest: false))
+        model.apply(
+            EventBatch([
+                .messagesCleared(channelId: here),
+                .messagesLoaded(channelId: here, first: id(2), last: id(4)),
+                .messagesRefreshed(channelId: here),
+            ]))
+
+        #expect(!model.isStale)
+        #expect(
+            model.rows.map(\.message.content) == ["edited meanwhile", "message 3", "message 4"])
+    }
+
+    // The latest page reconciles a stale window and names each row it changes.
+    @Test
+    func aPageThatKeepsTheWindowReadsOnlyItsNewRows() async {
+        shown(window([2, 3], stale: true))
+        let model = loaded()
+        account.windowAfterLoad.withLock { $0 = window([2, 3, 4]) }
+
+        await model.open()
+
+        #expect(messageReads == [.window(here), .messages(here, [id(4)])])
+    }
+
     @Test
     func rowsArriveWithTheLoad() async {
         let model = loaded()

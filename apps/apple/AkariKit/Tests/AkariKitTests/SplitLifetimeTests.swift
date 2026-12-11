@@ -364,4 +364,145 @@ extension SplitViewTests {
         #expect(threadRequests(31) == 0, "READY listed it")
         session.close()
     }
+
+    @Test
+    func aRememberedSplitIsRecheckedAfterReconnectReady() async {
+        world()
+        account.fetchedThreads.withLock { $0[id(31)] = unjoined(31, name: "t1") }
+        let session = relaunched(splits: [id(11): split(31)])
+
+        await ready()
+        await finished(session.splitFetch)
+        #expect(threadRequests(31) == 1)
+
+        subscription.send(.ready)
+        await subscription.batches.pulled(3)
+        await finished(session.splitFetch)
+        #expect(threadRequests(31) == 2)
+        session.close()
+    }
+
+    @Test
+    func aSplitWhoseParentChannelWasDeletedWhileDisconnectedIsForgottenAtReady() async {
+        world(joined: true, listed: true)
+        let session = relaunched(splits: [id(11): split(31), id(12): split(34)])
+
+        store.update { state in
+            state.channels[id(12)] = nil
+            state.channelLists[id(1)] = [id(11)]
+        }
+        session.apply(
+            EventBatch([.ready, .channelRemoved(channelId: id(12), guildId: id(1))]))
+
+        #expect(memory.splits(of: id(1)) == [id(11): split(31)])
+        session.close()
+    }
+
+    @Test
+    func anArchivedJoinedSplitIsCheckedAtReady() async {
+        world(joined: true, listed: false)
+        var archived = thread(31, in: 11, name: "t1")
+        archived.thread?.archived = true
+        store.update { state in
+            state.channels[id(31)] = archived
+        }
+        account.fetchedThreads.withLock { $0[id(31)] = archived }
+        let session = relaunched(splits: [id(11): split(31)])
+
+        await ready()
+        await finished(session.splitFetch)
+
+        #expect(store.log.calls.contains(.checkThread(id(11), id(31))))
+        #expect(session.split?.channelId == id(31))
+        session.close()
+    }
+
+    @Test
+    func aFullViewPrivateThreadClosesWhenTheUserLosesItsMembership() async {
+        let session = inChannel11(joined: true, listed: true)
+        store.update { state in
+            state.channels[id(31)]?.thread?.private = true
+            state.permissions[id(31)] = [.viewChannel, .sendMessages]
+        }
+        session.open(channel: id(31))
+        #expect(session.messages?.channelId == id(31))
+
+        store.update { state in
+            state.channels[id(31)]?.thread?.joined = false
+            state.channelLists[id(1)] = [id(11), id(12)]
+        }
+        subscription.send(.channelUpdated(channelId: id(31), guildId: id(1)))
+        await subscription.batches.pulled(2)
+
+        #expect(session.messages?.channelId == id(11))
+        session.close()
+    }
+
+    @Test
+    func aModeratorKeepsAFullViewPrivateThreadWithoutMembership() async {
+        let session = inChannel11(joined: true, listed: true)
+        store.update { state in
+            state.channels[id(31)]?.thread?.private = true
+            state.permissions[id(31)] = [.viewChannel, .manageThreads]
+        }
+        session.open(channel: id(31))
+        #expect(session.messages?.channelId == id(31))
+
+        store.update { state in
+            state.channels[id(31)]?.thread?.joined = false
+            state.channelLists[id(1)] = [id(11), id(12)]
+        }
+        subscription.send(.channelUpdated(channelId: id(31), guildId: id(1)))
+        await subscription.batches.pulled(2)
+
+        #expect(session.messages?.channelId == id(31))
+        session.close()
+    }
+
+    // Private thread 33 under channel 12, joined and open full width.
+    func inPrivateThread33() -> SessionModel {
+        let session = self.inChannel11()
+        var thread33 = thread(33, in: 12, name: "t3")
+        thread33.thread?.private = true
+        thread33.thread?.joined = true
+        store.update { state in
+            state.channels[id(33)] = thread33
+            state.windows[id(33)] = window([6])
+            state.show(message(6, in: 33))
+            state.permissions[id(33)] = [.viewChannel, .sendMessages]
+        }
+        session.open(channel: id(33))
+        return session
+    }
+
+    func loseThread33(listing channels: [ChannelId]) async {
+        store.update { state in
+            state.channels[id(33)]?.thread?.joined = false
+            state.channelLists[id(1)] = channels
+        }
+        subscription.send(.channelUpdated(channelId: id(33), guildId: id(1)))
+        await subscription.batches.pulled(2)
+    }
+
+    // Discord's SelectedChannelStore moves to the parent of a thread the user can't view.
+    @Test
+    func aPrivateThreadTheUserLosesGivesWayToItsParent() async {
+        let session = self.inPrivateThread33()
+        #expect(session.messages?.channelId == id(33))
+
+        await self.loseThread33(listing: [id(11), id(12)])
+
+        #expect(session.messages?.channelId == id(12))
+        session.close()
+    }
+
+    @Test
+    func aPrivateThreadLostWithItsParentGivesWayToTheServersFirstChannel() async {
+        let session = self.inPrivateThread33()
+
+        await self.loseThread33(listing: [id(11)])
+
+        #expect(session.messages?.channelId == id(11))
+        session.close()
+    }
 }

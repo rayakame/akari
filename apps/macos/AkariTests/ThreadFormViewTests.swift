@@ -610,10 +610,13 @@ struct ThreadFormKeysTests {
 @MainActor
 struct ThreadFormPreviewTests {
     // Ray's long message from #new as the source, in a 500-point window less the title bar.
-    func rendered(lines: Int, height: CGFloat = 468, emoji: Bool = false) throws -> (SessionModel, ThreadFormModel, NSHostingView<some View>, NSWindow) {
+    func rendered(
+        lines: Int, height: CGFloat = 468, emoji: Bool = false, wraps: Bool = false
+    ) throws -> (SessionModel, ThreadFormModel, NSHostingView<some View>, NSWindow) {
         let fakes = FakeBrowserStore()
         fakes.lines = true
         fakes.firstLineEmoji = emoji
+        fakes.firstLineWraps = wraps
         fakes.creation = ThreadCreation(public: true, private: true)
         fakes.longFirstLine = lines
         let session = fakes.session()
@@ -641,6 +644,24 @@ struct ThreadFormPreviewTests {
 
         #expect(host.bounds.contains(frame), "\(frame) in \(host.bounds)")
         #expect(frame.minY > 49 && frame.maxY < host.bounds.height - 64)
+    }
+
+    // A legacy scroller (a mouse, or CI's Macs) takes a gutter, so the text wraps narrower.
+    @Test
+    func thePreviewFitsItsTextBesideALegacyScroller() throws {
+        let (_, form, host, window) = try rendered(lines: 300, wraps: true)
+        defer { window.close() }
+        let preview = try #require(SessionScreenTests().views(MessagePreviewView.self, in: host).first)
+        try #require(preview.enclosingScrollView).scrollerStyle = .legacy
+        // SwiftUI reads the gutter again only when the scroll view comes back to a window.
+        window.contentView = NSView()
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let source = try #require(form.source)
+        let width = preview.frame.width
+
+        #expect(width < host.bounds.width)
+        #expect(abs(preview.frame.height - MessagePreview.height(of: source, width: width)) < 1)
     }
 
     @Test
@@ -708,5 +729,60 @@ struct ThreadFormPreviewTests {
         MessagePreview.configure(cell, with: message, now: Date())
         #expect(cell.embeds?.isHidden == false)
         #expect(cell.embeds?.views.first?.tiles.first?.isHidden == false)
+    }
+
+    @Test
+    func typingInTheFormDoesNotReconfigureItsPreview() throws {
+        func emojiAttachment(in preview: MessagePreviewView) throws -> NSTextAttachment {
+            let text = try #require(
+                SessionScreenTests().views(MessageTextView.self, in: preview).first { !$0.string.isEmpty })
+            let storage = try #require(text.textStorage)
+            var found: NSTextAttachment?
+            storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) {
+                value, _, stop in
+                if let attachment = value as? NSTextAttachment {
+                    found = attachment
+                    stop.pointee = true
+                }
+            }
+            return try #require(found)
+        }
+
+        let (session, form, host, window) = try rendered(lines: 1, emoji: true)
+        defer { window.close() }
+        let preview = try #require(SessionScreenTests().views(MessagePreviewView.self, in: host).first)
+        let initial = try emojiAttachment(in: preview)
+
+        form.name = "topic"
+        host.layoutSubtreeIfNeeded()
+        #expect(
+            try emojiAttachment(in: preview) === initial,
+            "typing the thread name should not reconfigure the preview")
+
+        let wideHeight = preview.frame.height
+        window.setContentSize(NSSize(width: 240, height: 468))
+        host.frame = NSRect(x: 0, y: 0, width: 240, height: 468)
+        host.layoutSubtreeIfNeeded()
+        #expect(preview.frame.height >= wideHeight)
+        #expect(try emojiAttachment(in: preview) === initial)
+
+        let cache = ImageCache(source: FakeImageSource.stalling())
+        let boxed = NSHostingView(
+            rootView: ThreadFormView(form: form, session: session).frame(width: 480, height: 468)
+                .environment(\.imageCache, cache))
+        window.setContentSize(NSSize(width: 480, height: 468))
+        window.contentView = boxed
+        boxed.layoutSubtreeIfNeeded()
+        let swapped = try #require(SessionScreenTests().views(MessagePreviewView.self, in: boxed).first)
+        #expect(swapped.cell.images === cache)
+        let beforeSwap = try emojiAttachment(in: swapped)
+        let nextCache = ImageCache(source: FakeImageSource.stalling())
+        boxed.rootView = ThreadFormView(form: form, session: session).frame(width: 480, height: 468)
+            .environment(\.imageCache, nextCache)
+        boxed.layoutSubtreeIfNeeded()
+        #expect(swapped.cell.images === nextCache)
+        #expect(
+            try emojiAttachment(in: swapped) !== beforeSwap,
+            "a new image cache must reconfigure the preview")
     }
 }

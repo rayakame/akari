@@ -1108,6 +1108,28 @@ final class AttachmentDownloadTests {
         #expect(view.tiles.first?.download.isHidden == true)
     }
 
+    // Download asks where with the system's save panel over the window: a sandboxed app gets it
+    // only with the user-selected files entitlement. Cancelled, nothing is saved.
+    @Test(.tags(.onScreen), .enabled(if: TestWindow.screenTests))
+    func downloadShowsTheSavePanelOverTheWindow() async throws {
+        list.controller.chooseSaveURL = nil
+        list.window.orderFrontRegardless()
+        show([file(9, "notes.pdf")])
+        let row = try #require(try attachments().files.first)
+
+        row.download.performClick(nil)
+
+        for _ in 0..<100 where list.window.attachedSheet == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let sheet = try #require(list.window.attachedSheet as? NSSavePanel, "the save panel")
+        #expect(sheet.nameFieldStringValue == "notes.pdf")
+        list.window.endSheet(sheet, returnCode: .cancel)
+        try await eventually { self.list.window.attachedSheet == nil }
+        #expect(actions.saveAttempts == 0)
+        list.window.orderOut(nil)
+    }
+
     // A save that fails once its window has gone says nothing there.
     @Test
     func aFailedSaveAfterTheWindowClosedShowsNoAlert() async throws {
@@ -1381,6 +1403,46 @@ struct AttachmentDrawingTests {
         #expect(abs(inside.redComponent - expected.redComponent) < 0.02, "\(inside) \(expected)")
         let corner = try #require(rep.colorAt(x: 0, y: 0))
         #expect(corner.alphaComponent < 0.5, "rounded")
+    }
+
+    // MessageListBridge.openMedia only opens http/https URLs and drops file/javascript schemes.
+    @Test
+    func bridgeOpenMediaRejectsNonHttpSchemes() async throws {
+        let account = FormattedAccount(contents: ["test"])
+        let channel = ChannelId(rawValue: 1001)
+        let message = MessageId(rawValue: 1)
+        let fileKey = ImageKey.attachment(channelId: channel, messageId: message, attachmentId: AttachmentId(rawValue: 1))
+        let scriptKey = ImageKey.attachment(channelId: channel, messageId: message, attachmentId: AttachmentId(rawValue: 2))
+        let httpKey = ImageKey.attachment(channelId: channel, messageId: message, attachmentId: AttachmentId(rawValue: 3))
+        let httpsKey = ImageKey.attachment(channelId: channel, messageId: message, attachmentId: AttachmentId(rawValue: 4))
+        account.links.withLock {
+            $0[fileKey] = "file:///etc/passwd"
+            $0[scriptKey] = "javascript:alert(1)"
+            $0[httpKey] = "http://example.com/a.zip"
+            $0[httpsKey] = "HTTPS://cdn.discordapp.com/attachments/1001/1/b.zip"
+        }
+        let session = SessionScreenTests().formattedSession(account)
+        let messages = try #require(session.messages)
+        var opened: [URL] = []
+        let bridge = MessageListBridge(
+            messages: messages, link: MessageTableLink(),
+            links: LinkFollower(trusted: session.trustedLinks()), go: { _ in },
+            markServerRead: {})
+        bridge.openURL = { opened.append($0) }
+
+        bridge.openMedia(fileKey)
+        bridge.openMedia(scriptKey)
+        bridge.openMedia(httpKey)
+        bridge.openMedia(httpsKey)
+
+        try await eventually { opened.count == 2 && account.linkLookups.withLock { $0 } == 4 }
+        // Let any blocked tasks finish on the main actor before asserting.
+        await Task.yield()
+        #expect(
+            Set(opened.map(\.absoluteString)) == [
+                "http://example.com/a.zip",
+                "HTTPS://cdn.discordapp.com/attachments/1001/1/b.zip",
+            ])
     }
 }
 

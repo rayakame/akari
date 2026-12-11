@@ -109,7 +109,8 @@ impl DiskTier {
         }
     }
 
-    /// Where downloads are written before `insert`; the caller creates it.
+    /// Where downloads are written before `insert`, and saves before they land; the caller
+    /// creates it.
     pub(crate) fn temporary(&self) -> &Path {
         &self.temporary
     }

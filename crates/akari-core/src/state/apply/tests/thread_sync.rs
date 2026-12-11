@@ -374,6 +374,71 @@ fn an_empty_newest_page_leaves_no_latest_and_no_count() {
     assert_eq!(count, Some(0));
 }
 
+#[test]
+fn a_starter_only_newest_page_clears_stale_latest_and_count() {
+    let mut state = ready_state();
+    synced_with_latest(&mut state);
+    let mut starter = in_thread(SYNCED, SYNCED, "");
+    starter["type"] = 21.into();
+
+    let mut events = Vec::new();
+    let ticket = state
+        .begin_load(Snowflake::new(SYNCED), LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    let page = vec![serde_json::from_value(starter).unwrap()];
+    state.finish_load(ticket, page, true, &mut events);
+
+    assert!(state.latest_message(Snowflake::new(SYNCED)).is_none());
+    let count = state
+        .channel(Snowflake::new(SYNCED))
+        .and_then(|channel| channel.thread.as_deref()?.message_count);
+    assert_eq!(count, Some(0));
+}
+
+#[test]
+fn a_detached_refresh_does_not_overwrite_fresher_latest_with_older_window_row() {
+    let mut state = ready_state();
+    apply(&mut state, "THREAD_CREATE", thread_object(SYNCED));
+    load_thread_page(&mut state, &[LATEST]);
+    assert_eq!(
+        latest_content(&state, SYNCED),
+        Some(format!("page {LATEST}"))
+    );
+
+    // Reconnect makes the window stale while a fresher message is known from sync.
+    state.windows.mark_stale(&mut Vec::new());
+    apply(
+        &mut state,
+        "THREAD_LIST_SYNC",
+        sync(
+            Some(&[GENERAL]),
+            &[SYNCED],
+            vec![in_thread(LATEST + 20, SYNCED, "fresher from sync")],
+        ),
+    );
+    assert_eq!(
+        latest_content(&state, SYNCED),
+        Some("fresher from sync".to_owned())
+    );
+
+    // Refresh returns a disjoint page [LATEST + 10..=LATEST + 20], so the window detaches
+    // and keeps its old row [LATEST]. That old row must not overwrite self.latest.
+    let mut events = Vec::new();
+    let refresh = state
+        .begin_load(Snowflake::new(SYNCED), LoadKind::Refresh, 2, &mut events)
+        .unwrap();
+    let page = vec![
+        serde_json::from_value(in_thread(LATEST + 10, SYNCED, "gap")).unwrap(),
+        serde_json::from_value(in_thread(LATEST + 20, SYNCED, "fresher from sync")).unwrap(),
+    ];
+    state.finish_load(refresh, page, false, &mut events);
+
+    assert_eq!(
+        latest_content(&state, SYNCED),
+        Some("fresher from sync".to_owned())
+    );
+}
+
 fn synced_with_latest(state: &mut State) {
     let mut thread = thread_object(SYNCED);
     thread["message_count"] = 4.into();

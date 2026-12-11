@@ -21,7 +21,8 @@ fake IDs.
 - Discord may send an event more than once
   ([consistency](https://docs.discord.food/reference#consistency)). The store applies every
   dispatch idempotently: a repeated MESSAGE_CREATE, CHANNEL_CREATE or GUILD_CREATE replaces
-  what it created the first time.
+  what it created the first time (a message keeps the user's own reactions:
+  [Reactions](#reactions)).
 
 ## Partial updates
 
@@ -59,20 +60,24 @@ Two details:
 | Dispatch | Model | Store |
 |---|---|---|
 | READY_SUPPLEMENTAL | `ReadySupplemental` | See [below](#ready_supplemental) |
-| GUILD_CREATE | `GatewayGuild` | A new or returning guild: `GuildAdded` with its channels, threads and the current user's member. A known guild is replaced: `GuildUpdated`, `CurrentMemberUpdated` and channel events for what changed; a known channel keeps its `last_message_id` if that is newer. An unavailable guild: `GuildUnavailable` |
+| GUILD_CREATE | `GatewayGuild` | A new or returning guild: `GuildAdded` with its channels, threads and the current user's member. A known guild is replaced: `GuildUpdated`, `CurrentMemberUpdated` and channel events for what changed, and `PinsUnreadChanged` for a known channel whose pins dot its pin time moved; a known channel keeps its `last_message_id` if that is newer. An unavailable guild: `GuildUnavailable` |
 | GUILD_UPDATE | `GuildUpdate` | `GuildUpdated` if something changed (including `default_message_notifications`). Roles are replaced only if the update carries them |
 | GUILD_DELETE | `GuildDelete` | With `unavailable`: an outage, `GuildUnavailable`. Without: the user left or was removed, `GuildRemoved`. Both drop the guild's channels, threads, member and message windows |
 | GUILD_ROLE_CREATE, GUILD_ROLE_UPDATE | `GuildRoleEvent` | The role is added or replaced: `GuildUpdated` |
 | GUILD_ROLE_DELETE | `GuildRoleDelete` | `GuildUpdated` |
 | GUILD_MEMBER_UPDATE | `GuildMemberUpdate` | Only for the current user: `CurrentMemberUpdated`. Users also get it for friends and DM partners; those are skipped |
-| CHANNEL_CREATE, THREAD_CREATE | `Channel` | `ChannelAdded`, or `ChannelUpdated` for a known channel. A thread with the user's `member` is joined ([Threads](#threads)). DM recipients go to the user directory (`UserUpdated` if a known one changed). A channel in a guild the store doesn't know is skipped. A known channel keeps its `last_message_id` if that is newer. A thread in a forum or media channel also raises its parent's `last_message_id` to the thread's ID, without an event: a new post is the forum's newest "message" |
-| CHANNEL_UPDATE, THREAD_UPDATE | `ChannelUpdate` | `ChannelUpdated` if something changed. `last_message_id` only moves forward; an older ID or `null` leaves it |
+| CHANNEL_CREATE, THREAD_CREATE | `Channel` | `ChannelAdded`, or `ChannelUpdated` for a known channel. A thread with the user's `member` is joined ([Threads](#threads)). DM recipients go to the user directory (`UserUpdated` if a known one changed). A channel in a guild the store doesn't know is skipped. A known channel keeps its `last_message_id` if that is newer, and its `last_pin_timestamp` if the object has none; `PinsUnreadChanged` if the object's moved the pins dot. A thread in a forum or media channel also raises its parent's `last_message_id` to the thread's ID, without an event: a new post is the forum's newest "message" |
+| CHANNEL_UPDATE, THREAD_UPDATE | `ChannelUpdate` | `ChannelUpdated` if something changed. `last_message_id` only moves forward; an older ID or `null` leaves it. `PinsUnreadChanged` if its `last_pin_timestamp` moved the pins dot |
 | CHANNEL_DELETE, THREAD_DELETE | `ChannelDelete` | `ChannelRemoved`, also for the threads of a deleted channel. CHANNEL_DELETE "will be partial" for private channels and THREAD_DELETE has only `id`, `guild_id`, `parent_id` and `type`, so only those are read |
 | THREAD_MEMBER_UPDATE | `ThreadMemberUpdate` | The user's own thread member: the thread's membership, mute and level are replaced, `ChannelUpdated` ([Threads](#threads)) |
 | THREAD_MEMBERS_UPDATE | `ThreadMembersUpdate` | The user's ID in `added_members` joins the thread, in `removed_member_ids` leaves it: `ChannelUpdated`. Other members and `member_count` are ignored |
 | MESSAGE_CREATE | `Message` | Counts toward the channel's read state first: a message of the current user reads the channel up to it (not a poll result), and others can raise its mention count ([read-states.md](read-states.md)). Added to the channel's window if the channel is viewed and its window reaches the newest message: `MessageInserted`. One whose nonce matches a pending message of ours replaces it: `MessageReplaced` ([messages.md](messages.md#sending)). Then it raises the channel's `last_message_id`: a DM or group DM gets `ChannelUpdated`, after the window's events; a guild channel or thread changes without an event. A message of the current user that isn't the echo of a send that started the channel's slowmode cooldown (one from another device) starts that cooldown ([messages.md](messages.md#slowmode)) |
-| MESSAGE_UPDATE | `MessageUpdate` | Patches a loaded message: `MessageUpdated` |
-| MESSAGE_DELETE, MESSAGE_DELETE_BULK | `MessageDelete`, `MessageDeleteBulk` | `MessageDeleted` for each loaded message |
+| MESSAGE_UPDATE | `MessageUpdate` | Patches a loaded message: `MessageUpdated`. Patches a reply's target, loaded or not: `ReplyTargetChanged` ([messages.md](messages.md#replies)). Not with an edit older than the one shown ([messages.md](messages.md#live-messages)). Reactions stay |
+| MESSAGE_DELETE, MESSAGE_DELETE_BULK | `MessageDelete`, `MessageDeleteBulk` | `MessageDeleted` for each loaded message; a reply's target becomes deleted: `ReplyTargetChanged` |
+| MESSAGE_REACTION_ADD, MESSAGE_REACTION_REMOVE | `MessageReaction` | One user's reaction counts up or down on every copy of the message: `MessageReactionsChanged` for a loaded one ([Reactions](#reactions)) |
+| MESSAGE_REACTION_REMOVE_ALL, MESSAGE_REACTION_REMOVE_EMOJI | `MessageReactionRemoveAll`, `MessageReactionRemoveEmoji` | The message's reactions, or one emoji's, go: `MessageReactionsChanged` |
+| MESSAGE_REACTION_ADD_MANY | `MessageReactionAddMany` | Each listed user's reaction counts as an ADD; one `MessageReactionsChanged` |
+| CHANNEL_PINS_UPDATE, CHANNEL_PINS_ACK | `ChannelPinsUpdate`, `ChannelPinsAck` | The channel's newest pin's time, and the pin time the user acknowledged: `PinsUnreadChanged` when the pins dot changed ([read-states.md](read-states.md#pins)) |
 | USER_UPDATE | `UserUpdate` | `CurrentUserUpdated` |
 | USER_GUILD_SETTINGS_UPDATE | `UserGuildSettings` | A full settings object for one guild (`guild_id: null` for DMs) replaces that entry: `GuildSettingsChanged` if a value changed. `collapsed` isn't read ([user-settings.md](user-settings.md#user-guild-settings)) |
 | USER_SETTINGS_PROTO_UPDATE | `SettingsProtoUpdate` | Type 1 only: the folders change as [user-settings.md](user-settings.md#the-settings-proto) describes, `ServerListChanged` if the server list did. A proto that doesn't decode changes nothing |
@@ -334,6 +339,19 @@ client asks again on the card's next render, without a pause). MESSAGE_CREATE, M
 and MESSAGE_DELETE of a post's first message (its ID is the post's) and the window's message
 with the post's ID keep it current, and MESSAGE_DELETE_BULK.
 
+A page of the post's own messages that has its first message replaces the kept copy with the
+window's (`PostPreviewChanged` if it differs), as the official client's store does [969043]. A
+new session brings nothing of what happened to a first message meanwhile: at a READY the open
+forum's copies stay on their cards and the store asks post-data for them again by itself, the
+newest post first; each answer replaces its copy (`PostPreviewChanged` if it differs). A copy
+whose request fails stays, and is asked for again when its forum asks for it (`open_forum`'s
+first 10), after the 30 s. The copies of a forum that isn't open go at that READY, and a first
+message Discord said is gone isn't asked for again. *Akari:* the official client empties its
+store when a connection opens and its cards load from nothing. While a first message is asked
+for, without a copy or with one from before the session, an edit makes an answer older than it
+be asked for again, and a reaction is kept and put over the answer as over a page
+([Reactions](#reactions)), with the same one too many when Discord built the answer after it.
+
 **Creating a post** (from the client's code, canary 671387, modules 55294, 971389, 406704 and
 691060; not observed: neither the body nor Discord's answer to it has been seen on the wire):
 `Account::create_post(forum, name, tags, content)` sends the official client's one request,
@@ -417,6 +435,99 @@ with each READY, and a post's with the post, however it leaves the store. `PostC
 { forum_id }` says to read them again: when a count changed, or a read post the user opened
 before got a message and now shows "1+".
 
+## Reactions
+
+The shapes are from the code read of canary 671549, not observed; everything but the IDs and
+the emoji falls back to a default when it is missing or in another shape.
+
+- MESSAGE_REACTION_ADD and MESSAGE_REACTION_REMOVE
+  ([reference](https://docs.discord.food/gateway/gateway-events#message-reaction-add)):
+  `channel_id`, `message_id`, `guild_id` (missing in DMs), `user_id`, `emoji` (`id`, `name`,
+  `animated`), `type` (0 normal, 1 burst: a super reaction; missing counts as 0) and the
+  older `burst` flag. The official client reads `type` and never `burst`; Akari takes either
+  to mean a burst reaction. `member`, `message_author_id` and `burst_colors` aren't read.
+  Types 2 (a poll vote), 3 (a sound) and later ones change nothing, as no pill shows them: the
+  official client drops a sound and every type it doesn't know [225123], and a vote changes
+  only its vote count [383233]. It drops a dispatch without `type` too; *Akari:* that one
+  counts as 0.
+- MESSAGE_REACTION_REMOVE_ALL: `channel_id`, `message_id`, `guild_id`.
+- MESSAGE_REACTION_REMOVE_EMOJI: the same and `emoji`; it takes the emoji's normal and burst
+  reactions at once.
+- MESSAGE_REACTION_ADD_MANY: `channel_id`, `message_id`, `guild_id` and `reactions`, each
+  `{users: [user id], emoji}`; a broken entry or user ID is skipped. It replaces
+  MESSAGE_REACTION_ADD on busy messages for sessions whose Identify names
+  `DEBOUNCE_MESSAGE_REACTIONS` (capability bit 13). Akari's doesn't, so it shouldn't come.
+  Nothing in an item names a type, and the official client applies each as a normal reaction.
+
+An emoji is the same as another when both have the same `id`, or neither has one and the
+`name`s are the same string; the official client compares no other way (no variation selector
+or skin tone is normalized).
+
+**In the store.** A message keeps its reactions (`state::Message::reactions`) as Discord
+listed them: per emoji the normal and the burst count and whether the user is in each (`me`,
+`me_burst`), from `count_details` (without it `count` is the normal count); an entry that counts
+nothing, such as a poll's answers (`count_details.vote`), is left out. `burst_colors` aren't
+kept. The dispatches change them as the official client's message record does [383233]:
+
+- An add for an emoji the message has counts up in place; a new emoji goes to the end.
+- The user's own add changes nothing when their flag is set, their own removal nothing when
+  it is clear: the echo of a click Akari already applied counts once. Other users' events
+  never change the user's flags.
+- A removal never takes a count below zero, and *Akari:* another user's removal never takes it
+  below the user's own reaction (the official client's would, and drops the entry).
+- An emoji whose two counts are both 0 leaves the list; when it comes back it is at the end.
+- In a DM (not a group DM) the other user's add for an emoji they are already counted for
+  changes nothing: they react once.
+- MESSAGE_UPDATE never changes reactions (the official client keeps the record's on every
+  update); a message that arrives whole again (a page, a refresh) replaces them, with
+  `MessageUpdated`.
+- A MESSAGE_CREATE or a send's answer for a message the store already holds (a page was ahead
+  of the gateway, or the answer came before the echo) has no reactions: the copy it replaces
+  (the window's row, a held message, a post's first message) keeps only the user's own, each
+  counted once. The gateway sends everyone else's after the create, and the user's own add
+  finds its flag set. *Akari:* the official client takes the create whole [596344].
+
+They reach every copy of the message the store holds: the window's row, a live message held
+back until its window is refreshed, a thread box's newest message, a forum post's first
+message (`Store::post_preview`) and the message a viewed thread started from. Events only for
+what shows them: `MessageReactionsChanged { channel_id, message_id }` for the window's row,
+`PostPreviewChanged` for a post's first message; nothing for a thread box, whose preview shows
+no reactions, nor for the starter row of a thread started from the message, which shows none
+([message-actions.md](../ui/message-actions.md#a-threads-starter-row)).
+`Store::reactions(channel, message)` reads them alone, so a click doesn't read the message
+again; a starter row's IDs read none.
+
+A reaction that comes while a page of its channel loads is kept and put over the page, like
+edits and deletes. Nothing says whether Discord built the page before or after the reaction,
+and a count, unlike an edit, would be wrong applied twice: where the window already had a copy
+of the message from this session (a row one of this session's pages brought, or a message that
+arrived live, also one held back beside a stale window), that copy counted every reaction since
+and the page's copy takes its reactions; else the reaction is applied to the page's copy, which
+is right when the page was built first and counts one too many, or one too few for a removal,
+when Discord built the page after it: accepted, until the message arrives whole again. The same
+holds for a copy from before the session that no page has read again: a stale window's row, a
+row above the pages that brought a window back to the present or above a refresh's page, and a
+row the disk cache filled in. Each
+kept change is put only over the pages whose load was running when it came, so two loads that
+overlap never apply it twice. A reaction to the message a thread started from, while the thread's page
+loads, isn't replayed onto the copy that page brings.
+
+`akari-cli read` and `tail` print each message's reactions under it (emoji, count, `*` for
+the user's own, the super reactions among them) and what a reply answers, and `tail` prints
+every `MessageReactionsChanged` and `ReplyTargetChanged` of its channel as a line of its own.
+
+## Pins
+
+From the code read of canary 671549, not observed:
+
+- CHANNEL_PINS_UPDATE: `channel_id`, `guild_id` and `last_pin_timestamp`, the channel's newest
+  pin's time (`null`, missing or anything that isn't a timestamp: none). What Discord sends
+  after an unpin isn't known.
+- CHANNEL_PINS_ACK: `channel_id`, `timestamp` (the pin time the user acknowledged) and
+  `version` (the read states' version). Whether the acking session gets it too isn't known.
+- CHANNEL_UPDATE and THREAD_UPDATE carry `last_pin_timestamp` like the channel object: missing
+  is unchanged, `null` none.
+
 ## Large guilds
 
 The reference says the gateway stops "sending non-stateful events for guilds without a
@@ -433,8 +544,9 @@ Identify sends `PASSIVE_GUILD_UPDATE_V2` (bit 14), so guilds without a subscript
 "periodically" instead of CHANNEL_UNREAD_UPDATE, which then comes only for directory
 channels. It carries only what changed: `updated_channels` (each channel's `id`,
 `last_message_id` and `last_pin_timestamp`), voice states and their members. Akari decodes
-`guild_id` and each channel's `id` and `last_message_id`, skipping a channel entry that
-doesn't parse, and the store raises those channels' `last_message_id`.
+`guild_id` and each channel's `id`, `last_message_id` and `last_pin_timestamp` (a broken pin
+time is none), skipping a channel entry that doesn't parse, and the store raises those
+channels' `last_message_id` and takes a pin time that is there ([read-states.md](read-states.md#pins)).
 
 Observed on 2026-10-15 with akari-cli on a test account:
 
@@ -499,7 +611,8 @@ and applies each event.
   stands for `SEND_MESSAGES_IN_THREADS`. A timeout leaves only `VIEW_CHANNEL` and
   `READ_MESSAGE_HISTORY`, AutoMod quarantine also `CHANGE_NICKNAME`. Without `VIEW_CHANNEL`
   nothing is left. READY sends channels the user can't see, and the official client hides
-  them.
+  them. DMs and group DMs have no computed permissions; what a message's actions take them to
+  grant is in [message-actions.md](../ui/message-actions.md#the-terms).
 
 ### Message windows
 

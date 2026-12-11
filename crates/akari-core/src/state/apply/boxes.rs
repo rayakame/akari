@@ -52,6 +52,9 @@ impl State {
         else {
             return false;
         };
+        if crate::state::windows::edit_is_newer(known.edited_timestamp, update) {
+            return false;
+        }
         let users = &self.entities.users;
         let next = known.patch(update.clone(), &mut |user| known_user(user, users));
         if next == **known {
@@ -62,7 +65,7 @@ impl State {
     }
 
     // After the thread's newest page: its window's newest message, with what came and went while
-    // the page loaded, or none at all. A starter there changes nothing.
+    // the page loaded, or none at all, as when only the starter is there.
     pub(super) fn note_newest_window(&mut self, thread: ChannelId) -> bool {
         let is_thread = self
             .entities
@@ -72,15 +75,18 @@ impl State {
         if !is_thread {
             return false;
         }
-        let Some(newest) = self.windows.newest_message(thread) else {
+        let Some(newest) = self
+            .windows
+            .newest_message(thread)
+            .filter(|message| message.kind != MessageType::ThreadStarterMessage)
+        else {
             let had = self.latest.remove(&thread).is_some();
             return self.recount(thread, |_| 0) | had;
         };
-        if newest.kind == MessageType::ThreadStarterMessage
-            || self
-                .latest
-                .get(&thread)
-                .is_some_and(|known| **known == *newest)
+        if self
+            .latest
+            .get(&thread)
+            .is_some_and(|known| **known == *newest)
         {
             return false;
         }

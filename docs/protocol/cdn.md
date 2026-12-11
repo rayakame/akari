@@ -77,9 +77,14 @@ due; an embed's own `url` (saved from the proxy's copy, since Akari fetches only
 identity images as PNG, or GIF when animated, at `size=4096`. `original_url` is the one signed
 link that leaves the core: the user asked for it (Open in Browser, Copy Link), the host hands it
 to the browser or the clipboard at once, and neither side logs or keeps it. `save_original`
-streams into a file beside the destination and moves it into place once it's whole, so a failed
-or cancelled save leaves the chosen file as it was; saves have two slots of their own, apart from
-the images'.
+streams into the account's `tmp/` (the system's temporary folder without an image directory),
+never beside the destination: a save panel's sandbox grant covers the chosen file and nothing else
+in its folder. Once the original is whole it's moved into place, replacing the chosen file in one
+step. On another volume (an external disk, a network share), where it can't be moved, it's copied
+over the chosen file, which isn't one step: a copy that fails partway removes the file (the one it
+replaced is lost), and if the app ends during the copy the file stays half written. A failure or a
+cancel before the original is whole leaves the chosen file as it was; after that a cancel doesn't
+stop the save. Saves have two slots of their own, apart from the images'.
 
 ## Downloads
 
@@ -144,11 +149,11 @@ The client treats a link as expired an hour before `ex`, or when it has none [67
 - The files as Discord sent them under `files/`, named by a digest of their key (no key text in
   a path), and an index in `index.sqlite` (key, form, size, animated, whether it's the
   source's own size, bytes, last use), served by a thread of its own.
-- A download is written apart first (`tmp/`, per launch), then moved into place and indexed.
-  At open, files the index doesn't know (older than a minute) and earlier launches' downloads
-  (older than an hour) are deleted: another process may be using the directory (two akari-cli
-  runs), so its newest files stay. Each process recounts the index's size every 64 files it
-  keeps.
+- A download is written apart first (`tmp/`, per launch), then moved into place and indexed;
+  a save streams there too. At open, files the index doesn't know (older than a minute) and
+  earlier launches' downloads and saves (older than an hour) are deleted: another process may be
+  using the directory (two akari-cli runs), so its newest files stay. Each process recounts the
+  index's size every 64 files it keeps.
 - The smallest kept file with enough pixels, in the same form, answers; so does one of the
   source's own size: for an attachment or embed, an answer as large as the size Discord gave
   for it; for the CDN, whose sources are unknown, an answer smaller than asked (the CDN never

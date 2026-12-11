@@ -116,6 +116,9 @@ final class ComposerTextView: NSTextView {
             if currentEvent()?.modifierFlags.contains(.shift) == true {
                 return false
             }
+            if inOpenCodeBlock {
+                return false
+            }
             onSubmit()
             return true
         case #selector(NSResponder.insertLineBreak(_:)):
@@ -145,5 +148,12 @@ final class ComposerTextView: NSTextView {
         default:
             return false
         }
+    }
+
+    // The official client's rule: an odd number of ``` before the selection.
+    private var inOpenCodeBlock: Bool {
+        let before = (string as NSString).substring(to: selectedRange().location)
+        let fences = before.components(separatedBy: "```").count - 1
+        return !fences.isMultiple(of: 2)
     }
 }

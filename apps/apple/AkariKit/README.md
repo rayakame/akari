@@ -217,10 +217,16 @@ before the next `next()`: to the session first, then the guild, channel and mess
 Every model sees the same events in the same order.
 
 A batch becomes an `EventBatch`, the IDs it touched per kind. A list model re-reads its ID
-list once when the batch touched it, then reads records only for new and changed IDs. Events
+list once when the batch touched it, then reads records only for new and changed IDs. A page
+that replaced the window names none of its messages (`clearedWindows`; an around page always
+replaces it), so the message list then reads all of its rows. Events
 that a model's first read already shows change nothing, so a model created mid-stream
 converges to the store without duplicates. `BadgeChanged` and `GuildBadgeChanged` make a list
 read only those badges (`channelBadges`, `guildBadges`), and the DM list its `unread` order.
+The batch also keeps, apart from its messages, the messages whose reactions changed
+(`reactionsChanged`, per channel), the messages replies answer that changed
+(`replyTargetsChanged`, per the target's channel) and the channels whose pins dot changed
+(`pinsUnreadChanged`); no model reads them yet.
 
 Swift cancellation doesn't reach Rust, so the loop closes the subscription when its task is
 cancelled: by `close()`, or by releasing the session without calling it.

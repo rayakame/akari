@@ -1,5 +1,5 @@
 use super::types::{Channel, Guild, Member};
-use crate::model::{Permissions, UserId};
+use crate::model::{ChannelType, Permissions, UserId};
 
 #[cfg(test)]
 thread_local! {
@@ -21,6 +21,41 @@ const SEND_EXTRAS: Permissions = Permissions(
         | Permissions::EMBED_LINKS.0,
 );
 
+// A DM or group DM: Discord's client asks no permission there to reply, react or pin, and
+// lets nobody delete another's message.
+pub(crate) const PRIVATE: Permissions = Permissions(
+    Permissions::VIEW_CHANNEL.0
+        | Permissions::SEND_MESSAGES.0
+        | Permissions::READ_MESSAGE_HISTORY.0
+        | Permissions::ADD_REACTIONS.0
+        | Permissions::USE_EXTERNAL_EMOJIS.0
+        | Permissions::PIN_MESSAGES.0,
+);
+
+fn granted(guild: &Guild, member: &Member) -> Permissions {
+    let role = |id| guild.roles.iter().find(|role| role.id == id);
+    let mut permissions = role(guild.id.cast()).map_or(Permissions::NONE, |role| role.permissions);
+    for id in &member.roles {
+        if let Some(role) = role(*id) {
+            permissions |= role.permissions;
+        }
+    }
+    permissions
+}
+
+fn timed_out(member: &Member, now_millis: i64) -> bool {
+    member
+        .communication_disabled_until
+        .is_some_and(|until| until.unix_millis() > now_millis)
+}
+
+// A timeout or AutoMod's quarantine, which the owner and administrators are exempt from.
+pub(crate) fn silenced(guild: &Guild, user: UserId, member: &Member, now_millis: i64) -> bool {
+    (member.flags & QUARANTINED != 0 || timed_out(member, now_millis))
+        && guild.owner_id != Some(user)
+        && !granted(guild, member).contains(Permissions::ADMINISTRATOR)
+}
+
 // A thread passes its parent, whose overwrites it inherits. In a thread, SEND_MESSAGES
 // stands for SEND_MESSAGES_IN_THREADS, so callers check one bit everywhere.
 pub(crate) fn compute(
@@ -36,13 +71,7 @@ pub(crate) fn compute(
     if guild.owner_id == Some(user) {
         return Permissions::ALL;
     }
-    let role = |id| guild.roles.iter().find(|role| role.id == id);
-    let mut permissions = role(guild.id.cast()).map_or(Permissions::NONE, |role| role.permissions);
-    for id in &member.roles {
-        if let Some(role) = role(*id) {
-            permissions |= role.permissions;
-        }
-    }
+    let mut permissions = granted(guild, member);
     if permissions.contains(Permissions::ADMINISTRATOR) {
         return Permissions::ALL;
     }
@@ -67,18 +96,21 @@ pub(crate) fn compute(
         permissions |= own.allow;
     }
 
-    let timed_out = member
-        .communication_disabled_until
-        .is_some_and(|until| until.unix_millis() > now_millis);
     if member.flags & QUARANTINED != 0 {
         permissions &= Permissions::VIEW_CHANNEL
             | Permissions::READ_MESSAGE_HISTORY
             | Permissions::CHANGE_NICKNAME;
-    } else if timed_out {
+    } else if timed_out(member, now_millis) {
         permissions &= Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY;
     }
 
     if channel.is_thread() {
+        if channel.kind == ChannelType::PrivateThread
+            && !channel.thread.as_deref().is_some_and(|info| info.joined())
+            && !permissions.contains(Permissions::MANAGE_THREADS)
+        {
+            return Permissions::NONE;
+        }
         permissions &= !Permissions::SEND_MESSAGES;
         let locked = channel.thread.as_deref().is_some_and(|info| info.locked)
             && !permissions.contains(Permissions::MANAGE_THREADS);
@@ -190,6 +222,7 @@ mod tests {
             rate_limit_per_user: 0,
             default_auto_archive_duration: None,
             last_message_id: None,
+            last_pin_timestamp: None,
             permission_overwrites: overwrites.into_boxed_slice(),
             recipients: Box::new([]),
             icon: None,
@@ -476,6 +509,45 @@ mod tests {
     }
 
     #[test]
+    fn a_timeout_or_quarantine_silences_all_but_the_owner_and_administrators() {
+        let now = noon().unix_millis() - HOUR;
+        let me = Snowflake::new(USER);
+        let plain = guild(VIEW, &[(ROLE_A, Permissions::ADMINISTRATOR)]);
+        let mut owned = guild(VIEW, &[]);
+        owned.owner_id = Some(me);
+        let mut timed_out = member(&[]);
+        timed_out.communication_disabled_until = Some(noon());
+        let mut quarantined = member(&[]);
+        quarantined.flags = 1 << 7;
+        let mut administrator = member(&[ROLE_A]);
+        administrator.communication_disabled_until = Some(noon());
+
+        assert!(!silenced(&plain, me, &member(&[]), now));
+        assert!(silenced(&plain, me, &timed_out, now));
+        assert!(!silenced(&plain, me, &timed_out, now + 2 * HOUR));
+        assert!(silenced(&plain, me, &quarantined, now));
+        assert!(!silenced(&plain, me, &administrator, now));
+        assert!(!silenced(&owned, me, &timed_out, now));
+    }
+
+    #[test]
+    fn a_private_channel_grants_what_messages_ask_and_no_moderation() {
+        for granted in [
+            VIEW,
+            SEND,
+            HISTORY,
+            Permissions::ADD_REACTIONS,
+            Permissions::USE_EXTERNAL_EMOJIS,
+            Permissions::PIN_MESSAGES,
+        ] {
+            assert!(PRIVATE.contains(granted), "{granted:?}");
+        }
+        for withheld in [Permissions::MANAGE_MESSAGES, Permissions::MANAGE_THREADS] {
+            assert!(!PRIVATE.contains(withheld), "{withheld:?}");
+        }
+    }
+
+    #[test]
     fn quarantine_also_keeps_change_nickname() {
         let guild = guild(VIEW | SEND | HISTORY | Permissions::CHANGE_NICKNAME, &[]);
         for flag in [1 << 7, 1 << 10] {
@@ -501,6 +573,70 @@ mod tests {
         assert_eq!(
             of(&guild, &member(&[ROLE_A]), &channel(Vec::new())),
             VIEW | SEND
+        );
+    }
+
+    #[test]
+    fn an_unjoined_private_thread_grants_no_permissions_without_manage_threads() {
+        let parent = channel(Vec::new());
+        let mut private = thread();
+        private.kind = ChannelType::PrivateThread;
+        private.thread.as_mut().unwrap().member = None;
+
+        let guild_plain = guild(
+            VIEW | HISTORY | Permissions::SEND_MESSAGES_IN_THREADS,
+            &[(ROLE_A, Permissions::MANAGE_THREADS)],
+        );
+        // Plain unjoined member: NONE.
+        assert_eq!(
+            compute(
+                &guild_plain,
+                Snowflake::new(USER),
+                &member(&[]),
+                &private,
+                Some(&parent),
+                0
+            ),
+            Permissions::NONE
+        );
+        // Unjoined moderator with MANAGE_THREADS: can view and send.
+        assert!(
+            compute(
+                &guild_plain,
+                Snowflake::new(USER),
+                &member(&[ROLE_A]),
+                &private,
+                Some(&parent),
+                0
+            )
+            .contains(VIEW | SEND)
+        );
+        // Timed-out moderator loses MANAGE_THREADS and therefore loses access to unjoined private thread.
+        let mut timed_out_mod = member(&[ROLE_A]);
+        timed_out_mod.communication_disabled_until = Some(noon());
+        assert_eq!(
+            compute(
+                &guild_plain,
+                Snowflake::new(USER),
+                &timed_out_mod,
+                &private,
+                Some(&parent),
+                noon().unix_millis() - HOUR
+            ),
+            Permissions::NONE
+        );
+        // Joined plain member keeps normal thread permissions.
+        private.thread.as_mut().unwrap().member = Some(ThreadMembership::default());
+        assert!(
+            compute(
+                &guild_plain,
+                Snowflake::new(USER),
+                &member(&[]),
+                &private,
+                Some(&parent),
+                0
+            )
+            .contains(VIEW | SEND)
         );
     }
 }

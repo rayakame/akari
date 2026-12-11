@@ -185,6 +185,9 @@ final class PreviewLineView: NSView {
                 with: NSAttributedString(string: ":\(box.name):", attributes: attributes))
         }
         storage.setAttributedString(line)
+        if !hasEmoji {
+            overlay.show([], at: .zero)
+        }
         let width = ceil(line.size().width)
         let reflowed = width != textWidth
         textWidth = width
@@ -208,6 +211,18 @@ final class PreviewLineView: NSView {
         }
         let cut = layoutManager.truncatedGlyphRange(inLineFragmentForGlyphAt: glyph)
         return cut.location == NSNotFound || glyph < cut.location
+    }
+
+    private var hasEmoji: Bool {
+        var found = false
+        storage.enumerateAttribute(.akariEmoji, in: NSRange(location: 0, length: storage.length)) {
+            value, _, stop in
+            if value is MessageText.EmojiBox {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
     }
 
     // A box for each emoji the line shows; the others ask for nothing.

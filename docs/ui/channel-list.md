@@ -171,7 +171,9 @@ Active Threads" when the pointer rests on its row ([thread-browser.md](thread-br
   threads and goes when the user opens something else. An unlisted thread opened full width,
   such as one the user hasn't joined, gets that row too, selected. When its parent leaves the
   list (the user can't see it any more, nor its threads), the thread gives way as a hidden
-  channel does: the server's last or first channel opens.
+  channel does: the server's last or first channel opens. A thread the user can no longer see
+  itself (a private one they were removed from or left, without Manage Threads) gives way to
+  its parent, as in the official client (module 309010), or as above when the parent went too.
 - **In the split view** (a thread beside its parent, [layout.md](layout.md#split-view)) the
   thread has no row of its own and the parent stays selected, whether the thread is joined or
   not; a joined thread keeps its ordinary listed row, never highlighted. Leaving the thread

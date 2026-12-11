@@ -163,6 +163,33 @@ final class AgeGateTests {
         #expect(changed.current)
         session.close()
     }
+
+    @Test
+    func liveAgeGateActivationClosesOpenThreadBrowserAndThreadForm() {
+        store.update { $0.threadCreations[id(12)] = ThreadCreation(public: true, private: true) }
+        let session = reading()
+        session.open(channel: general)
+        session.openThreadBrowser(of: general, as: .modal)
+        #expect(session.threadBrowser?.parentId == general)
+
+        session.openThreadForm(in: general, location: .threadBrowserToolbar)
+        #expect(session.threadForm?.parentId == general)
+
+        session.openThreadBrowser(of: general, as: .modal)
+        #expect(session.threadBrowser?.parentId == general)
+        #expect(session.threadForm?.parentId == general)
+
+        store.update { $0.ageGates[id(12)] = .ask(server: false) }
+        session.apply(EventBatch([.channelUpdated(channelId: general, guildId: id(1))]))
+
+        #expect(session.threadBrowser == nil)
+        #expect(session.threadForm == nil)
+
+        // Agreeing later does not reopen the dismissed form on its own.
+        session.agreeToAgeRestricted(in: general)
+        #expect(session.threadForm == nil)
+        session.close()
+    }
 }
 
 // The session's own media state: revealed spoilers stay, the eye toggles, a settings change

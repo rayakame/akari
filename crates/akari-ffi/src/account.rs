@@ -80,7 +80,8 @@ impl Account {
 
     /// Starts writing the original to the file at `destination`, whatever its size; the
     /// `PendingSave` answers with its bytes. The file is replaced only once the original is
-    /// whole: a failed or cancelled save leaves what was there.
+    /// whole, so a save that fails or is cancelled before then leaves what was there; on another
+    /// volume it's copied over, and a copy that fails leaves no file.
     pub fn save_original(&self, key: ImageKey, destination: String) -> Arc<PendingSave> {
         PendingSave::start(self.core.clone(), key.into(), destination, self.runtime)
     }

@@ -368,8 +368,8 @@ impl PendingImage {
     }
 }
 
-/// An original being saved: as `PendingImage`, with the bytes written as its answer. Cancelled,
-/// it leaves the destination as it was.
+/// An original being saved: as `PendingImage`, with the bytes written as its answer. Cancelled
+/// before the original is whole, it leaves the destination as it was.
 #[derive(uniffi::Object)]
 pub struct PendingSave {
     pending: Pending<u64>,
@@ -399,7 +399,8 @@ impl PendingSave {
         self.pending.result().await
     }
 
-    /// Stops a save that hasn't finished; `result` then returns `Cancelled`.
+    /// Stops a save whose original isn't whole yet (one that is still lands); `result` then
+    /// returns `Cancelled`.
     pub fn cancel(&self) {
         self.pending.cancel();
     }

@@ -30,6 +30,7 @@ struct ThreadFormView: View {
     let form: ThreadFormModel
     let session: SessionModel
     @State private var asking = false
+    @State private var previewHeight = PreviewHeightCache()
 
     var body: some View {
         GeometryReader { card in
@@ -56,13 +57,12 @@ struct ThreadFormView: View {
                 }
                 if let source = form.source {
                     // A tall one scrolls, so the name and its error stay in view.
+                    let height = previewHeight.height(of: source, width: card.size.width)
                     ScrollView(.vertical) {
                         MessagePreview(message: source)
                     }
                     .frame(
-                        height: min(
-                            MessagePreview.height(of: source, width: card.size.width),
-                            card.size.height * ThreadFormLayout.previewShare))
+                        height: min(height, card.size.height * ThreadFormLayout.previewShare))
                     .padding(.bottom, ThreadFormLayout.previewBottom)
                 }
                 submitArea(composerHeight: card.size.height / 2)
@@ -577,19 +577,51 @@ final class NameTextField: NSTextField {
     }
 }
 
+private final class PreviewHeightCache {
+    private var cached: (message: Message, width: CGFloat, height: CGFloat)?
+
+    func height(of message: Message, width: CGFloat) -> CGFloat {
+        if let cached, cached.message == message, cached.width == width {
+            return cached.height
+        }
+        let height = MessagePreview.height(of: message, width: width)
+        cached = (message, width, height)
+        return height
+    }
+}
+
 /// The message a thread starts from, as the list draws it.
 struct MessagePreview: NSViewRepresentable {
     let message: Message
-    var now = Date()
+    var now: Date?
     @Environment(\.imageCache) private var images
+
+    final class Coordinator {
+        var shown: Message?
+        weak var images: ImageCache?
+        var now: Date?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeNSView(context: Context) -> MessagePreviewView {
         MessagePreviewView()
     }
 
     func updateNSView(_ view: MessagePreviewView, context: Context) {
+        let coordinator = context.coordinator
+        if coordinator.shown == message, coordinator.images === images,
+            now == nil || coordinator.now == now
+        {
+            return
+        }
+        coordinator.shown = message
+        coordinator.images = images
+        coordinator.now = now
         view.cell.images = images
-        Self.configure(view.cell, with: message, now: now)
+        Self.configure(view.cell, with: message, now: now ?? Date())
     }
 
     static func configure(_ cell: MessageCell, with message: Message, now: Date) {

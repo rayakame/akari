@@ -121,7 +121,7 @@ fn rate_limited(headers: &HeaderMap, body: Option<&ErrorBody>) -> RestError {
     let retry_after = body
         .and_then(|body| body.retry_after)
         .or_else(|| header("retry-after").and_then(|value| value.parse().ok()))
-        .and_then(|seconds: f64| Duration::try_from_secs_f64(seconds).ok());
+        .and_then(super::ratelimit::seconds);
     let global = body
         .and_then(|body| body.global)
         .unwrap_or_else(|| header("x-ratelimit-global") == Some("true"));

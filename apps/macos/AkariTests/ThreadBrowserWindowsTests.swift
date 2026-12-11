@@ -9,6 +9,7 @@ import Testing
 // that takes every mouse event outside the browser, the browser's panel over it, key while it
 // shows. Nothing behind can react: the window server sends nothing to a window that's covered.
 @MainActor
+@Suite(.serialized)
 final class ThreadBrowserWindowsTests {
     // The session's window says it's key, so its composer takes the focus as the app's does.
     final class KeyWindow: OutOfSightWindow {
@@ -31,7 +32,9 @@ final class ThreadBrowserWindowsTests {
     let session: SessionModel
     let window: KeyWindow
     let host: NSHostingView<AnyView>
+    let notifications = NotificationCenter()
     var keyed: [NSWindow] = []
+    var activations = 0
 
     init() {
         store.lines = true
@@ -46,9 +49,13 @@ final class ThreadBrowserWindowsTests {
         // The window server reports an opening window's bounds scaled while it animates.
         window.animationBehavior = .none
         host = NSHostingView(rootView: AnyView(EmptyView()))
+        // The key is where the app last put it.
+        let focus = WindowFocus(
+            makeKey: { [weak self] in self?.keyed.append($0) },
+            keyWindow: { [weak self] in self?.keyed.last },
+            activate: { [weak self] in self?.activations += 1 }, notifications: notifications)
         host.rootView = AnyView(
-            SessionScreen(session: session, splitWidth: SplitWidth())
-                .environment(\.windowFocus, WindowFocus { [weak self] in self?.keyed.append($0) }))
+            SessionScreen(session: session, splitWidth: SplitWidth()).environment(\.windowFocus, focus))
         window.contentView = host
         window.orderFrontRegardless()
     }
@@ -144,13 +151,20 @@ final class ThreadBrowserWindowsTests {
             .first { $0.frame.contains(point) && !$0.ignoresMouseEvents }
     }
 
-    func mouse(_ type: NSEvent.EventType, at point: NSPoint, in target: NSWindow) throws -> NSEvent {
-        try settleEvents(in: target)
+    func mouse(_ type: NSEvent.EventType, at point: NSPoint, in target: NSWindow, settle: Bool = true) throws -> NSEvent {
+        if settle {
+            try settleEvents(in: target)
+        }
         return try #require(
             NSEvent.mouseEvent(
                 with: type, location: target.convertPoint(fromScreen: point), modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber,
                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    func click(at point: NSPoint, in target: NSWindow) throws {
+        target.sendEvent(try mouse(.leftMouseDown, at: point, in: target))
+        target.sendEvent(try mouse(.leftMouseUp, at: point, in: target, settle: false))
     }
 
     func key(_ code: UInt16, _ characters: String, in target: NSWindow) throws -> NSEvent {
@@ -202,7 +216,10 @@ final class ThreadBrowserWindowsTests {
         let browser = try #require(self.panel)
 
         // The window server shows what AppKit ordered a moment later.
-        try await Task.sleep(for: .milliseconds(300))
+        try await waitUntil("window server ordered shield and browser") {
+            topWindow(at: screenPoint(fromTop: 150, 120)) === cover
+                && topWindow(at: NSPoint(x: browser.frame.midX, y: browser.frame.midY)) === browser
+        }
         for (name, point) in [
             ("channel row", screenPoint(fromTop: 150, 120)),
             ("server rail", screenPoint(fromTop: 36, 120)),
@@ -225,6 +242,31 @@ final class ThreadBrowserWindowsTests {
 
         try await waitUntil("closed") { closedCleanly }
         #expect(session.messages?.channelId == FakeBrowserStore.parent)
+    }
+
+    // As the official client's: another app coming forward leaves the browser open, and the press
+    // on the shield that brings Akari back does only that.
+    @Test(arguments: [ThreadBrowserModel.Presentation.popout, .modal])
+    func theBrowserStaysWhileAnotherAppIsActive(_ presentation: ThreadBrowserModel.Presentation)
+        async throws
+    {
+        try await opened(presentation)
+        let cover = try #require(self.shield)
+        let browser = try #require(self.panel)
+
+        notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        cover.sendEvent(try mouse(.leftMouseDown, at: screenPoint(fromTop: 150, 120), in: cover))
+        await nextTurn()
+
+        #expect(session.threadBrowser != nil)
+        #expect(self.panel === browser && browser.isVisible)
+        #expect(activations == 1)
+
+        notifications.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        cover.sendEvent(try mouse(.leftMouseDown, at: screenPoint(fromTop: 150, 120), in: cover))
+
+        try await waitUntil("closed") { closedCleanly }
+        #expect(activations == 1)
     }
 
     @Test(arguments: [ThreadBrowserModel.Presentation.popout, .modal])
@@ -277,7 +319,21 @@ final class ThreadBrowserWindowsTests {
 
     enum Closing: String, CaseIterable, Sendable {
         case escape, shieldPress, closeButton, row, otherChannel, home, windowClose
-        case miniaturize, appDeactivates, fullScreen, leavingFullScreen, commandW
+        case miniaturize, fullScreen, leavingFullScreen, commandW
+        case keyToTheWindow, keyToAnotherWindow
+    }
+
+    // As AppKit tells of it: the window has the key, then says so.
+    func takeKey(_ window: NSWindow) {
+        keyed.append(window)
+        notifications.post(name: NSWindow.didBecomeKeyNotification, object: window)
+    }
+
+    // The panel looks at the key a main queue turn after the notification.
+    func nextTurn() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
     }
 
     func close(_ closing: Closing) async throws {
@@ -291,15 +347,11 @@ final class ThreadBrowserWindowsTests {
         case .closeButton:
             // The X: 16 in from the modal's right edge, centered in the header under its 8.
             let x = NSPoint(x: browser.frame.maxX - 1 - 16 - 16, y: browser.frame.maxY - 1 - 8 - 24)
-            browser.sendEvent(try mouse(.leftMouseDown, at: x, in: browser))
-            try await Task.sleep(for: .milliseconds(50))
-            browser.sendEvent(try mouse(.leftMouseUp, at: x, in: browser))
+            try click(at: x, in: browser)
         case .row:
             // The first card: 8 + 48 + 8 + 24 + 8 below the modal's top, 16 in.
             let card = NSPoint(x: browser.frame.minX + 100, y: browser.frame.maxY - 1 - 8 - 48 - 40 - 36)
-            browser.sendEvent(try mouse(.leftMouseDown, at: card, in: browser))
-            try await Task.sleep(for: .milliseconds(50))
-            browser.sendEvent(try mouse(.leftMouseUp, at: card, in: browser))
+            try click(at: card, in: browser)
         case .otherChannel:
             session.open(channel: ChannelId(rawValue: 1_001))
         case .home:
@@ -308,15 +360,106 @@ final class ThreadBrowserWindowsTests {
             window.close()
         case .miniaturize:
             NotificationCenter.default.post(name: NSWindow.willMiniaturizeNotification, object: window)
-        case .appDeactivates:
-            NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
         case .fullScreen:
             NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: window)
         case .leavingFullScreen:
             NotificationCenter.default.post(name: NSWindow.willExitFullScreenNotification, object: window)
         case .commandW:
             browser.performClose(nil)
+        case .keyToTheWindow:
+            // ⌘`, or the Window menu.
+            takeKey(window)
+        case .keyToAnotherWindow:
+            takeKey(TestWindow.make(size: NSSize(width: 400, height: 300)))
         }
+    }
+
+    // Closed because the key went to another window, the browser leaves it there.
+    @Test
+    func aBrowserThatLostTheKeyLeavesItWhereItWent() async throws {
+        try await opened(.popout)
+        let other = TestWindow.make(size: NSSize(width: 400, height: 300))
+
+        takeKey(other)
+
+        try await waitUntil("closed") { closedCleanly }
+        #expect(keyed.last === other)
+    }
+
+    enum Keeper: String, CaseIterable, Sendable {
+        case thePanelAgain, aChildOfThePanel, aSheetOfThePanel, aQuestionOverTheWindow
+    }
+
+    // What the browser raised itself, or a key panel asked over it, takes the key without
+    // closing it; so does the browser taking it back.
+    @Test(arguments: Keeper.allCases)
+    func theKeyInTheBrowsersOwnWindowsKeepsItOpen(_ keeper: Keeper) async throws {
+        try await opened(.modal)
+        let browser = try #require(self.panel)
+        var undo: () -> Void = {}
+        switch keeper {
+        case .thePanelAgain:
+            takeKey(browser)
+        case .aChildOfThePanel:
+            let child = TestWindow.panel(size: NSSize(width: 200, height: 100), style: [.borderless])
+            browser.addChildWindow(child, ordered: .above)
+            takeKey(child)
+            undo = {
+                browser.removeChildWindow(child)
+                child.orderOut(nil)
+            }
+        case .aSheetOfThePanel:
+            let sheet = TestWindow.panel(size: NSSize(width: 200, height: 100), style: [.titled])
+            // AppKit moves a sheet onto a screen whatever its window.
+            sheet.alphaValue = 0
+            browser.beginSheet(sheet, completionHandler: nil)
+            #expect(sheet.sheetParent === browser)
+            takeKey(sheet)
+            undo = { browser.endSheet(sheet) }
+        case .aQuestionOverTheWindow:
+            let question = ChildWindows(keyable: true)
+            question.focus = WindowFocus(
+                makeKey: { [weak self] in self?.keyed.append($0) },
+                keyWindow: { [weak self] in self?.keyed.last }, notifications: notifications)
+            question.show(
+                AnyView(Color.clear),
+                at: NSRect(x: window.frame.midX - 100, y: window.frame.midY - 50, width: 200, height: 100),
+                in: window, dimmed: true)
+            let asked = try #require(question.panel)
+            #expect(keyed.last === asked)
+            takeKey(asked)
+            undo = { question.tearDown(refocus: false) }
+        }
+
+        await nextTurn()
+
+        #expect(session.threadBrowser != nil, "\(keeper)")
+        #expect(self.panel === browser && browser.isVisible, "\(keeper)")
+        undo()
+    }
+
+    // Another non-modal popout over the same window replaces the browser instead of keeping it open.
+    @Test
+    func anotherNonModalPopoutClosesTheBrowser() async throws {
+        try await opened(.popout)
+        let browser = try #require(self.panel)
+        let other = ChildWindows(keyable: true)
+        other.focus = WindowFocus(
+            makeKey: { [weak self] in self?.keyed.append($0) },
+            keyWindow: { [weak self] in self?.keyed.last }, notifications: notifications)
+        other.show(
+            AnyView(Color.clear),
+            at: NSRect(x: window.frame.midX - 100, y: window.frame.midY - 50, width: 200, height: 100),
+            in: window, dimmed: false)
+        defer { other.tearDown(refocus: false) }
+        let otherPanel = try #require(other.panel)
+        takeKey(otherPanel)
+
+        try await waitUntil("browser closed") {
+            session.threadBrowser == nil && !browser.isVisible && browser.parent == nil
+        }
+        #expect(keyed.last === otherPanel)
+        #expect(otherPanel.isVisible)
     }
 
     // However the browser closes, its windows go with it.
@@ -491,6 +634,21 @@ final class ThreadBrowserWindowsTests {
         try await clickThreads()
 
         try await waitUntil("opened") { modalShown }
+    }
+
+    @Test
+    func anOpenPanelFollowsItsWindowsAppearance() async throws {
+        window.appearance = NSAppearance(named: .darkAqua)
+
+        try await opened(.modal)
+        let panel = try #require(self.panel)
+        let shield = try #require(self.shield)
+        #expect(panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+        #expect(shield.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+
+        window.appearance = NSAppearance(named: .aqua)
+        #expect(panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua)
+        #expect(shield.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua)
     }
 }
 

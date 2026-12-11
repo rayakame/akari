@@ -10,6 +10,7 @@ import os
 /// The account's originals and saves, as the viewer's actions use them.
 nonisolated final class ViewerAccount: Account, @unchecked Sendable {
     let links = OSAllocatedUnfairLock<[ImageKey: String]>(initialState: [:])
+    let linkLookups = OSAllocatedUnfairLock<Int>(initialState: 0)
     let saves = OSAllocatedUnfairLock<[(ImageKey, String)]>(initialState: [])
     /// Holds every link back until it fires.
     let linkGate = OSAllocatedUnfairLock<Gate?>(initialState: nil)
@@ -30,6 +31,7 @@ nonisolated final class ViewerAccount: Account, @unchecked Sendable {
         guard let link = links.withLock({ $0[key] }) else {
             throw ImageError.Unavailable
         }
+        linkLookups.withLock { $0 += 1 }
         return link
     }
 
@@ -85,6 +87,7 @@ final class ViewerTests {
     let source = FakeImageSource.stalling()
     let cache: ImageCache
     let viewer = MediaViewer()
+    let notifications = NotificationCenter()
     let pasteboard = NSPasteboard(name: NSPasteboard.Name("akari.viewer.tests.\(UUID().uuidString)"))
     var opened: [URL] = []
     var keyed: [NSWindow] = []
@@ -101,7 +104,8 @@ final class ViewerTests {
         cache = ImageCache(source: source)
         viewer.pasteboard = pasteboard
         viewer.reducesMotion = { true }
-        viewer.focus = WindowFocus { [weak self] in self?.keyed.append($0) }
+        viewer.focus = WindowFocus(
+            makeKey: { [weak self] in self?.keyed.append($0) }, notifications: notifications)
         viewer.openURL = { [weak self] in self?.opened.append($0) }
     }
 
@@ -111,6 +115,7 @@ final class ViewerTests {
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 viewer.close()
+                window.contentView = nil
                 window.close()
             }
         }
@@ -492,6 +497,25 @@ final class ViewerTests {
         try? FileManager.default.removeItem(at: destination)
     }
 
+    // Save asks where with the system's save panel over the viewer: a sandboxed app gets it only
+    // with the user-selected files entitlement. Cancelled, nothing is saved.
+    @Test(.tags(.onScreen), .enabled(if: TestWindow.screenTests))
+    func saveShowsTheSavePanelOverTheViewer() async throws {
+        _ = try open([item(1, "photo.png")])
+        let panel = try #require(viewer.panel)
+        let actions = try view().actions
+        let saving = Task { await actions.save() }
+
+        for _ in 0..<100 where panel.attachedSheet == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let sheet = try #require(panel.attachedSheet as? NSSavePanel, "the save panel")
+        #expect(sheet.nameFieldStringValue == "photo.png")
+        panel.endSheet(sheet, returnCode: .cancel)
+        await saving.value
+        #expect(account.saves.withLock { $0.isEmpty })
+    }
+
     // A cancelled save panel saves nothing; a failed save says so; an embed's image is saved
     // under its link's name.
     @Test
@@ -642,7 +666,8 @@ final class ViewerTests {
 
         try await eventually { view.stage.playerView?.isHidden == false }
         let player = try #require(view.stage.playerView?.player)
-        #expect(player.currentItem?.status == .readyToPlay)
+        // The layer can draw the first frame before the item's status reports ready.
+        try await eventually { player.currentItem?.status == .readyToPlay }
         try await eventually { player.currentTime() > .zero }
     }
 
@@ -665,7 +690,7 @@ final class ViewerTests {
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
         try await eventually { view.stage.tile.isLooping }
         plays = false
-        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
         #expect(!view.stage.tile.isLooping)
     }
 
@@ -907,6 +932,45 @@ final class ViewerTests {
         let name = author.convert(NSPoint(x: author.name.frame.midX, y: author.name.frame.midY), to: view)
         #expect(view.hitTest(view.convert(name, to: view.superview)) === author)
         #expect(view.hitTest(view.convert(NSPoint(x: 400, y: ViewerLayout.marginY + 20), to: view.superview)) === view.stage)
+    }
+
+    // Open in Browser passes http/https (case-insensitively) and drops non-web schemes before openURL.
+    @Test
+    func openInBrowserRejectsNonHttpSchemes() async throws {
+        let disallowedFile = item(1)
+        let disallowedScript = item(2)
+        let allowedHttp = item(3)
+        let allowedUpperHttps = item(4)
+        account.links.withLock {
+            $0[disallowedFile.key] = "file:///etc/passwd"
+            $0[disallowedScript.key] = "javascript:alert(1)"
+            $0[allowedHttp.key] = "http://example.com/a.png"
+            $0[allowedUpperHttps.key] = "HTTPS://cdn.discordapp.com/attachments/10/1/b.png"
+        }
+        _ = try open([disallowedFile, disallowedScript, allowedHttp, allowedUpperHttps])
+
+        func clickOpenInBrowser() throws {
+            let browser = try #require(try view().topBar.buttons.first { $0.label == "Open in Browser" })
+            browser.performClick(nil)
+        }
+
+        try clickOpenInBrowser()
+        try await eventually { self.account.linkLookups.withLock { $0 } == 1 }
+        try key(124, "\u{F703}")
+        try clickOpenInBrowser()
+        try await eventually { self.account.linkLookups.withLock { $0 } == 2 }
+        try key(124, "\u{F703}")
+        try clickOpenInBrowser()
+        try await eventually { self.opened.count == 1 }
+        try key(124, "\u{F703}")
+        try clickOpenInBrowser()
+        try await eventually { self.opened.count == 2 }
+        #expect(self.account.linkLookups.withLock { $0 } == 4)
+        #expect(
+            opened.map(\.absoluteString) == [
+                "http://example.com/a.png",
+                "HTTPS://cdn.discordapp.com/attachments/10/1/b.png",
+            ])
     }
 }
 

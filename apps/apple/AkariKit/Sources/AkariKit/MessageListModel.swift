@@ -243,11 +243,11 @@ public final class MessageListModel {
     // Set once the session has had the core read the channel: a READY then brings our own ack.
     @ObservationIgnored var readHere = false
     // Mentions in this channel are named from its guild.
-    @ObservationIgnored private let guildId: GuildId?
+    @ObservationIgnored private var guildId: GuildId?
     // Read again while the store doesn't know the channel: a launch opens it before the cache.
     @ObservationIgnored private var place: Message.NoticeContext.Place
     @ObservationIgnored private var placed: Bool
-    @ObservationIgnored private let ownerId: UserId?
+    @ObservationIgnored private var ownerId: UserId?
     @ObservationIgnored private var storedOwner: String?
     @ObservationIgnored private var hasMessages = false
     // Rows the cache showed while the first page loaded; that page didn't bring them.
@@ -376,9 +376,9 @@ public final class MessageListModel {
     }
 
     /// "a message" in a pin's line: loads the messages around it unless the loaded ones reach
-    /// it and nothing else is placing the list; a failed load leaves the list where it is. What
-    /// cancels the jump to unread cancels this one too, and so does either jump started after
-    /// it. Scrolling is the view's part.
+    /// it, aren't stale and nothing else is placing the list; a failed load leaves the list where
+    /// it is. What cancels the jump to unread cancels this one too, and so does either jump
+    /// started after it. Scrolling is the view's part.
     public func jump(to messageId: MessageId) async {
         let placing = activeLoads[lastPlacing]
         // The running load jumps once its messages are in.
@@ -386,7 +386,7 @@ public final class MessageListModel {
             return
         }
         // A load still placing the list would replace the rows the jump scrolls.
-        if placing != nil || !loadedRange(reaches: messageId) {
+        if placing != nil || isStale || !loadedRange(reaches: messageId) {
             jumpingTo = messageId
             let (ticket, outcome) = await load(.aroundMessage, around: messageId)
             guard outcome == .applied, ticket == lastPlacing else {
@@ -504,8 +504,8 @@ public final class MessageListModel {
         }
     }
 
-    /// Saves the original to `destination` (an attachment's Download); cancelling the task leaves
-    /// the file as it was. Returns the bytes written.
+    /// Saves the original to `destination` (an attachment's Download); cancelling the task before
+    /// the original is whole leaves the file as it was. Returns the bytes written.
     public func saveOriginal(_ key: ImageKey, to destination: URL) async throws -> UInt64 {
         try await account.saveOriginal(key, to: destination)
     }
@@ -551,6 +551,14 @@ public final class MessageListModel {
     }
 
     func apply(_ batch: EventBatch) {
+        var justPlaced = false
+        if !placed, let channel = store.channel(id: channelId) {
+            guildId = channel.guildId
+            ownerId = channel.thread?.ownerId
+            place = Self.place(of: channel, in: store)
+            placed = true
+            justPlaced = true
+        }
         // A cache restored after the list opened still has the read position from before this
         // session's acks, which only start with READY.
         if batch.restored, !readUpToKnown {
@@ -558,20 +566,22 @@ public final class MessageListModel {
             placeNewMessagesLine()
         }
         pendingKeys.merge(batch.confirmed[channelId] ?? [:]) { _, confirmed in confirmed }
-        if batch.everythingChanged || batch.currentUserChanged
+        if justPlaced || batch.everythingChanged || batch.currentUserChanged
             || ownerId.map(batch.usersChanged.contains) == true
         {
             readOwner()
         }
         let changedChannels = guildId.flatMap { batch.channelsChanged[$0] } ?? []
-        if batch.everythingChanged || !changedChannels.isDisjoint(with: downloadsFollow) {
+        if justPlaced || batch.everythingChanged || !changedChannels.isDisjoint(with: downloadsFollow) {
             readHiddenDownloads()
         }
         let updated = batch.updatedMessages[channelId] ?? []
         let hadRows = hasMessages
         // How attachments show and what covers them come with the records; a new session
         // brings new settings and conversations.
-        let everyRow = batch.everythingChanged || namesChanged(batch) || batch.displaySettingsChanged
+        let everyRow =
+            justPlaced || batch.everythingChanged || namesChanged(batch) || batch.displaySettingsChanged
+            || batch.clearedWindows.contains(channelId)
         if batch.windowsChanged.contains(channelId) {
             reload(rereading: everyRow ? Set(rows.map(\.message.id)) : updated)
         } else if everyRow {
@@ -585,10 +595,6 @@ public final class MessageListModel {
             fromDisk = Set(rows.map(\.message.id))
         }
         composer.apply(batch)
-        if !placed, let channel = store.channel(id: channelId) {
-            place = Self.place(of: channel, in: store)
-            placed = true
-        }
         readPost()
     }
 
@@ -692,7 +698,9 @@ public final class MessageListModel {
             }
             let reading = ContinuousClock.now
             // The batch with the loaded range may come later; the rows shouldn't lag `loading`.
-            reload(rereading: [])
+            // An around page replaces the window and names none of the rows it brings again.
+            let replaced = [.around, .aroundMessage].contains(kind) && report?.outcome == .applied
+            reload(rereading: replaced ? Set(rows.map(\.message.id)) : [])
             let read = reading.duration(to: .now)
             // A live message that arrived meanwhile is new too, but below an older page.
             let page = rows.map(\.id).filter { id in

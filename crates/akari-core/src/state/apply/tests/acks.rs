@@ -324,6 +324,8 @@ fn a_ready_acks_nothing_for_the_channel_being_read() {
     assert_eq!(taken(&mut state), None);
     assert!(badge(&state, GENERAL).unread);
     apply(&mut state, "MESSAGE_CREATE", plain(NEWEST + 1, GENERAL));
+    assert_eq!(taken(&mut state), None);
+    load_page(&mut state, GENERAL, LoadKind::Refresh, &[NEWEST], false);
 
     assert_eq!(taken(&mut state), at(GENERAL, NEWEST + 1));
     assert_eq!(read_state(&state, GENERAL), Some((Some(NEWEST + 1), 0)));
@@ -1046,4 +1048,73 @@ fn a_refused_ack_after_a_newer_read_changes_nothing() {
     state.apply(dispatch("READY", &next), &mut Vec::new());
     assert!(undo(&mut state, ack).is_empty(), "a READY");
     assert_eq!(read_state(&state, GENERAL), Some((Some(NEWEST - 2), 0)));
+}
+
+#[test]
+fn a_latest_page_an_around_load_overtook_still_raises_the_newest_message() {
+    let mut state = ready_state();
+    let older = [NEWEST - 2, NEWEST - 1];
+    load_page(
+        &mut state,
+        GENERAL,
+        LoadKind::Around(Snowflake::new(NEWEST - 1)),
+        &older,
+        false,
+    );
+    let latest = state
+        .begin_load(id(GENERAL), LoadKind::Latest, 2, &mut Vec::new())
+        .unwrap();
+    state
+        .begin_load(
+            id(GENERAL),
+            LoadKind::Around(Snowflake::new(NEWEST - 2)),
+            3,
+            &mut Vec::new(),
+        )
+        .unwrap();
+
+    let newer: model::Message =
+        serde_json::from_str(&message(NEWEST + 5, GENERAL).to_string()).unwrap();
+    let outcome = state.finish_load(latest, vec![newer], true, &mut Vec::new());
+
+    assert_eq!(outcome, PageOutcome::Overtaken);
+    let channel = state.channel(id(GENERAL)).unwrap();
+    assert_eq!(channel.last_message_id, Some(Snowflake::new(NEWEST + 5)));
+}
+
+#[test]
+fn outdated_page_load_does_not_clear_stale_cursor_or_advance_last_message() {
+    let mut state = ready_state();
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    let pre_ready = state
+        .begin_load(id(GENERAL), LoadKind::Latest, 0, &mut Vec::new())
+        .unwrap();
+
+    // READY bumps stale_epoch; PASSIVE_UPDATE_V2 marks GENERAL's cursor stale.
+    let mut next = ready_value();
+    next["guilds"][0]["channels"][1]["last_message_id"] = (NEWEST + 10).to_string().into();
+    state.apply(dispatch("READY", &next), &mut Vec::new());
+    apply(
+        &mut state,
+        "PASSIVE_UPDATE_V2",
+        json!({
+            "guild_id": G1.to_string(),
+            "updated_channels": [{
+                "id": GENERAL.to_string(),
+                "last_message_id": (NEWEST + 20).to_string(),
+                "last_pin_timestamp": null,
+            }],
+        }),
+    );
+
+    let stale_msg: model::Message =
+        serde_json::from_str(&message(NEWEST + 5, GENERAL).to_string()).unwrap();
+    let outcome = state.finish_load(pre_ready, vec![stale_msg], true, &mut Vec::new());
+    assert_eq!(outcome, PageOutcome::Outdated);
+
+    let ack = state.mark_read(id(GENERAL), &mut Vec::new()).unwrap();
+    assert!(
+        ack.now,
+        "outdated load must not clear stale cursor: {ack:?}"
+    );
 }
