@@ -2636,7 +2636,7 @@ fn an_undone_ack_forgets_the_count_it_started() {
         .expect("an ack");
 
     let mut events = Vec::new();
-    assert!(state.undo_ack(ack.channel, ack.before, ack.after, &mut events));
+    assert!(state.undo_ack(ack.channel, ack.before, ack.after, false, &mut events));
 
     assert!(
         events

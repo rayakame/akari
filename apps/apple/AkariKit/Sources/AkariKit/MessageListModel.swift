@@ -208,6 +208,8 @@ public final class MessageListModel {
     public private(set) var unreadBar: UnreadBar?
     /// Counts the jumps to the first unread message; on each the view scrolls the line to its top.
     public private(set) var unreadJumps = 0
+    /// Goes up with a batch that may change what the messages allow (their actions).
+    public private(set) var actionsVersion = 0
     /// The last jump to a message that landed.
     public private(set) var messageJump: MessageJump?
     /// Who started the thread, by name, if the store or the loaded messages know them.
@@ -236,12 +238,16 @@ public final class MessageListModel {
     @ObservationIgnored private var readUpTo: MessageId?
     // Whether `readUpTo` came from the store or a mark as read, not from the first rows shown.
     @ObservationIgnored private var readUpToKnown = false
+    // The message a Mark Unread named: the line may stand over the user's own.
+    @ObservationIgnored private var markedFrom: MessageId?
+    @ObservationIgnored private var marks = 0
+    @ObservationIgnored private var pendingMarks: PendingMarks?
     // The read positions whose line the view said was out of sight, and on screen; the line of a
     // later position starts unplaced.
     @ObservationIgnored private var hiddenLineFrom: MessageId?
     @ObservationIgnored private var seenLineFrom: MessageId?
     // Set once the session has had the core read the channel: a READY then brings our own ack.
-    @ObservationIgnored var readHere = false
+    @ObservationIgnored private var readHere = false
     // Mentions in this channel are named from its guild.
     @ObservationIgnored private var guildId: GuildId?
     // Read again while the store doesn't know the channel: a launch opens it before the cache.
@@ -520,8 +526,86 @@ public final class MessageListModel {
             hidesDownloads: store.hidesMediaDownloads(channelId: shown.channelId), account: account)
     }
 
+    /// Mark Unread from `message` was asked: the new messages line stands over it at once, the
+    /// user's own message too. What it returns takes Discord's answer, whether it took the mark:
+    /// a mark it didn't take puts the line back where Discord has it.
+    func markUnread(from message: MessageId) -> (_ taken: Bool) -> Void {
+        marks += 1
+        let mark = marks
+        if var pending = pendingMarks {
+            pending.unanswered.insert(mark)
+            pending.shown = mark
+            pendingMarks = pending
+        } else {
+            pendingMarks = PendingMarks(unanswered: [mark], shown: mark, trueLine: (mark - 1, linePosition))
+        }
+        let marked = LinePosition(
+            readUpTo: MessageId(rawValue: message.rawValue == 0 ? 0 : message.rawValue - 1),
+            known: true, markedFrom: message)
+        linePosition = marked
+        return { [weak self] taken in
+            guard let self, var pending = pendingMarks, pending.unanswered.remove(mark) != nil
+            else {
+                return
+            }
+            var nextLine: LinePosition?
+            if taken {
+                if mark > pending.trueLine.mark {
+                    pending.trueLine = (mark, marked)
+                    readHere = false
+                    if pending.shown == nil {
+                        nextLine = marked
+                    }
+                }
+            } else if pending.shown == mark {
+                pending.shown = nil
+                nextLine = pending.trueLine.line
+            }
+            pendingMarks = pending.unanswered.isEmpty ? nil : pending
+            if let nextLine {
+                linePosition = nextLine
+            }
+        }
+    }
+
+    private struct PendingMarks {
+        var unanswered: Set<Int>
+        // The mark whose line shows before Discord's answer to it.
+        var shown: Int?
+        // Where Discord has the line: before the unanswered marks, or at the newest one it took.
+        var trueLine: (mark: Int, line: LinePosition)
+    }
+
+    private struct LinePosition {
+        var readUpTo: MessageId?
+        var known: Bool
+        var markedFrom: MessageId?
+    }
+
+    private var linePosition: LinePosition {
+        get { LinePosition(readUpTo: readUpTo, known: readUpToKnown, markedFrom: markedFrom) }
+        set {
+            (readUpTo, readUpToKnown, markedFrom) = (newValue.readUpTo, newValue.known, newValue.markedFrom)
+            hiddenLineFrom = nil
+            seenLineFrom = nil
+            placeNewMessagesLine()
+        }
+    }
+
+    // Called when the session tells the core this list is being read. A channel held by Mark
+    // Unread is not auto-acked by the core, so `readHere` stays false while a mark stands.
+    func noteReading() {
+        if markedFrom == nil {
+            readHere = true
+        }
+    }
+
     // Marked read or a send: only a message newer than what is known now starts the next line.
     func endNewMessagesLine() {
+        markedFrom = nil
+        pendingMarks = nil
+        hiddenLineFrom = nil
+        seenLineFrom = nil
         // A latest load would overtake a running jump too, but at the present none runs.
         if aroundLoadRunning {
             supersedeJumps()
@@ -536,15 +620,26 @@ public final class MessageListModel {
         placeNewMessagesLine()
     }
 
-    // READY's position is Discord's, newer when the user read on another device meanwhile.
+    // READY's position is Discord's, newer when the user read on another device meanwhile. Under
+    // unanswered marks it moves where Discord has the line, and their answers settle what shows.
     func newSession() {
-        guard !readHere, let state = store.readState(channelId: channelId) else {
+        guard !readHere || pendingMarks != nil, let state = store.readState(channelId: channelId) else {
             return
         }
         let position = state.acked ?? MessageId(rawValue: 0)
+        if var pending = pendingMarks {
+            if (pending.trueLine.line.readUpTo ?? MessageId(rawValue: 0)) < position {
+                pending.trueLine.line = LinePosition(readUpTo: position, known: true, markedFrom: nil)
+                pendingMarks = pending
+            }
+            return
+        }
         if let readUpTo, readUpTo >= position {
             return
         }
+        markedFrom = nil
+        hiddenLineFrom = nil
+        seenLineFrom = nil
         readUpTo = position
         readUpToKnown = true
         placeNewMessagesLine()
@@ -588,6 +683,11 @@ public final class MessageListModel {
             reread(Set(rows.map(\.message.id)))
         } else if !updated.isEmpty {
             reread(updated)
+        }
+        if justPlaced || batch.everythingChanged || namesChanged(batch)
+            || (guildId == nil && batch.channelsChanged[nil]?.contains(channelId) == true)
+        {
+            actionsVersion += 1
         }
         // The cache's copy comes stale, before the page that refreshes it.
         if !hadRows, hasMessages, isStale, openedFrom == .network, lastLoad == nil {
@@ -795,7 +895,8 @@ public final class MessageListModel {
         }
         let line = readUpTo.flatMap { readUpTo in
             rows.first { row in
-                row.message.id > readUpTo && row.message.author.id != userId
+                row.message.id > readUpTo
+                    && (row.message.author.id != userId || row.message.id == markedFrom)
                     && row.message.delivery == .sent
             }?.id
         }
@@ -819,7 +920,8 @@ public final class MessageListModel {
             return nil
         }
         let count = rows[start...].count { row in
-            row.message.author.id != userId && row.message.delivery == .sent
+            row.message.delivery == .sent
+                && (row.message.author.id != userId || row.message.id == markedFrom)
         }
         let loaded = readPositionLoaded(readUpTo)
         // Nothing read yet has no time of its own.
@@ -845,8 +947,9 @@ public final class MessageListModel {
         guard !reachedOldest else {
             return true
         }
+        let target = markedFrom ?? position
         let oldest = rows.first { $0.message.delivery == .sent }?.message.id
-        return oldest.map { $0 <= position } ?? false
+        return oldest.map { $0 <= target } ?? false
     }
 
     // Discord's IDs carry their time: milliseconds since 2015, above the low 22 bits.

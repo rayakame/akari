@@ -820,4 +820,57 @@ struct UnreadBarTests {
         #expect(model.unreadJumps == 0)
         #expect(store.log.actions.isEmpty)
     }
+
+    @Test
+    func markingOwnNewestMessageUnreadCountsItInTheUnreadBar() throws {
+        store.update { [me] in $0.show(message(8, by: me)) }
+        shown([5, 6, 7, 8], readUpTo: 8)
+        let model = makeModel()
+        _ = model.markUnread(from: id(8))
+
+        model.setNewMessagesLineOnScreen(false)
+
+        let bar = try #require(model.unreadBar)
+        #expect(bar.count == 1)
+    }
+
+    @Test
+    func markingOldestLoadedRowUnreadTreatsReadPositionAsLoaded() async throws {
+        shown([5, 6, 7, 8], readUpTo: 8, oldest: false)
+        let model = makeModel()
+        model.markUnread(from: id(5))(true)
+        model.setNewMessagesLineOnScreen(false)
+
+        let bar = try #require(model.unreadBar)
+        #expect(bar.count == 4)
+        #expect(!bar.more)
+
+        await model.jumpToUnread()
+        #expect(model.unreadJumps == 1)
+        #expect(store.log.actions.isEmpty)
+    }
+
+    @Test
+    func reMarkingSamePositionResetsSeenAndHiddenLineMemory() throws {
+        // 1. Seeing the line at `6`, marking read, then marking unread at `7` (readUpTo = 6) again
+        //    must not suppress the unread bar when the line scrolls off screen.
+        shown([5, 6, 7, 8], readUpTo: 6)
+        let model = makeModel()
+        model.setNewMessagesLineOnScreen(true)
+        #expect(model.unreadBar == nil)
+
+        model.endNewMessagesLine()
+        #expect(model.newMessagesLine == nil)
+
+        model.markUnread(from: id(7))(true)
+        model.setNewMessagesLineOnScreen(false)
+        let bar = try #require(model.unreadBar)
+        #expect(bar.count == 2)
+
+        // 2. Hiding the line at `6`, marking read, then re-marking at `7` must start unplaced
+        //    (not immediately showing the unread bar before the view reports visibility).
+        model.endNewMessagesLine()
+        model.markUnread(from: id(7))(true)
+        #expect(model.unreadBar == nil)
+    }
 }

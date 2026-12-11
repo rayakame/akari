@@ -266,7 +266,7 @@ fn leaving_a_thread_takes_its_mentions_off_the_server_badge() {
     assert_eq!(guild_badge(&state, G1), badge(false, 0));
     assert!(
         state
-            .mark_guilds_read(&[Snowflake::new(G1)], wall_millis(), &mut Vec::new())
+            .mark_guilds_read(&[Snowflake::new(G1)], &[], wall_millis(), &mut Vec::new())
             .is_empty(),
         "nothing left to mark"
     );

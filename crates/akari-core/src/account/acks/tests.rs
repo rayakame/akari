@@ -870,6 +870,7 @@ fn refusal(
         channel,
         undo,
         after,
+        was_held: false,
         sent,
     }
 }
@@ -1225,11 +1226,11 @@ async fn a_refused_ack_leaves_its_undo_to_the_channels_newer_one() {
         Pace::Explicit,
     );
 
-    assert_eq!(wants.refuse(), [], "the newer ack still goes out");
+    assert_eq!(wants.refuse().0, [], "the newer ack still goes out");
     let newer = wants.next().await.unwrap();
     assert_eq!(single(&newer), (channel(1), message(6)));
     assert_eq!(
-        wants.refuse(),
+        wants.refuse().0,
         [refusal(
             channel(1),
             read_at(3, 2),
@@ -1262,7 +1263,7 @@ async fn a_manual_ack_elsewhere_drops_the_pending_ack() {
     wants.want(channel(4), message(4), None, None, Pace::Paced);
 
     for n in 1..=3 {
-        wants.forget(channel(n));
+        wants.echo(channel(n), message(99));
     }
     wants.retry(Instant::now());
 
@@ -1301,7 +1302,7 @@ async fn merging_keeps_the_first_seen_and_undo() {
     wants.retry(Instant::now());
 
     wants.forget_all();
-    wants.reconcile(|_| read_at(3, 2));
+    wants.reconcile(|_| read_at(3, 2), |_| false);
     let request = timeout(Duration::from_secs(60), wants.next())
         .await
         .expect("dropped at READY")
@@ -1309,7 +1310,7 @@ async fn merging_keeps_the_first_seen_and_undo() {
 
     assert_eq!(single(&request), (channel(1), message(7)));
     assert_eq!(
-        wants.refuse(),
+        wants.refuse().0,
         [refusal(
             channel(1),
             read_at(3, 2),
@@ -1331,15 +1332,18 @@ async fn ready_checks_the_acks_from_before_it_and_no_later_ones() {
 
     wants.forget_all();
     wants.want(channel(4), message(14), read_at(4, 1), None, Pace::Paced);
-    wants.reconcile(|id| {
-        if id == channel(2) {
-            read_at(2, 3)
-        } else if id == channel(5) {
-            None
-        } else {
-            read_at(9, 0)
-        }
-    });
+    wants.reconcile(
+        |id| {
+            if id == channel(2) {
+                read_at(2, 3)
+            } else if id == channel(5) {
+                None
+            } else {
+                read_at(9, 0)
+            }
+        },
+        |_| false,
+    );
     wants.retry(Instant::now());
 
     assert_eq!(
@@ -1356,7 +1360,7 @@ async fn an_ack_on_its_way_at_ready_doesnt_hold_back_the_next() {
 
     wants.forget_all();
     wants.confirmed();
-    wants.reconcile(|_| read_at(1, 1));
+    wants.reconcile(|_| read_at(1, 1), |_| false);
     wants.want(channel(1), message(11), read_at(1, 1), None, Pace::Explicit);
 
     assert_eq!(drain(&wants).await, [(channel(1), message(11))]);
@@ -1387,7 +1391,7 @@ async fn nothing_from_before_ready_goes_out_until_its_checked() {
             .is_err(),
         "sent before READY's check"
     );
-    wants.reconcile(|_| read_at(1, 1));
+    wants.reconcile(|_| read_at(1, 1), |_| false);
 
     assert_eq!(
         single(&wants.next().await.unwrap()),
@@ -1402,7 +1406,7 @@ async fn an_ack_taken_while_ready_is_swapped_in_isnt_dropped_with_an_older_one()
 
     wants.forget_all();
     wants.want(channel(1), message(10), read_at(1, 1), None, Pace::Explicit);
-    wants.reconcile(|_| read_at(9, 0));
+    wants.reconcile(|_| read_at(9, 0), |_| false);
 
     assert_eq!(drain(&wants).await, [(channel(1), message(10))]);
 
@@ -1411,7 +1415,7 @@ async fn an_ack_taken_while_ready_is_swapped_in_isnt_dropped_with_an_older_one()
     wants.forget_all();
     wants.want(channel(2), message(12), read_at(2, 1), None, Pace::Explicit);
     wants.retry(Instant::now());
-    wants.reconcile(|_| read_at(9, 0));
+    wants.reconcile(|_| read_at(9, 0), |_| false);
 
     assert_eq!(
         drain(&wants).await,
@@ -1454,11 +1458,11 @@ async fn a_refused_ack_from_before_ready_goes_back_to_ready_s_read_state() {
         Pace::Explicit,
     );
     let ready = |id: ChannelId| read_at(id.get() - 300_000_000_000_000_000, 7);
-    wants.reconcile(ready);
+    wants.reconcile(ready, |_| false);
 
     let mut refused = Vec::new();
     while let Ok(Some(_)) = timeout(Duration::from_secs(60), wants.next()).await {
-        refused.extend(wants.refuse());
+        refused.extend(wants.refuse().0);
     }
     refused.sort_unstable_by_key(|refusal| refusal.channel);
     assert_eq!(
@@ -1669,11 +1673,11 @@ async fn a_refused_ack_never_goes_back_below_ready() {
         read_at(13, 0),
         Pace::Explicit,
     );
-    wants.reconcile(|_| read_at(12, 2));
+    wants.reconcile(|_| read_at(12, 2), |_| false);
 
     wants.next().await.unwrap();
     assert_eq!(
-        wants.refuse(),
+        wants.refuse().0,
         [refusal(
             channel(1),
             read_at(12, 2),
@@ -1704,7 +1708,7 @@ async fn acks_merged_out_of_store_order_can_still_be_undone() {
 
     wants.next().await.unwrap();
     assert_eq!(
-        wants.refuse(),
+        wants.refuse().0,
         [refusal(
             channel(1),
             read_at(1, 2),
@@ -1712,4 +1716,1267 @@ async fn acks_merged_out_of_store_order_can_still_be_undone() {
             message(7)
         )]
     );
+}
+
+fn mark(wants: &Wants, channel: ChannelId, id: MessageId, mentions: u32) -> Marked {
+    wants.want_manual(
+        channel,
+        Unread {
+            position: id,
+            mentions,
+            before: read_at(9, 0),
+            after: read_at(id.get() % 100, mentions),
+            was_held: false,
+        },
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mark_goes_out_behind_what_discord_took() {
+    let wants = Wants::default();
+    wants.want(channel(1), message(9), None, read_at(9, 0), Pace::Explicit);
+    wants.next().await.unwrap();
+    wants.confirmed();
+
+    let mut marked = mark(&wants, channel(1), message(4), 2);
+    let request = timeout(Duration::from_secs(60), wants.next())
+        .await
+        .expect("the mark never went out")
+        .unwrap();
+
+    assert_eq!(request.entries, [(channel(1), message(4))]);
+    assert_eq!(request.manual, Some(2));
+    assert!(!request.bulk);
+    assert!(marked.try_recv().is_err(), "still on its way");
+    wants.confirmed();
+    assert!(matches!(marked.try_recv(), Ok(Ok(MarkOutcome::Marked))));
+    wants.want(
+        channel(1),
+        message(9),
+        read_at(4, 2),
+        read_at(9, 0),
+        Pace::Explicit,
+    );
+    assert_eq!(
+        drain(&wants).await,
+        [(channel(1), message(9))],
+        "the same position goes out again after a mark"
+    );
+}
+
+// The ack never went out, so a refused mark goes back to what Discord has.
+#[tokio::test(start_paused = true)]
+async fn a_mark_takes_the_place_of_an_unsent_ack() {
+    let wants = Wants::default();
+    wants.want(
+        channel(1),
+        message(9),
+        read_at(3, 1),
+        read_at(9, 0),
+        Pace::Paced,
+    );
+
+    let mut marked = mark(&wants, channel(1), message(4), 2);
+    let request = wants.next().await.unwrap();
+    assert_eq!(request.entries, [(channel(1), message(4))]);
+    assert_eq!(request.manual, Some(2));
+    let (refusals, waiter) = wants.refuse();
+
+    assert_eq!(
+        refusals,
+        [refusal(
+            channel(1),
+            read_at(3, 1),
+            read_at(4, 2),
+            message(4)
+        )]
+    );
+    assert!(
+        marked.try_recv().is_err(),
+        "the sender answers after the undo"
+    );
+    assert!(waiter.is_some());
+    assert!(drain(&wants).await.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ack_after_an_unsent_mark_takes_its_place() {
+    let wants = Wants::default();
+    wants.want(channel(2), message(1), None, None, Pace::Explicit);
+    wants.next().await.unwrap();
+    let mut marked = mark(&wants, channel(1), message(4), 2);
+
+    wants.want(
+        channel(1),
+        message(9),
+        read_at(4, 2),
+        read_at(9, 0),
+        Pace::Explicit,
+    );
+
+    assert!(matches!(marked.try_recv(), Ok(Ok(MarkOutcome::Replaced))));
+    wants.confirmed();
+    let request = wants.next().await.unwrap();
+    assert_eq!(request.entries, [(channel(1), message(9))]);
+    assert_eq!(request.manual, None);
+}
+
+// The ack on its way fails and comes back: it is older than the mark and mustn't raise it.
+#[tokio::test(start_paused = true)]
+async fn a_retried_ack_doesnt_merge_into_a_mark() {
+    let wants = Wants::default();
+    wants.want(
+        channel(1),
+        message(9),
+        read_at(3, 0),
+        read_at(9, 0),
+        Pace::Explicit,
+    );
+    wants.next().await.unwrap();
+    let _marked = mark(&wants, channel(1), message(4), 2);
+
+    wants.retry(Instant::now() + Duration::from_secs(2));
+
+    let request = wants.next().await.unwrap();
+    assert_eq!(request.entries, [(channel(1), message(4))]);
+    assert_eq!(request.manual, Some(2));
+    wants.confirmed();
+    assert!(drain(&wants).await.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mark_elsewhere_ends_a_pending_mark() {
+    let wants = Wants::default();
+    wants.want(channel(2), message(1), None, None, Pace::Explicit);
+    wants.next().await.unwrap();
+    let mut marked = mark(&wants, channel(1), message(4), 2);
+    assert!(wants.marking(channel(1)));
+
+    wants.echo(channel(1), message(3));
+
+    assert!(matches!(marked.try_recv(), Ok(Ok(MarkOutcome::Replaced))));
+    assert!(!wants.marking(channel(1)));
+    wants.confirmed();
+    assert!(drain(&wants).await.is_empty());
+}
+
+// Escape before Discord answered the mark: the mark's echo isn't a mark made elsewhere.
+#[tokio::test(start_paused = true)]
+async fn the_echo_of_the_mark_on_its_way_drops_nothing() {
+    let wants = Wants::default();
+    let _marked = mark(&wants, channel(1), message(4), 2);
+    wants.next().await.unwrap();
+    wants.want(
+        channel(1),
+        message(9),
+        read_at(4, 2),
+        read_at(9, 0),
+        Pace::Explicit,
+    );
+
+    assert_eq!(
+        wants.echo(channel(1), message(4)),
+        Echo::Own { superseded: true }
+    );
+    wants.confirmed();
+
+    assert_eq!(drain(&wants).await, [(channel(1), message(9))]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_echo_of_a_mark_alone_isnt_superseded() {
+    let wants = Wants::default();
+    wants.want(channel(1), message(9), None, read_at(9, 0), Pace::Explicit);
+    wants.next().await.unwrap();
+    wants.confirmed();
+    let _marked = mark(&wants, channel(1), message(4), 2);
+    timeout(Duration::from_secs(60), wants.next())
+        .await
+        .expect("the mark never went out")
+        .unwrap();
+
+    assert_eq!(
+        wants.echo(channel(1), message(4)),
+        Echo::Own { superseded: false },
+        "what went out before the mark isn't newer"
+    );
+    wants.confirmed();
+    assert_eq!(
+        wants.echo(channel(1), message(4)),
+        Echo::Elsewhere,
+        "one echo per mark"
+    );
+}
+
+// Discord's answer came first, then an ack went out, then the mark's echo.
+#[tokio::test(start_paused = true)]
+async fn a_late_echo_knows_an_ack_sent_since() {
+    let wants = Wants::default();
+    let _marked = mark(&wants, channel(1), message(4), 2);
+    wants.next().await.unwrap();
+    wants.confirmed();
+    wants.want(
+        channel(1),
+        message(9),
+        read_at(4, 2),
+        read_at(9, 0),
+        Pace::Explicit,
+    );
+    wants.next().await.unwrap();
+    wants.confirmed();
+
+    assert_eq!(
+        wants.echo(channel(1), message(4)),
+        Echo::Own { superseded: true }
+    );
+}
+
+// A new session gets none of the old one's dispatches: the echo that hadn't come never will.
+#[tokio::test(start_paused = true)]
+async fn a_new_session_ends_the_wait_for_a_marks_echo() {
+    let wants = Wants::default();
+    let _marked = mark(&wants, channel(1), message(4), 2);
+    wants.next().await.unwrap();
+    wants.confirmed();
+    wants.forget_all();
+    wants.reconcile(|_| read_at(4, 2), |_| false);
+    wants.want(
+        channel(1),
+        message(9),
+        read_at(4, 2),
+        read_at(9, 0),
+        Pace::Explicit,
+    );
+    wants.next().await.unwrap();
+    wants.confirmed();
+
+    assert_eq!(
+        wants.echo(channel(1), message(4)),
+        Echo::Elsewhere,
+        "marked again on another device"
+    );
+}
+
+// Read past the mark on another device before the session ended: READY's position isn't the mark's.
+#[tokio::test(start_paused = true)]
+async fn a_new_session_ends_the_wait_where_ready_has_another_position() {
+    let wants = Wants::default();
+    let _marked = mark(&wants, channel(1), message(4), 2);
+    wants.next().await.unwrap();
+    wants.confirmed();
+    wants.forget_all();
+    wants.reconcile(|_| read_at(9, 0), |_| false);
+    wants.want(
+        channel(1),
+        message(12),
+        read_at(9, 0),
+        read_at(12, 0),
+        Pace::Explicit,
+    );
+    wants.next().await.unwrap();
+    wants.confirmed();
+
+    assert_eq!(
+        wants.echo(channel(1), message(4)),
+        Echo::Elsewhere,
+        "marked again on another device"
+    );
+}
+
+// Discord's answer came while READY was converted, and READY has the mark: it was made after
+// the mark, whose echo went to the session before.
+#[tokio::test(start_paused = true)]
+async fn a_mark_ready_already_has_waits_for_no_echo() {
+    let wants = Wants::default();
+    let _marked = mark(&wants, channel(1), message(4), 2);
+    wants.next().await.unwrap();
+    wants.forget_all();
+    wants.confirmed();
+    wants.reconcile(|_| read_at(4, 2), |_| false);
+
+    assert_eq!(wants.echo(channel(1), message(4)), Echo::Elsewhere);
+}
+
+// Discord took the mark before READY was made, and its answer never came: READY says so.
+#[tokio::test(start_paused = true)]
+async fn a_mark_ready_already_has_is_taken_without_its_answer() {
+    for in_flight in [false, true] {
+        let wants = Wants::default();
+        let mut marked = mark(&wants, channel(1), message(4), 2);
+        if in_flight {
+            wants.next().await.unwrap();
+        }
+        wants.forget_all();
+        wants.reconcile(|_| read_at(4, 2), |_| false);
+
+        assert!(
+            matches!(marked.try_recv(), Ok(Ok(MarkOutcome::Marked))),
+            "in_flight={in_flight}"
+        );
+        if in_flight {
+            wants.refuse();
+        }
+        assert!(drain(&wants).await.is_empty(), "in_flight={in_flight}");
+        assert_eq!(wants.echo(channel(1), message(4)), Echo::Elsewhere);
+    }
+}
+
+// READY was made before Discord took the mark: the echo comes on the new session.
+#[tokio::test(start_paused = true)]
+async fn a_mark_ready_doesnt_have_yet_gets_its_echo() {
+    let wants = Wants::default();
+    let _marked = mark(&wants, channel(1), message(4), 2);
+    wants.next().await.unwrap();
+    wants.forget_all();
+    wants.confirmed();
+    wants.reconcile(|_| read_at(9, 0), |_| false);
+
+    assert_eq!(
+        wants.echo(channel(1), message(4)),
+        Echo::Own { superseded: false }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_position_was_marked_elsewhere() {
+    let wants = Wants::default();
+    let _marked = mark(&wants, channel(1), message(4), 2);
+    wants.next().await.unwrap();
+    wants.want(
+        channel(1),
+        message(9),
+        read_at(4, 2),
+        read_at(9, 0),
+        Pace::Explicit,
+    );
+
+    assert_eq!(wants.echo(channel(1), message(2)), Echo::Elsewhere);
+    wants.confirmed();
+
+    assert!(drain(&wants).await.is_empty());
+}
+
+// The user marked the channel read meanwhile: the ack carries the undo, and nobody hears of
+// the mark's refusal.
+#[tokio::test(start_paused = true)]
+async fn a_refused_mark_with_a_newer_ack_pending_answers_without_an_error() {
+    let wants = Wants::default();
+    let mut marked = mark(&wants, channel(1), message(4), 2);
+    wants.next().await.unwrap();
+    wants.want(
+        channel(1),
+        message(9),
+        read_at(4, 2),
+        read_at(9, 0),
+        Pace::Explicit,
+    );
+
+    let (refusals, waiter) = wants.refuse();
+
+    assert!(refusals.is_empty());
+    assert!(waiter.is_none());
+    assert!(matches!(marked.try_recv(), Ok(Ok(MarkOutcome::Replaced))));
+    assert_eq!(drain(&wants).await, [(channel(1), message(9))]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_mark_answers_the_first() {
+    let wants = Wants::default();
+    let mut first = mark(&wants, channel(1), message(4), 2);
+
+    let mut second = mark(&wants, channel(1), message(6), 1);
+
+    assert!(matches!(first.try_recv(), Ok(Ok(MarkOutcome::Replaced))));
+    let request = wants.next().await.unwrap();
+    assert_eq!(request.entries, [(channel(1), message(6))]);
+    assert_eq!(request.manual, Some(1));
+    assert!(second.try_recv().is_err());
+    wants.confirmed();
+    assert!(matches!(second.try_recv(), Ok(Ok(MarkOutcome::Marked))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_answers_a_pending_mark() {
+    let wants = Wants::default();
+    let mut marked = mark(&wants, channel(1), message(4), 2);
+
+    wants.close();
+
+    assert!(matches!(marked.try_recv(), Ok(Err(RequestError::Closed))));
+    let mut late = mark(&wants, channel(1), message(4), 2);
+    assert!(matches!(late.try_recv(), Ok(Err(RequestError::Closed))));
+}
+
+// READY's position is past every mark: only one Discord's position moved under is dropped.
+#[tokio::test(start_paused = true)]
+async fn a_mark_from_before_ready_goes_out_where_discord_didnt_move() {
+    let wants = Wants::default();
+    let mut kept = mark(&wants, channel(1), message(4), 2);
+    let mut dropped = mark(&wants, channel(2), message(4), 2);
+    wants.forget_all();
+
+    wants.reconcile(
+        |channel| {
+            if channel == self::channel(1) {
+                read_at(9, 0)
+            } else {
+                read_at(12, 0)
+            }
+        },
+        |_| false,
+    );
+
+    assert!(kept.try_recv().is_err());
+    assert!(matches!(dropped.try_recv(), Ok(Ok(MarkOutcome::Replaced))));
+    let request = wants.next().await.unwrap();
+    assert_eq!(request.entries, [(channel(1), message(4))]);
+    assert_eq!(request.manual, Some(2));
+}
+
+// Shift+Escape before the mark went out: the server is read, and the mark's caller hears it.
+#[tokio::test(start_paused = true)]
+async fn a_bulk_ack_after_an_unsent_mark_takes_its_place() {
+    let wants = Wants::default();
+    wants.want(channel(2), message(1), None, None, Pace::Explicit);
+    wants.next().await.unwrap();
+    let mut marked = mark(&wants, channel(1), message(4), 2);
+
+    wants.want_bulk(vec![(channel(1), message(9), read_at(4, 2), read_at(9, 0))]);
+
+    assert!(matches!(marked.try_recv(), Ok(Ok(MarkOutcome::Replaced))));
+    assert!(!wants.marking(channel(1)));
+    wants.confirmed();
+    let request = wants.next().await.unwrap();
+    assert_eq!(request.entries, [(channel(1), message(9))]);
+    assert_eq!(request.manual, None);
+    assert!(request.bulk);
+    assert_eq!(
+        wants.refuse().0,
+        [refusal(
+            channel(1),
+            read_at(9, 0),
+            read_at(9, 0),
+            message(9)
+        )],
+        "over what Discord had before the mark"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mark_goes_out_at_once() {
+    let wants = Wants::default();
+    let start = Instant::now();
+    let _marked = mark(&wants, channel(1), message(4), 2);
+
+    wants.next().await.unwrap();
+
+    assert_eq!(Instant::now(), start);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mark_on_its_way_isnt_answered_by_another_channels_ack() {
+    let wants = Wants::default();
+    let mut marked = mark(&wants, channel(1), message(4), 2);
+    wants.next().await.unwrap();
+
+    wants.want(channel(2), message(1), None, None, Pace::Explicit);
+
+    assert!(marked.try_recv().is_err());
+    let (_, waiter) = wants.refuse();
+    assert!(waiter.is_some());
+}
+
+// The ack went out, the mark is behind it: refused, the mark goes back to before that ack.
+#[tokio::test(start_paused = true)]
+async fn a_refused_ack_leaves_its_undo_to_the_mark_behind_it() {
+    let wants = Wants::default();
+    wants.want(
+        channel(1),
+        message(9),
+        read_at(3, 1),
+        read_at(9, 0),
+        Pace::Explicit,
+    );
+    wants.next().await.unwrap();
+    let _marked = mark(&wants, channel(1), message(4), 2);
+
+    assert_eq!(wants.refuse().0, []);
+
+    let request = wants.next().await.unwrap();
+    assert_eq!(request.manual, Some(2));
+    assert_eq!(
+        wants.refuse().0,
+        [refusal(
+            channel(1),
+            read_at(3, 1),
+            read_at(4, 2),
+            message(4)
+        )]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retried_ack_leaves_its_undo_to_the_mark_behind_it() {
+    let wants = Wants::default();
+    wants.want(
+        channel(1),
+        message(9),
+        read_at(3, 1),
+        read_at(9, 0),
+        Pace::Explicit,
+    );
+    wants.next().await.unwrap();
+    let _marked = mark(&wants, channel(1), message(4), 2);
+
+    wants.retry(Instant::now() + Duration::from_secs(2));
+
+    let request = wants.next().await.unwrap();
+    assert_eq!(request.manual, Some(2));
+    assert_eq!(
+        wants.refuse().0,
+        [refusal(
+            channel(1),
+            read_at(3, 1),
+            read_at(4, 2),
+            message(4)
+        )]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_mark_doesnt_answer_the_mark_after_it() {
+    let wants = Wants::default();
+    let mut first = mark(&wants, channel(1), message(4), 2);
+    wants.next().await.unwrap();
+    let mut second = mark(&wants, channel(1), message(6), 1);
+    assert!(matches!(first.try_recv(), Ok(Ok(MarkOutcome::Replaced))));
+
+    let (refusals, waiter) = wants.refuse();
+
+    assert_eq!(refusals, []);
+    assert!(waiter.is_none());
+    assert!(second.try_recv().is_err());
+    let request = wants.next().await.unwrap();
+    assert_eq!(request.entries, [(channel(1), message(6))]);
+    assert_eq!(request.manual, Some(1));
+}
+
+// The second mark is taken over what the first left in the store.
+fn first_mark(wants: &Wants) -> Marked {
+    wants.want_manual(
+        channel(1),
+        Unread {
+            position: message(4),
+            mentions: 2,
+            before: read_at(9, 0),
+            after: read_at(4, 2),
+            was_held: false,
+        },
+    )
+}
+
+fn second_mark(wants: &Wants) -> Marked {
+    wants.want_manual(
+        channel(1),
+        Unread {
+            position: message(6),
+            mentions: 1,
+            before: read_at(4, 2),
+            after: read_at(6, 1),
+            was_held: true,
+        },
+    )
+}
+
+fn second_refused_back_to(undo: Option<ReadState>, was_held: bool) -> [Refusal; 1] {
+    [Refusal {
+        was_held,
+        ..refusal(channel(1), undo, read_at(6, 1), message(6))
+    }]
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_second_mark_goes_back_to_before_an_unsent_first() {
+    let wants = Wants::default();
+    let mut first = first_mark(&wants);
+    let _second = second_mark(&wants);
+    assert!(matches!(first.try_recv(), Ok(Ok(MarkOutcome::Replaced))));
+
+    wants.next().await.unwrap();
+
+    assert_eq!(
+        wants.refuse().0,
+        second_refused_back_to(read_at(9, 0), false)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_second_mark_goes_back_to_before_a_refused_first() {
+    let wants = Wants::default();
+    let _first = first_mark(&wants);
+    wants.next().await.unwrap();
+    let _second = second_mark(&wants);
+    assert_eq!(wants.refuse().0, []);
+
+    wants.next().await.unwrap();
+
+    assert_eq!(
+        wants.refuse().0,
+        second_refused_back_to(read_at(9, 0), false)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_second_mark_goes_back_to_a_first_discord_took() {
+    let wants = Wants::default();
+    let _first = first_mark(&wants);
+    wants.next().await.unwrap();
+    let _second = second_mark(&wants);
+    wants.confirmed();
+
+    wants.next().await.unwrap();
+
+    assert_eq!(
+        wants.refuse().0,
+        second_refused_back_to(read_at(4, 2), true)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn discords_answer_to_the_first_mark_isnt_the_second_ones() {
+    let wants = Wants::default();
+    let _first = mark(&wants, channel(1), message(4), 2);
+    wants.next().await.unwrap();
+    let mut second = mark(&wants, channel(1), message(6), 1);
+
+    wants.confirmed();
+
+    assert!(second.try_recv().is_err());
+    wants.next().await.unwrap();
+    wants.confirmed();
+    assert!(matches!(second.try_recv(), Ok(Ok(MarkOutcome::Marked))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ack_over_the_second_mark_answers_it_while_the_first_is_on_its_way() {
+    let wants = Wants::default();
+    let _first = mark(&wants, channel(1), message(4), 2);
+    wants.next().await.unwrap();
+    let mut second = mark(&wants, channel(1), message(6), 1);
+
+    wants.want(
+        channel(1),
+        message(9),
+        read_at(6, 1),
+        read_at(9, 0),
+        Pace::Explicit,
+    );
+
+    assert!(matches!(second.try_recv(), Ok(Ok(MarkOutcome::Replaced))));
+}
+
+// The ack waited for READY's check; the mark made over it waits for the same one.
+#[tokio::test(start_paused = true)]
+async fn a_mark_over_an_ack_from_before_ready_is_checked_as_that_ack() {
+    let wants = Wants::default();
+    for channel in [channel(1), channel(2)] {
+        wants.want(
+            channel,
+            message(9),
+            read_at(3, 0),
+            read_at(9, 0),
+            Pace::Paced,
+        );
+    }
+    wants.forget_all();
+    let mut moved = mark(&wants, channel(1), message(4), 2);
+    let mut kept = mark(&wants, channel(2), message(4), 2);
+
+    wants.reconcile(
+        |channel| {
+            if channel == self::channel(1) {
+                read_at(7, 0)
+            } else {
+                read_at(3, 5)
+            }
+        },
+        |_| false,
+    );
+
+    assert!(matches!(moved.try_recv(), Ok(Ok(MarkOutcome::Replaced))));
+    assert!(kept.try_recv().is_err());
+    let request = wants.next().await.unwrap();
+    assert_eq!(request.entries, [(channel(2), message(4))]);
+    assert_eq!(
+        wants.refuse().0,
+        [refusal(
+            channel(2),
+            read_at(3, 5),
+            read_at(4, 2),
+            message(4)
+        )],
+        "back to READY's state"
+    );
+}
+
+// The mark's position, with its mentions read: Discord has to hear of it.
+#[tokio::test(start_paused = true)]
+async fn an_ack_at_the_position_of_a_mark_discord_took_goes_out() {
+    let wants = Wants::default();
+    let _marked = mark(&wants, channel(1), message(4), 2);
+    wants.next().await.unwrap();
+    wants.confirmed();
+
+    wants.want(
+        channel(1),
+        message(4),
+        read_at(4, 2),
+        read_at(4, 0),
+        Pace::Explicit,
+    );
+
+    assert_eq!(drain(&wants).await, [(channel(1), message(4))]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mark_elsewhere_ends_the_wait_for_an_echo() {
+    let wants = Wants::default();
+    let _marked = mark(&wants, channel(1), message(4), 2);
+    wants.next().await.unwrap();
+    wants.confirmed();
+
+    assert_eq!(wants.echo(channel(1), message(2)), Echo::Elsewhere);
+
+    assert_eq!(wants.echo(channel(1), message(4)), Echo::Elsewhere);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_echo_comes_once() {
+    let wants = Wants::default();
+    let _marked = mark(&wants, channel(1), message(4), 2);
+    wants.next().await.unwrap();
+    wants.confirmed();
+
+    assert_eq!(
+        wants.echo(channel(1), message(4)),
+        Echo::Own { superseded: false }
+    );
+
+    assert_eq!(wants.echo(channel(1), message(4)), Echo::Elsewhere);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_echo_knows_an_ack_that_waits_or_is_on_its_way() {
+    let wants = Wants::default();
+    for channel in [channel(1), channel(2)] {
+        let _marked = mark(&wants, channel, message(4), 2);
+        wants.next().await.unwrap();
+        wants.confirmed();
+    }
+    wants.want(
+        channel(1),
+        message(9),
+        read_at(4, 2),
+        read_at(9, 0),
+        Pace::Explicit,
+    );
+    wants.next().await.unwrap();
+    wants.want(
+        channel(2),
+        message(9),
+        read_at(4, 2),
+        read_at(9, 0),
+        Pace::Explicit,
+    );
+
+    assert_eq!(
+        wants.echo(channel(1), message(4)),
+        Echo::Own { superseded: true },
+        "on its way"
+    );
+    assert_eq!(
+        wants.echo(channel(2), message(4)),
+        Echo::Own { superseded: true },
+        "waiting"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_confirmed_marks_before_the_first_echo_keep_both_echoes_own() {
+    let wants = Wants::default();
+    let _first = mark(&wants, channel(1), message(100), 1);
+    wants.next().await.unwrap();
+    wants.confirmed();
+
+    let _second = mark(&wants, channel(1), message(50), 2);
+    wants.next().await.unwrap();
+    wants.confirmed();
+
+    wants.want(
+        channel(1),
+        message(200),
+        read_at(50, 2),
+        read_at(200, 0),
+        Pace::Explicit,
+    );
+
+    assert_eq!(
+        wants.echo(channel(1), message(100)),
+        Echo::Own { superseded: true }
+    );
+    assert_eq!(
+        wants.echo(channel(1), message(50)),
+        Echo::Own { superseded: true }
+    );
+    assert_eq!(drain(&wants).await, [(channel(1), message(200))]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_of_two_confirmed_marks_echoes_as_superseded_without_queued_ack() {
+    let wants = Wants::default();
+    let _first = mark(&wants, channel(1), message(100), 1);
+    wants.next().await.unwrap();
+    wants.confirmed();
+
+    let _second = mark(&wants, channel(1), message(50), 2);
+    wants.next().await.unwrap();
+    wants.confirmed();
+
+    assert_eq!(
+        wants.echo(channel(1), message(100)),
+        Echo::Own { superseded: true }
+    );
+    assert_eq!(
+        wants.echo(channel(1), message(50)),
+        Echo::Own { superseded: false }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mark_over_a_retried_or_refused_ack_from_before_ready_is_checked_as_that_ack() {
+    for refused_in_flight in [false, true] {
+        let wants = Wants::default();
+        wants.want(
+            channel(1),
+            message(9),
+            read_at(3, 0),
+            read_at(9, 0),
+            Pace::Explicit,
+        );
+        wants.next().await.unwrap();
+        wants.forget_all();
+        let mut moved = mark(&wants, channel(1), message(4), 2);
+        if refused_in_flight {
+            assert!(wants.refuse().0.is_empty());
+        } else {
+            wants.retry(Instant::now());
+        }
+        wants.reconcile(|_| read_at(7, 0), |_| false);
+        assert!(
+            matches!(moved.try_recv(), Ok(Ok(MarkOutcome::Replaced))),
+            "refused_in_flight={refused_in_flight}"
+        );
+
+        let wants = Wants::default();
+        wants.want(
+            channel(2),
+            message(9),
+            read_at(3, 0),
+            read_at(9, 0),
+            Pace::Explicit,
+        );
+        wants.next().await.unwrap();
+        wants.forget_all();
+        let mut kept = mark(&wants, channel(2), message(4), 2);
+        if refused_in_flight {
+            assert!(wants.refuse().0.is_empty());
+        } else {
+            wants.retry(Instant::now());
+        }
+        wants.reconcile(|_| read_at(3, 5), |_| false);
+        assert!(kept.try_recv().is_err());
+        let request = wants.next().await.unwrap();
+        assert_eq!(request.entries, [(channel(2), message(4))]);
+        assert_eq!(
+            wants.refuse().0,
+            [refusal(
+                channel(2),
+                read_at(3, 5),
+                read_at(4, 2),
+                message(4)
+            )],
+            "refused_in_flight={refused_in_flight}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_plain_ack_after_forget_all_over_an_unchecked_manual_mark_is_not_dropped_by_reconcile() {
+    for in_flight in [false, true] {
+        let wants = Wants::default();
+        let _mark = mark(&wants, channel(1), message(4), 2);
+        if in_flight {
+            wants.next().await.unwrap();
+        }
+        wants.forget_all();
+        wants.want(
+            channel(1),
+            message(10),
+            read_at(4, 2),
+            read_at(10, 0),
+            Pace::Explicit,
+        );
+        if in_flight {
+            wants.retry(Instant::now());
+        }
+        // READY shows a newer position (7) than before the old mark, but still behind the new ack (10).
+        wants.reconcile(|_| read_at(7, 0), |_| false);
+
+        let request = tokio::time::timeout(Duration::from_millis(50), wants.next())
+            .await
+            .expect("post-forget_all plain ack must not be dropped by reconcile")
+            .expect("queue still open");
+        assert_eq!(
+            request.entries,
+            [(channel(1), message(10))],
+            "in_flight={in_flight}"
+        );
+        wants.confirmed();
+        // Confirmed non-unchecked ack records `sent` so a duplicate ack <= 10 is suppressed.
+        wants.want(
+            channel(1),
+            message(10),
+            read_at(9, 0),
+            read_at(10, 0),
+            Pace::Explicit,
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), wants.next())
+                .await
+                .is_err(),
+            "confirmed plain ack must record sent; in_flight={in_flight}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn retried_or_held_manual_mark_resets_echoed_so_second_attempt_echo_is_own() {
+    for held in [false, true] {
+        let wants = Wants::default();
+        let _mark = mark(&wants, channel(1), message(4), 2);
+        let first = wants.next().await.unwrap();
+        assert_eq!(first.entries, [(channel(1), message(4))]);
+        // First attempt echoed before its HTTP response failed transiently or hit a hold.
+        assert_eq!(
+            wants.echo(channel(1), message(4)),
+            Echo::Own { superseded: false }
+        );
+        if held {
+            wants.hold(Instant::now());
+        } else {
+            wants.retry(Instant::now());
+        }
+
+        let second = wants.next().await.unwrap();
+        assert_eq!(second.entries, [(channel(1), message(4))]);
+        wants.confirmed();
+
+        assert_eq!(
+            wants.echo(channel(1), message(4)),
+            Echo::Own { superseded: false },
+            "second attempt echo must be classified as Own; held={held}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reconcile_clears_was_held_when_ready_drops_hold_and_never_sets_it_true() {
+    for before_forget_all in [false, true] {
+        let wants = Wants::default();
+        if !before_forget_all {
+            wants.forget_all();
+        }
+        let _was_held_cleared = wants.want_manual(
+            channel(1),
+            Unread {
+                position: message(4),
+                mentions: 1,
+                before: read_at(9, 0),
+                after: read_at(4, 1),
+                was_held: true,
+            },
+        );
+        let _not_held_stays_false = wants.want_manual(
+            channel(2),
+            Unread {
+                position: message(4),
+                mentions: 1,
+                before: read_at(9, 0),
+                after: read_at(4, 1),
+                was_held: false,
+            },
+        );
+        let _still_held_stays_true = wants.want_manual(
+            channel(3),
+            Unread {
+                position: message(4),
+                mentions: 1,
+                before: read_at(9, 0),
+                after: read_at(4, 1),
+                was_held: true,
+            },
+        );
+        if before_forget_all {
+            wants.forget_all();
+        }
+
+        wants.reconcile(|_| read_at(9, 0), |id| id == channel(2) || id == channel(3));
+
+        let mut refused = Vec::new();
+        while let Ok(Some(_)) = timeout(Duration::from_secs(60), wants.next()).await {
+            refused.extend(wants.refuse().0);
+        }
+        refused.sort_unstable_by_key(|refusal| refusal.channel);
+        assert_eq!(refused.len(), 3, "before_forget_all={before_forget_all}");
+        assert!(
+            !refused[0].was_held,
+            "before_forget_all={before_forget_all}: READY dropped hold on channel 1"
+        );
+        assert!(
+            !refused[1].was_held,
+            "before_forget_all={before_forget_all}: was_held=false must stay false even when READY keeps hold on channel 2"
+        );
+        assert!(
+            refused[2].was_held,
+            "before_forget_all={before_forget_all}: READY kept hold on channel 3"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn read_by_message_drops_queued_marks_and_older_acks_but_keeps_newer_acks() {
+    let wants = Wants::default();
+    let mut queued_mark = mark(&wants, channel(1), message(50), 1);
+    wants.want(
+        channel(2),
+        message(100),
+        read_at(10, 0),
+        read_at(100, 0),
+        Pace::Explicit,
+    );
+    wants.want(
+        channel(3),
+        message(150),
+        read_at(10, 0),
+        read_at(150, 0),
+        Pace::Explicit,
+    );
+
+    wants.read_by_message(channel(1), message(20));
+    wants.read_by_message(channel(2), message(100));
+    wants.read_by_message(channel(3), message(100));
+
+    assert!(matches!(
+        queued_mark.try_recv(),
+        Ok(Ok(MarkOutcome::Replaced))
+    ));
+    assert_eq!(drain(&wants).await, [(channel(3), message(150))]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn superseded_in_flight_mark_is_dropped_by_retry_hold_and_refuse() {
+    for finish in ["retry", "hold", "refuse"] {
+        let wants = Wants::default();
+        let mut waiter = mark(&wants, channel(1), message(50), 1);
+        let request = wants.next().await.unwrap();
+        assert_eq!(request.entries, [(channel(1), message(50))]);
+
+        wants.read_by_message(channel(1), message(100));
+        assert!(
+            matches!(waiter.try_recv(), Ok(Ok(MarkOutcome::Replaced))),
+            "{finish}"
+        );
+
+        match finish {
+            "retry" => wants.retry(Instant::now()),
+            "hold" => wants.hold(Instant::now()),
+            "refuse" => {
+                let (refused, waiter) = wants.refuse();
+                assert!(refused.is_empty(), "superseded mark must not refuse");
+                assert!(waiter.is_none());
+            }
+            _ => unreachable!(),
+        }
+
+        assert!(drain(&wants).await.is_empty(), "{finish}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn superseded_in_flight_mark_echoes_as_superseded_without_queued_work() {
+    let wants = Wants::default();
+    let mut waiter = mark(&wants, channel(1), message(50), 1);
+    let request = wants.next().await.unwrap();
+    assert_eq!(request.entries, [(channel(1), message(50))]);
+
+    wants.read_by_message(channel(1), message(100));
+    assert!(matches!(waiter.try_recv(), Ok(Ok(MarkOutcome::Replaced))));
+
+    assert_eq!(
+        wants.echo(channel(1), message(50)),
+        Echo::Own { superseded: true }
+    );
+    wants.confirmed();
+    assert_eq!(wants.echo(channel(1), message(50)), Echo::Elsewhere);
+}
+
+#[tokio::test(start_paused = true)]
+async fn want_or_bulk_while_manual_mark_is_in_flight_settles_mark_as_replaced() {
+    for bulk in [false, true] {
+        let wants = Wants::default();
+        // Establish a prior sent position at 100 so we also verify confirming the flying mark
+        // still clears `sent` and lets the subsequent ack at 100 go out.
+        wants.want(
+            channel(1),
+            message(100),
+            read_at(50, 0),
+            read_at(100, 0),
+            Pace::Explicit,
+        );
+        let first = wants.next().await.unwrap();
+        assert_eq!(first.entries, [(channel(1), message(100))]);
+        wants.confirmed();
+
+        let mut waiter = mark(&wants, channel(1), message(50), 1);
+        let flying = wants.next().await.unwrap();
+        assert_eq!(flying.entries, [(channel(1), message(50))]);
+
+        if bulk {
+            wants.want_bulk(vec![(
+                channel(1),
+                message(100),
+                read_at(50, 1),
+                read_at(100, 0),
+            )]);
+        } else {
+            wants.want(
+                channel(1),
+                message(100),
+                read_at(50, 1),
+                read_at(100, 0),
+                Pace::Explicit,
+            );
+        }
+
+        assert!(
+            matches!(waiter.try_recv(), Ok(Ok(MarkOutcome::Replaced))),
+            "bulk={bulk}: flying manual mark should settle as Replaced once newer ack is queued"
+        );
+        assert!(!wants.marking(channel(1)));
+
+        wants.confirmed();
+        let next = wants.next().await.unwrap();
+        assert_eq!(next.entries, [(channel(1), message(100))]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reconcile_keeps_wanted_entry_chained_on_kept_in_flight_entry() {
+    let wants = Wants::default();
+
+    // Channel 1: manual mark 10 -> 4 in flight, chained manual mark 4 -> 2 queued.
+    let _first = wants.want_manual(
+        channel(1),
+        Unread {
+            position: message(4),
+            mentions: 1,
+            before: read_at(10, 0),
+            after: read_at(4, 1),
+            was_held: false,
+        },
+    );
+    let flight1 = wants.next().await.unwrap();
+    assert_eq!(flight1.entries, [(channel(1), message(4))]);
+    let mut second = wants.want_manual(
+        channel(1),
+        Unread {
+            position: message(2),
+            mentions: 2,
+            before: read_at(4, 1),
+            after: read_at(2, 2),
+            was_held: true,
+        },
+    );
+
+    // READY still has position 10 (Mark 1 hasn't reached Discord yet).
+    wants.forget_all();
+    wants.reconcile(|_| read_at(10, 0), |_| false);
+
+    assert!(
+        second.try_recv().is_err(),
+        "chained second mark must survive READY when the first mark in flight is kept"
+    );
+    wants.confirmed();
+    let next = wants.next().await.unwrap();
+    assert_eq!(next.entries, [(channel(1), message(2))]);
+    // If the chained second mark is later refused, it undoes to Mark 1's state with was_held=true.
+    let (refused, _) = wants.refuse();
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].undo, read_at(4, 1));
+    assert!(refused[0].was_held);
+
+    // A superseded flying mark must NOT preserve a non-matching queued entry across READY.
+    let wants = Wants::default();
+    let _m1 = wants.want_manual(
+        channel(3),
+        Unread {
+            position: message(4),
+            mentions: 1,
+            before: read_at(10, 0),
+            after: read_at(4, 1),
+            was_held: false,
+        },
+    );
+    let _ = wants.next().await.unwrap();
+    wants.read_by_message(channel(3), message(10));
+    let mut queued = wants.want_manual(
+        channel(3),
+        Unread {
+            position: message(2),
+            mentions: 1,
+            before: read_at(4, 1),
+            after: read_at(2, 1),
+            was_held: false,
+        },
+    );
+    wants.forget_all();
+    wants.reconcile(|_| read_at(10, 0), |_| false);
+    assert!(matches!(queued.try_recv(), Ok(Ok(MarkOutcome::Replaced))));
+    wants.confirmed();
+    assert!(drain(&wants).await.is_empty());
+
+    // A plain ack below READY's position is still dropped even if a flying mark is kept.
+    let wants = Wants::default();
+    let _m = wants.want_manual(
+        channel(2),
+        Unread {
+            position: message(4),
+            mentions: 1,
+            before: read_at(10, 0),
+            after: read_at(4, 1),
+            was_held: false,
+        },
+    );
+    let _ = wants.next().await.unwrap();
+    wants.want(
+        channel(2),
+        message(8),
+        read_at(4, 1),
+        read_at(8, 0),
+        Pace::Explicit,
+    );
+    wants.forget_all();
+    wants.reconcile(|_| read_at(10, 0), |_| false);
+    wants.confirmed();
+    assert!(drain(&wants).await.is_empty());
 }

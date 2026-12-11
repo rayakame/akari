@@ -1184,6 +1184,72 @@ fn a_starter_row_offers_nothing() {
     );
 }
 
+fn link(state: &State, channel: u64, row: u64) -> String {
+    state.message_link(Snowflake::new(channel), Snowflake::new(row))
+}
+
+#[test]
+fn a_message_link_names_the_guild_or_the_dms() {
+    let state = load(owner(plain), GENERAL, &[sent(GENERAL, MIRA, 0)]);
+    assert_eq!(
+        link(&state, GENERAL, M),
+        format!("https://discord.com/channels/{G1}/{GENERAL}/{M}")
+    );
+
+    let state = load(owner(plain), DM, &[sent(DM, MIRA, 0)]);
+    assert_eq!(
+        link(&state, DM, M),
+        format!("https://discord.com/channels/@me/{DM}/{M}")
+    );
+}
+
+#[test]
+fn a_message_in_a_thread_links_the_thread() {
+    let state = load(owner(plain), THREAD, &[sent(THREAD, MIRA, 0)]);
+
+    assert_eq!(
+        link(&state, THREAD, M),
+        format!("https://discord.com/channels/{G1}/{THREAD}/{M}")
+    );
+}
+
+// The row offers no Copy Message Link; its IDs link the row, not the message it shows.
+#[test]
+fn a_starter_rows_link_is_its_own() {
+    for (name, origin) in [
+        ("loaded", Some(message(THREAD, GENERAL))),
+        ("loading", None),
+    ] {
+        let state = load(owner(plain), THREAD, &[starter(origin)]);
+        assert_eq!(
+            link(&state, THREAD, ROW),
+            format!("https://discord.com/channels/{G1}/{THREAD}/{ROW}"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_starter_row_marks_nothing_unread() {
+    let (thread, row) = (Snowflake::new(THREAD), Snowflake::new(ROW));
+    for (name, owned) in [("open", owner(plain)), ("closed", owner(archived(true)))] {
+        let mut state = load(owned, THREAD, &[starter(Some(message(THREAD, GENERAL)))]);
+        let now = state.now_millis();
+        let before = state.entities.read_states.get(thread);
+        let mut events = Vec::new();
+
+        assert!(!of_row(&state).mark_unread, "{name}");
+        assert_eq!(state.unread_needs(thread, row, now), None, "{name}");
+        assert_eq!(
+            state.mark_unread(thread, row, now, &mut events),
+            None,
+            "{name}"
+        );
+        assert!(events.is_empty(), "{name}");
+        assert_eq!(state.entities.read_states.get(thread), before, "{name}");
+    }
+}
+
 // Loading, or gone: a header and a system line, nothing to offer either.
 #[test]
 fn a_starter_row_without_its_message_offers_nothing_either() {

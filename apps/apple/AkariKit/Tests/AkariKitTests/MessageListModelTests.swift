@@ -636,4 +636,52 @@ struct MessageListModelTests {
 
         #expect(model.channelsHidingDownloads == [here])
     }
+
+    @Test(arguments: [
+        StoreEvent.guildUpdated(guildId: id(1)),
+        .channelUpdated(channelId: id(11), guildId: id(1)),
+        .currentMemberUpdated(guildId: id(1)),
+        .ready,
+    ])
+    func permissionAndChannelChangesBumpActionsVersion(_ event: StoreEvent) {
+        shown(window([1]))
+        let model = loaded()
+        let before = model.actionsVersion
+
+        model.apply(EventBatch([event]))
+
+        #expect(model.actionsVersion == before + 1)
+    }
+
+    @Test
+    func unrelatedGuildChangesKeepActionsVersionSteady() {
+        shown(window([1]))
+        let model = loaded()
+        let before = model.actionsVersion
+
+        model.apply(
+            EventBatch([
+                .guildUpdated(guildId: id(2)),
+                .channelUpdated(channelId: id(20), guildId: id(2)),
+                .currentMemberUpdated(guildId: id(2)),
+            ]))
+
+        #expect(model.actionsVersion == before)
+    }
+
+    @Test
+    func dmChannelUpdateBumpsActionsVersionOnlyForOwnChannel() {
+        let dm: ChannelId = id(99)
+        store.update {
+            $0.channels[dm] = channel(99, guild: nil, kind: .dm)
+        }
+        let model = MessageListModel(channelId: dm, userId: id(1), account: account, store: store)
+        let before = model.actionsVersion
+
+        model.apply(EventBatch([.channelUpdated(channelId: id(98), guildId: nil)]))
+        #expect(model.actionsVersion == before)
+
+        model.apply(EventBatch([.channelUpdated(channelId: dm, guildId: nil)]))
+        #expect(model.actionsVersion == before + 1)
+    }
 }

@@ -6,7 +6,8 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Mutex, Notify, mpsc};
 
 use super::apply::{
-    Derived, Entities, ForumUnreadsAsk, Learned, OlderPage, PageKey, ReadyDiff, State,
+    Applied, Derived, Entities, ForumUnreadsAsk, Learned, OlderPage, PageKey, ReadyDiff, State,
+    Unread, UnreadNeeds,
 };
 use super::badges::{Badge, Badges};
 use super::clock::Clock;
@@ -65,6 +66,8 @@ pub(crate) struct PreparedReady {
 // on top, and the state it replaced, for the caller to drop outside its locks.
 pub(crate) struct Replaced {
     pub(crate) read_states: HashMap<ChannelId, ReadState>,
+    // The channels the swap left held.
+    pub(crate) held: Vec<ChannelId>,
     _old: (Entities, Derived),
 }
 
@@ -307,13 +310,12 @@ impl Store {
         value
     }
 
-    // Returns the acks of the channels being read that the event left unread.
-    pub(crate) fn apply(&self, event: DispatchEvent) -> Vec<Ack> {
+    pub(crate) fn apply(&self, event: DispatchEvent) -> Applied {
         match event {
             DispatchEvent::Ready(ready) => {
                 let next = self.prepare_ready(*ready);
                 self.replace(next);
-                Vec::new()
+                Applied::default()
             }
             DispatchEvent::GuildCreate(guild) => match *guild {
                 GatewayGuild::Available(guild) => {
@@ -322,28 +324,34 @@ impl Store {
                     let next = Entities::from_guild(*guild, me);
                     #[cfg(test)]
                     self.park();
-                    self.write("GUILD_CREATE", |inner, events| {
+                    let acks = self.write("GUILD_CREATE", |inner, events| {
                         inner.state.add_guild(next, events);
                         inner.state.take_reading_acks()
-                    })
+                    });
+                    Applied {
+                        acks,
+                        ..Applied::default()
+                    }
                 }
                 unavailable => {
                     let event = DispatchEvent::GuildCreate(Box::new(unavailable));
                     self.write("GUILD_CREATE", |inner, events| {
-                        inner.state.apply(event, events);
-                        inner.state.take_reading_acks()
+                        let mut applied = inner.state.apply(event, events);
+                        applied.acks = inner.state.take_reading_acks();
+                        applied
                     })
                 }
             },
             DispatchEvent::NotificationSettingsUpdate(settings) => {
                 self.set_notification_flags(settings.flags);
-                Vec::new()
+                Applied::default()
             }
             event => {
                 let name = event.name();
                 self.write(name, |inner, events| {
-                    inner.state.apply(event, events);
-                    inner.state.take_reading_acks()
+                    let mut applied = inner.state.apply(event, events);
+                    applied.acks = inner.state.take_reading_acks();
+                    applied
                 })
             }
         }
@@ -423,14 +431,22 @@ impl Store {
             read_states,
             mut preparing,
         } = next;
-        let old = self.write("READY", |inner, events| {
-            inner.state.swap(entities, derived, diff, events)
+        let (old, held) = self.write("READY", |inner, events| {
+            let old = inner.state.swap(entities, derived, diff, events);
+            (old, inner.state.held_channels())
         });
         preparing.swapped = true;
         Replaced {
             read_states,
+            held,
             _old: old,
         }
+    }
+
+    pub(crate) fn hold_marked(&self, marking: impl Fn(ChannelId) -> bool) {
+        self.write("hold marked", |inner, _| {
+            inner.state.hold_marked(marking);
+        });
     }
 
     pub(crate) fn set_connection(&self, connection: ConnectionState) {
@@ -706,11 +722,20 @@ impl Store {
         })
     }
 
+    pub(crate) fn set_open_channels(&self, channels: &[ChannelId]) {
+        self.write("open", |inner, _| inner.state.set_open(channels));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holds(&self, channel: ChannelId) -> bool {
+        self.read(|inner| inner.state.holds(channel))
+    }
+
     // A connection that dropped may come back in a new session: until the host says the user
     // still reads the channels, nothing acks them.
     pub(crate) fn stop_reading(&self) {
         self.write("reading", |inner, events| {
-            inner.state.set_reading(&[], events);
+            inner.state.stop_reading(events);
         });
     }
 
@@ -719,10 +744,28 @@ impl Store {
         channel: ChannelId,
         undo: Option<ReadState>,
         after: Option<ReadState>,
+        was_held: bool,
     ) -> bool {
         self.write("undo", |inner, events| {
-            inner.state.undo_ack(channel, undo, after, events)
+            inner.state.undo_ack(channel, undo, after, was_held, events)
         })
+    }
+
+    // `None` when the message's actions don't offer it.
+    pub(crate) fn mark_unread(&self, channel: ChannelId, message: MessageId) -> Option<Unread> {
+        let now = self.now_millis();
+        self.write("mark unread", |inner, events| {
+            inner.state.mark_unread(channel, message, now, events)
+        })
+    }
+
+    pub(crate) fn unread_needs(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+    ) -> Option<UnreadNeeds> {
+        let now = self.now_millis();
+        self.read(|inner| inner.state.unread_needs(channel, message, now))
     }
 
     // `None` when the channel was read already.
@@ -732,11 +775,25 @@ impl Store {
         })
     }
 
+    pub(crate) fn ack_for_read(&self, channel: ChannelId) -> Option<Ack> {
+        self.write("mark read", |inner, events| {
+            inner.state.ack_for_read(channel, events)
+        })
+    }
+
+    pub(crate) fn channels_in_guilds(
+        &self,
+        guilds: &[GuildId],
+        candidates: &[ChannelId],
+    ) -> Vec<ChannelId> {
+        self.read(|inner| inner.state.channels_in_guilds(guilds, candidates))
+    }
+
     // Empty when nothing but forums would be acked.
-    pub(crate) fn mark_guilds_read(&self, guilds: &[GuildId]) -> Vec<Ack> {
+    pub(crate) fn mark_guilds_read(&self, guilds: &[GuildId], forced: &[ChannelId]) -> Vec<Ack> {
         let now = self.now_millis();
         self.write("mark read", |inner, events| {
-            inner.state.mark_guilds_read(guilds, now, events)
+            inner.state.mark_guilds_read(guilds, forced, now, events)
         })
     }
 
@@ -1027,27 +1084,7 @@ impl Store {
     /// through one of the current member's roles. Suppress settings don't change it: the
     /// official client still highlights such a message and only leaves out its badge.
     pub fn mentions_me(&self, message: &Message) -> bool {
-        self.read(|inner| {
-            let state = &inner.state;
-            let Some(me) = state.current_user() else {
-                return false;
-            };
-            if message.mention_everyone || message.mentions.iter().any(|user| user.id == me.user.id)
-            {
-                return true;
-            }
-            !message.mention_roles.is_empty()
-                && state
-                    .channel(message.channel_id)
-                    .and_then(|channel| channel.guild_id)
-                    .and_then(|guild| state.current_member(guild))
-                    .is_some_and(|member| {
-                        member
-                            .roles
-                            .iter()
-                            .any(|role| message.mention_roles.contains(role))
-                    })
-        })
+        self.read(|inner| inner.state.mentions_me(message))
     }
 
     /// What the channel's row shows. `Badge::default()` for channels the user can't view
@@ -1347,6 +1384,12 @@ impl Store {
         row: MessageId,
     ) -> Option<(ChannelId, MessageId)> {
         self.read(|inner| inner.state.shown_message(channel, row))
+    }
+
+    /// The link Copy Message Link copies for the row `row` of `channel`:
+    /// `https://discord.com/channels/{guild}/{channel}/{message}`, with `@me` outside a guild.
+    pub fn message_link(&self, channel: ChannelId, row: MessageId) -> String {
+        self.read(|inner| inner.state.message_link(channel, row))
     }
 
     /// [`Store::message_actions`] for a message the caller holds, which the store may have let

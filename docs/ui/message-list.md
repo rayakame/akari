@@ -14,7 +14,8 @@ client on 2026-10-10; colors in [theme.md](theme.md).
   bounce included, the list never moves on its own, and a position past the bottom counts as
   being at the bottom. A message that arrives during a gesture at the bottom keeps the list
   there: it scrolls to the new bottom once the gesture ends, unless the user scrolled up in
-  the meantime.
+  the meantime. A row that changes its height meanwhile (a relative time ticking over) waits
+  the same way.
 - Each message has 2 of vertical padding and 16 on the right. Its content starts 72 from the
   left: 16 margin, a 40 avatar column, 16 gap.
 - Text is 16 on a 22 line height. Sizes of every text style are in
@@ -24,6 +25,10 @@ client on 2026-10-10; colors in [theme.md](theme.md).
   right edge where the official client keeps its scrollbar. Under macOS's legacy scrollers the
   scroller has a gutter of its own, and the box runs up to it. Hovering the space before a group
   or the scrollbar's gutter hovers no message (observed 2026-10-14).
+- The hovered message has its hover bar over its top right corner, and a row whose menu is open
+  stays tinted, with its bar, until the menu closes
+  ([message-actions.md](message-actions.md#the-hover-bar)). A system line has the bar and the
+  menu too, without a tint.
 
 ## Groups
 
@@ -282,7 +287,9 @@ set no cursor of their own (NSTextView's own cursor area is dropped; its tooltip
 the bars over the list it shows what they say: the pointing hand over the unread bar and the jump
 bar's button, which click, the arrow over the locked banner and the status strip, which don't
 (Chris, 2026-10-23: anything clickable shows the hand). Hover follows the same authority: the row,
-the box and a link's underline. Over a window above the list (the Threads browser's shield, More
+the box, a link's underline, and the hover bar with the button under the pointer; the bar is the
+authority's own view over the rows, and the pointer over it, where it lies over the row above
+too, belongs to the bar's row. Over a window above the list (the Threads browser's shield, More
 Active Threads) the list does nothing.* A click on a link follows it even when the link is inside
 a selection (a double click on it selects its word), where a text view would start dragging the
 selection.
@@ -506,7 +513,10 @@ Akari's line (acks: [read-states.md](../protocol/read-states.md#acks-in-the-offi
   Discord's, never back. That covers a list opened from the disk cache at launch after the user
   read on another device while Akari was closed. Akari sets no channel as being read until the
   session is online, so READY's positions aren't Akari's own acks; once Akari has read the
-  channel, a later READY moves nothing.
+  channel, a later READY moves nothing. A Mark Unread Discord took ends that: the channel isn't
+  read while the mark stands, so a later READY moves the line forward again, as the official
+  client rebuilds its line on READY. A READY while a mark waits for Discord's answer moves only
+  where the line goes back to if the mark doesn't count; the answer decides what shows.
 - While there is no line, the next message from someone else gets one, also while the user
   reads at the bottom; later messages go below it. Acks, scrolling and reconnects keep it.
   Sending a message, Escape, and "Mark As Read" of the channel or its server remove it, and
@@ -528,7 +538,9 @@ Akari's bar:
   stays gone for that line; a line for a later read position can bring it back. No line, no
   bar. A line on screen when the channel opens never brings it.
 - "{n} new messages since {time}", "1 new message since {time}" for one. n counts the loaded
-  messages from others from the line on. It reads "{n}+ new messages" when the read position is
+  messages from others from the line on, and the message Mark Unread named when it is the user's
+  own, so a line over it never says 0 (the official client counts every loaded message after the
+  read position, whoever wrote it). It reads "{n}+ new messages" when the read position is
   older than every loaded message and the channel's first message isn't loaded, or when the
   list doesn't reach the present. The time is the first unread message's, as message times are
   shown, or the read position's when that message isn't loaded (a channel never read has none,

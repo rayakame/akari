@@ -8,7 +8,8 @@ import Testing
 // (the list's one cursor authority) and, after 300 ms, a hover card; a click opens its popout.
 @MainActor @Suite(.serialized, .timeLimit(.minutes(1)))
 final class ExpressionTests {
-    let list = MessageTableTests()
+    let list = MessageTableTests(
+        onScreen: MessageTableController.isOnScreen, notifications: NotificationCenter())
     let actions = MessageTableTests.RecordingActions()
     let times = TimestampText(
         locale: Locale(identifier: "en_US"), timeZone: TimeZone(identifier: "Europe/Berlin")!,
@@ -278,6 +279,23 @@ final class ExpressionTests {
         list.pointer.location = try point(at: index(of: "😀", in: view), in: view)
         list.controller.pointerMoved()
         try await eventually { self.list.controller.hoverCard.shown?.title == ":grinning:" }
+    }
+
+    // The pointer rests on the emoji while the message's menu opens over it.
+    @Test
+    func theMessagesMenuOpeningHidesTheCard() async throws {
+        show("hi <:wave:5> there")
+        let view = try text()
+        list.pointer.location = try point(at: 3, in: view)
+        list.controller.pointerMoved()
+        try await eventually { self.list.controller.hoverCard.shown != nil }
+        let menu = try #require(try list.cell(of: 1).menu(for: try list.rightClick(on: 1)))
+
+        list.notifications.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+
+        #expect(list.controller.hoverCard.shown == nil)
+        #expect(list.controller.hoverCard.panel?.isVisible != true)
+        list.notifications.post(name: NSMenu.didEndTrackingNotification, object: menu)
     }
 
     // A click opens the popout beside the item and hides the card; the server row of a server

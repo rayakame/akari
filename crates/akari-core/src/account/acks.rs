@@ -1,17 +1,17 @@
 use std::cmp::Reverse;
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
 use super::deadlines::until;
 use crate::model::{ChannelId, MessageId};
 use crate::ms;
 use crate::rest::{AccountRest, Failure, RequestError, last_viewed};
-use crate::state::{Ack, AckBody, ReadState, wall_millis};
+use crate::state::{Ack, AckBody, ReadState, Unread, wall_millis};
 
 const TARGET: &str = "akari_core::acks";
 // Like the official client: an ack about 2 s after the last message read.
@@ -85,6 +85,8 @@ struct Retry {
 struct Before {
     state: Option<ReadState>,
     after: Option<ReadState>,
+    // Whether the channel was already held unread before this ack or mark.
+    was_held: bool,
     // Taken before a READY that it hasn't been checked against yet.
     unchecked: bool,
     // Taken over the store a READY is replacing, so READY's state is what an undo goes back to.
@@ -92,10 +94,16 @@ struct Before {
 }
 
 impl Before {
-    fn now(state: Option<ReadState>, after: Option<ReadState>, replaced: bool) -> Self {
+    fn now(
+        state: Option<ReadState>,
+        after: Option<ReadState>,
+        was_held: bool,
+        replaced: bool,
+    ) -> Self {
         Self {
             state,
             after,
+            was_held,
             unchecked: false,
             replaced,
         }
@@ -110,12 +118,65 @@ impl Before {
             Self {
                 state: behind(self.state, later.state),
                 after: further(self.after, later.after),
+                was_held: self.was_held,
+                unchecked: self.unchecked || later.unchecked,
+                replaced: self.replaced || later.replaced,
+            }
+        }
+    }
+
+    // A mark and an ack don't merge: `later` replaces `self` over the state `self` was taken over.
+    // A mark still owes `self`'s READY check; a plain ack taken since doesn't, as in `then`.
+    fn over(self, later: Self, later_is_manual: bool) -> Self {
+        if !later_is_manual && self.unchecked && !later.unchecked {
+            later
+        } else {
+            Self {
+                state: self.state,
+                after: later.after,
+                was_held: self.was_held,
                 unchecked: self.unchecked || later.unchecked,
                 replaced: self.replaced || later.replaced,
             }
         }
     }
 }
+
+// Mark Unread: the position goes back, with this count; `token` names who waits for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Manual {
+    mentions: u32,
+    token: u64,
+    // Discord's MESSAGE_ACK for it came before its answer.
+    echoed: bool,
+    // Superseded by the user's own message while on its way.
+    superseded: bool,
+}
+
+// What a manual MESSAGE_ACK is to the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Echo {
+    // The channel was marked unread on another device.
+    Elsewhere,
+    // Discord's answer to Akari's own mark; `superseded` when a later ack or mark of Akari's
+    // for the channel is pending, on its way or went out, or the user wrote there since.
+    Own { superseded: bool },
+}
+
+/// How a Mark Unread ended when nothing failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MarkOutcome {
+    /// Discord took it, or a READY already has it.
+    Marked,
+    /// Something later took its place before Discord answered: the user read or marked the
+    /// channel again or wrote there, it was marked on another device, or a READY brought
+    /// another position. The store shows what replaced it.
+    Replaced,
+}
+
+pub(crate) type Marked = oneshot::Receiver<Result<MarkOutcome, RequestError>>;
+type Waiter = oneshot::Sender<Result<MarkOutcome, RequestError>>;
 
 #[derive(Debug, Clone, Copy)]
 struct Wanted {
@@ -126,6 +187,7 @@ struct Wanted {
     since: Instant,
     order: u64,
     retry: Option<Retry>,
+    manual: Option<Manual>,
 }
 
 impl Wanted {
@@ -167,6 +229,8 @@ struct Request {
     bulk: bool,
     // A single ack's; a bulk's entries carry none.
     body: AckBody,
+    // Mark Unread's mention count, in place of `body`.
+    manual: Option<u32>,
     pace: Pace,
     waited: Duration,
     failures: u32,
@@ -193,6 +257,7 @@ pub(crate) struct Refusal {
     pub(crate) channel: ChannelId,
     pub(crate) undo: Option<ReadState>,
     pub(crate) after: Option<ReadState>,
+    pub(crate) was_held: bool,
     pub(crate) sent: MessageId,
 }
 
@@ -209,6 +274,10 @@ struct Queue {
     closed: bool,
     // Each channel's latest, for when it goes out as a single ack.
     bodies: HashMap<ChannelId, AckBody>,
+    // Who waits for each channel's Mark Unread, by its token.
+    marks: HashMap<ChannelId, (u64, Waiter)>,
+    // Each channel's marks Discord took, until their MESSAGE_ACK echoes come.
+    marked: HashMap<ChannelId, VecDeque<MessageId>>,
 }
 
 impl Queue {
@@ -230,7 +299,11 @@ impl Queue {
             return;
         }
         let order = self.order();
-        let before = Before::now(before, after, self.swapping);
+        let before = self.over_unsent(
+            channel,
+            Before::now(before, after, false, self.swapping),
+            true,
+        );
         match self.wanted.entry(channel) {
             Entry::Vacant(entry) => {
                 let kind = match pace {
@@ -244,6 +317,7 @@ impl Queue {
                     since: now,
                     order,
                     retry: None,
+                    manual: None,
                 });
             }
             Entry::Occupied(mut entry) => {
@@ -276,7 +350,11 @@ impl Queue {
         }
         for (channel, id, before, after) in entries {
             let order = self.order();
-            let before = Before::now(before, after, self.swapping);
+            let before = self.over_unsent(
+                channel,
+                Before::now(before, after, false, self.swapping),
+                true,
+            );
             match self.wanted.entry(channel) {
                 Entry::Vacant(entry) => {
                     entry.insert(Wanted {
@@ -289,6 +367,7 @@ impl Queue {
                         since: now,
                         order,
                         retry: None,
+                        manual: None,
                     });
                 }
                 Entry::Occupied(mut entry) => {
@@ -304,6 +383,91 @@ impl Queue {
                         wanted.retry = None;
                     }
                 }
+            }
+        }
+    }
+
+    // A mark and an ack never merge: the later one takes the unsent one's place, over the state
+    // that one was taken over, which Discord still has. `marks_only`: acks merge as before.
+    fn over_unsent(&mut self, channel: ChannelId, before: Before, marks_only: bool) -> Before {
+        let pending = self.wanted.get(&channel);
+        if pending.is_some_and(|wanted| wanted.manual.is_some() || !marks_only)
+            && let Some(unsent) = self.wanted.remove(&channel)
+        {
+            return unsent.before.over(before, !marks_only);
+        }
+        before
+    }
+
+    // Back to `id`, which may be behind what Discord took; at once, alone, after the request on
+    // its way.
+    fn want_manual(&mut self, channel: ChannelId, unread: Unread, now: Instant) -> Marked {
+        let (waiter, marked) = oneshot::channel();
+        if self.closed {
+            let _ = waiter.send(Err(RequestError::Closed));
+            return marked;
+        }
+        let order = self.order();
+        let before = self.over_unsent(
+            channel,
+            Before::now(unread.before, unread.after, unread.was_held, self.swapping),
+            false,
+        );
+        self.wanted.insert(
+            channel,
+            Wanted {
+                id: unread.position,
+                before,
+                kind: Kind::Explicit { at: now },
+                since: now,
+                order,
+                retry: None,
+                manual: Some(Manual {
+                    mentions: unread.mentions,
+                    token: order,
+                    echoed: false,
+                    superseded: false,
+                }),
+            },
+        );
+        if let Some((_, earlier)) = self.marks.insert(channel, (order, waiter)) {
+            let _ = earlier.send(Ok(MarkOutcome::Replaced));
+        }
+        marked
+    }
+
+    fn marking(&self, channel: ChannelId) -> bool {
+        self.marks.contains_key(&channel)
+    }
+
+    // A mark that is neither pending nor on its way any more, and wasn't confirmed: something
+    // later took its place.
+    fn settle(&mut self) {
+        let wanted = &self.wanted;
+        let flight = &self.flight;
+        let waiting = |channel: &ChannelId, token: u64| {
+            let names = |wanted: &Wanted| {
+                wanted
+                    .manual
+                    .is_some_and(|manual| manual.token == token && !manual.superseded)
+            };
+            match wanted.get(channel) {
+                Some(pending) => names(pending),
+                None => flight
+                    .entries
+                    .iter()
+                    .any(|(flying, wanted)| flying == channel && names(wanted)),
+            }
+        };
+        let done: Vec<ChannelId> = self
+            .marks
+            .iter()
+            .filter(|(channel, (token, _))| !waiting(channel, *token))
+            .map(|(channel, _)| *channel)
+            .collect();
+        for channel in done {
+            if let Some((_, waiter)) = self.marks.remove(&channel) {
+                let _ = waiter.send(Ok(MarkOutcome::Replaced));
             }
         }
     }
@@ -350,19 +514,24 @@ impl Queue {
                 entries: Vec::with_capacity(channels.len()),
                 bulk: head.bulk(),
                 body: self.bodies.get(&channel).copied().unwrap_or_default(),
+                manual: head.manual.map(|manual| manual.mentions),
                 pace: head.pace(),
                 waited: Duration::ZERO,
                 failures: 0,
             };
             let mut flight = Vec::with_capacity(channels.len());
             for channel in channels {
-                let Some(wanted) = self.wanted.remove(&channel) else {
+                let Some(mut wanted) = self.wanted.remove(&channel) else {
                     continue;
                 };
-                if self
-                    .sent
-                    .get(&channel)
-                    .is_some_and(|last| wanted.id <= *last)
+                if let Some(manual) = &mut wanted.manual {
+                    manual.echoed = false;
+                }
+                if wanted.manual.is_none()
+                    && self
+                        .sent
+                        .get(&channel)
+                        .is_some_and(|last| wanted.id <= *last)
                 {
                     continue;
                 }
@@ -386,7 +555,25 @@ impl Queue {
     // What READY may already have overtaken isn't remembered as Discord's.
     fn confirmed(&mut self) {
         for (channel, wanted) in std::mem::take(&mut self.flight).entries {
-            if !wanted.unchecked() {
+            if let Some(manual) = wanted.manual {
+                if !manual.superseded {
+                    // The position went back: the next ack goes out even if it isn't newer.
+                    self.sent.remove(&channel);
+                }
+                if !manual.echoed {
+                    self.marked.entry(channel).or_default().push_back(wanted.id);
+                }
+                if !manual.superseded
+                    && !self.wanted.contains_key(&channel)
+                    && self
+                        .marks
+                        .get(&channel)
+                        .is_some_and(|(token, _)| *token == manual.token)
+                    && let Some((_, waiter)) = self.marks.remove(&channel)
+                {
+                    let _ = waiter.send(Ok(MarkOutcome::Marked));
+                }
+            } else if !wanted.unchecked() {
                 self.sent.insert(channel, wanted.id);
             }
         }
@@ -406,6 +593,9 @@ impl Queue {
             .unwrap_or(0)
             .saturating_add(1);
         for (channel, mut wanted) in flight.entries {
+            if wanted.manual.is_some_and(|manual| manual.superseded) {
+                continue;
+            }
             wanted.retry = Some(Retry { at, failures });
             self.requeue(channel, wanted);
         }
@@ -418,6 +608,9 @@ impl Queue {
             return;
         }
         for (channel, mut wanted) in flight.entries {
+            if wanted.manual.is_some_and(|manual| manual.superseded) {
+                continue;
+            }
             wanted.retry = Some(Retry {
                 at,
                 failures: wanted.failures(),
@@ -428,13 +621,28 @@ impl Queue {
 
     // A bulk of several entries goes again entry by entry. A single one is handed back, unless
     // a newer ack for the channel is pending: that one goes out and carries the undo.
-    fn refuse(&mut self, now: Instant) -> Vec<Refusal> {
+    fn refuse(&mut self, now: Instant) -> (Vec<Refusal>, Option<Waiter>) {
         let flight = std::mem::take(&mut self.flight);
         if self.closed {
-            return Vec::new();
+            return (Vec::new(), None);
         }
         let mut refused = Vec::new();
+        let mut waiter = None;
         for (channel, mut wanted) in flight.entries {
+            if wanted.manual.is_some_and(|manual| manual.superseded) {
+                continue;
+            }
+            // With something newer pending the mark is no longer what the user wants: its
+            // refusal is nobody's error, and `settle` answers it.
+            if let Some(manual) = wanted.manual
+                && !self.wanted.contains_key(&channel)
+                && self
+                    .marks
+                    .get(&channel)
+                    .is_some_and(|(token, _)| *token == manual.token)
+            {
+                waiter = self.marks.remove(&channel).map(|(_, waiter)| waiter);
+            }
             if flight.several {
                 wanted.kind = Kind::Bulk {
                     at: now,
@@ -443,17 +651,22 @@ impl Queue {
                 wanted.retry = None;
                 self.requeue(channel, wanted);
             } else if let Some(newer) = self.wanted.get_mut(&channel) {
-                newer.before = wanted.before.then(newer.before);
+                if wanted.manual.is_some() || newer.manual.is_some() {
+                    newer.before = wanted.before.over(newer.before, newer.manual.is_some());
+                } else {
+                    newer.before = wanted.before.then(newer.before);
+                }
             } else {
                 refused.push(Refusal {
                     channel,
                     undo: wanted.before.state,
                     after: wanted.before.after,
+                    was_held: wanted.before.was_held,
                     sent: wanted.id,
                 });
             }
         }
-        refused
+        (refused, waiter)
     }
 
     fn requeue(&mut self, channel: ChannelId, back: Wanted) {
@@ -464,6 +677,10 @@ impl Queue {
             }
             Entry::Occupied(mut entry) => {
                 let newer = entry.get_mut();
+                if back.manual.is_some() || newer.manual.is_some() {
+                    newer.before = back.before.over(newer.before, newer.manual.is_some());
+                    return;
+                }
                 newer.id = newer.id.max(back.id);
                 newer.before = back.before.then(newer.before);
                 newer.since = newer.since.min(back.since);
@@ -482,6 +699,7 @@ impl Queue {
     // could undo that.
     fn forget(&mut self, channel: ChannelId) {
         self.sent.remove(&channel);
+        self.marked.remove(&channel);
         let queued = self.wanted.remove(&channel).is_some();
         let flying = self.flight.entries.len();
         self.flight.entries.retain(|(id, _)| *id != channel);
@@ -494,8 +712,78 @@ impl Queue {
         }
     }
 
+    // The user's own message moved Discord's position to `id`. `marked` stays: a late echo of an
+    // earlier mark is then Akari's own, not a mark made elsewhere.
+    fn read_by_message(&mut self, channel: ChannelId, id: MessageId) {
+        if self
+            .wanted
+            .get(&channel)
+            .is_some_and(|wanted| wanted.manual.is_some() || wanted.id <= id)
+        {
+            self.wanted.remove(&channel);
+        }
+        self.sent
+            .entry(channel)
+            .and_modify(|last| *last = (*last).max(id))
+            .or_insert(id);
+        for (flying, wanted) in &mut self.flight.entries {
+            if *flying == channel
+                && let Some(manual) = &mut wanted.manual
+            {
+                manual.superseded = true;
+            }
+        }
+    }
+
+    // A manual MESSAGE_ACK at the position of Akari's mark on its way, or of the one Discord
+    // just took, is that mark's echo and drops nothing; any other was made elsewhere.
+    fn echo(&mut self, channel: ChannelId, id: MessageId) -> Echo {
+        let flying = self
+            .flight
+            .entries
+            .iter_mut()
+            .filter(|(flying, wanted)| *flying == channel && wanted.id == id)
+            .find_map(|(_, wanted)| wanted.manual.as_mut());
+        if let Some(manual) = flying {
+            manual.echoed = true;
+            return Echo::Own {
+                superseded: manual.superseded || self.wanted.contains_key(&channel),
+            };
+        }
+        let Some(pos) = self
+            .marked
+            .get(&channel)
+            .and_then(|ids| ids.iter().position(|marked| *marked == id))
+        else {
+            self.forget(channel);
+            return Echo::Elsewhere;
+        };
+        let remaining = if let Entry::Occupied(mut entry) = self.marked.entry(channel) {
+            entry.get_mut().drain(..=pos);
+            if entry.get().is_empty() {
+                entry.remove();
+                false
+            } else {
+                true
+            }
+        } else {
+            false
+        };
+        let superseded = remaining
+            || self.wanted.contains_key(&channel)
+            || self
+                .flight
+                .entries
+                .iter()
+                .any(|(flying, _)| *flying == channel)
+            || self.sent.get(&channel).is_some_and(|sent| *sent > id);
+        Echo::Own { superseded }
+    }
+
     fn forget_all(&mut self) {
         self.sent.clear();
+        // A new session gets none of the old one's dispatches: these echoes never come.
+        self.marked.clear();
         self.swapping = true;
         for wanted in self.wanted.values_mut() {
             wanted.before.unchecked = true;
@@ -507,46 +795,140 @@ impl Queue {
 
     // An ack taken before READY goes on only where READY has the position Akari acked over:
     // anything else is a read or a mark as unread elsewhere, which it mustn't undo.
-    fn reconcile(&mut self, ready: impl Fn(ChannelId) -> Option<ReadState>) {
+    fn reconcile(
+        &mut self,
+        ready: impl Fn(ChannelId) -> Option<ReadState>,
+        still_held: impl Fn(ChannelId) -> bool,
+    ) {
         self.swapping = false;
-        let keep = |channel: &ChannelId, wanted: &mut Wanted| {
-            // At READY's own position an ack still clears its mentions.
-            if seen(ready(*channel)).is_some_and(|position| wanted.id < position) {
-                tracing::debug!(
-                    target: TARGET,
-                    channel_id = channel.get(),
-                    "pending ack dropped: Discord's position is past it"
-                );
-                return false;
-            }
-            let before = &mut wanted.before;
-            let replaced = std::mem::take(&mut before.replaced);
-            if before.unchecked {
-                before.unchecked = false;
-                if seen(ready(*channel)) != seen(before.state) {
+        let mut taken = Vec::new();
+        let mut keep =
+            |channel: &ChannelId, wanted: &mut Wanted, chained: Option<Option<ReadState>>| {
+                // At READY's own position an ack still clears its mentions; a mark goes back anyway.
+                if wanted.manual.is_none()
+                    && seen(ready(*channel)).is_some_and(|position| wanted.id < position)
+                {
                     tracing::debug!(
                         target: TARGET,
                         channel_id = channel.get(),
-                        "pending ack dropped: Discord's position moved while Akari was away"
+                        "pending ack dropped: Discord's position is past it"
                     );
                     return false;
                 }
-                before.state = ready(*channel);
-            } else if replaced {
-                before.state = ready(*channel);
-            }
-            true
-        };
-        self.wanted.retain(|channel, wanted| keep(channel, wanted));
+                let before = &mut wanted.before;
+                let replaced = std::mem::take(&mut before.replaced);
+                if before.unchecked {
+                    before.unchecked = false;
+                    if seen(ready(*channel)) == seen(before.state) {
+                        before.state = ready(*channel);
+                        before.was_held &= still_held(*channel);
+                    } else if let Some(chained) = chained
+                        && seen(chained) == seen(before.state)
+                    {
+                        // Chained on top of an in-flight entry whose own `before` matched READY.
+                    } else if let Some(manual) = wanted.manual
+                        && seen(ready(*channel)) == Some(wanted.id)
+                    {
+                        tracing::debug!(
+                            target: TARGET,
+                            channel_id = channel.get(),
+                            "pending mark dropped: READY has it"
+                        );
+                        taken.push((*channel, manual.token));
+                        return false;
+                    } else {
+                        tracing::debug!(
+                            target: TARGET,
+                            channel_id = channel.get(),
+                            "pending ack dropped: Discord's position moved while Akari was away"
+                        );
+                        return false;
+                    }
+                } else if replaced {
+                    before.state = ready(*channel);
+                    before.was_held &= still_held(*channel);
+                }
+                true
+            };
         self.flight
             .entries
-            .retain_mut(|(channel, wanted)| keep(channel, wanted));
+            .retain_mut(|(channel, wanted)| keep(channel, wanted, None));
+        let flying: HashMap<ChannelId, Option<ReadState>> = self
+            .flight
+            .entries
+            .iter()
+            .filter(|(_, wanted)| !wanted.manual.is_some_and(|manual| manual.superseded))
+            .map(|(channel, wanted)| (*channel, wanted.before.after))
+            .collect();
+        self.wanted
+            .retain(|channel, wanted| keep(channel, wanted, flying.get(channel).copied()));
+        for (channel, token) in taken {
+            if !self.wanted.contains_key(&channel)
+                && self
+                    .marks
+                    .get(&channel)
+                    .is_some_and(|(waiting, _)| *waiting == token)
+                && let Some((_, waiter)) = self.marks.remove(&channel)
+            {
+                let _ = waiter.send(Ok(MarkOutcome::Marked));
+            }
+        }
+        // Taken since `forget_all`: a READY that has the mark came after its echo.
+        self.marked.retain(|channel, ids| {
+            if let Some(id) = seen(ready(*channel))
+                && let Some(pos) = ids.iter().position(|marked| *marked == id)
+            {
+                ids.drain(..=pos);
+            }
+            !ids.is_empty()
+        });
+    }
+
+    fn cancel_queued_mark(&mut self, channel: ChannelId) -> bool {
+        if !self
+            .wanted
+            .get(&channel)
+            .is_some_and(|wanted| wanted.manual.is_some())
+        {
+            return false;
+        }
+        self.wanted.remove(&channel);
+        self.settle();
+        true
+    }
+
+    fn needs_read_ack(&self, channel: ChannelId) -> bool {
+        self.flight.entries.iter().any(|(flying, wanted)| {
+            *flying == channel && wanted.manual.is_some_and(|manual| !manual.superseded)
+        }) || self.marked.contains_key(&channel)
+    }
+
+    fn marking_channels(&self) -> Vec<ChannelId> {
+        let mut channels: Vec<ChannelId> = self
+            .wanted
+            .iter()
+            .filter_map(|(channel, wanted)| wanted.manual.is_some().then_some(*channel))
+            .chain(self.flight.entries.iter().filter_map(|(channel, wanted)| {
+                wanted
+                    .manual
+                    .is_some_and(|manual| !manual.superseded)
+                    .then_some(*channel)
+            }))
+            .chain(self.marked.keys().copied())
+            .collect();
+        channels.sort_unstable();
+        channels.dedup();
+        channels
     }
 
     fn close(&mut self) {
         self.closed = true;
         self.wanted = HashMap::new();
         self.flight = Flight::default();
+        self.marked = HashMap::new();
+        for (_, (_, waiter)) in self.marks.drain() {
+            let _ = waiter.send(Err(RequestError::Closed));
+        }
     }
 }
 
@@ -585,14 +967,41 @@ impl Wants {
         after: Option<ReadState>,
         pace: Pace,
     ) {
-        self.lock()
-            .want(channel, id, before, after, pace, Instant::now());
+        let mut queue = self.lock();
+        queue.want(channel, id, before, after, pace, Instant::now());
+        queue.settle();
+        drop(queue);
         self.changed.notify_one();
     }
 
     fn want_bulk(&self, entries: Vec<BulkEntry>) {
-        self.lock().want_bulk(entries, Instant::now());
+        let mut queue = self.lock();
+        queue.want_bulk(entries, Instant::now());
+        queue.settle();
+        drop(queue);
         self.changed.notify_one();
+    }
+
+    fn want_manual(&self, channel: ChannelId, unread: Unread) -> Marked {
+        let marked = self.lock().want_manual(channel, unread, Instant::now());
+        self.changed.notify_one();
+        marked
+    }
+
+    fn marking(&self, channel: ChannelId) -> bool {
+        self.lock().marking(channel)
+    }
+
+    fn cancel_queued_mark(&self, channel: ChannelId) -> bool {
+        self.lock().cancel_queued_mark(channel)
+    }
+
+    fn needs_read_ack(&self, channel: ChannelId) -> bool {
+        self.lock().needs_read_ack(channel)
+    }
+
+    fn marking_channels(&self) -> Vec<ChannelId> {
+        self.lock().marking_channels()
     }
 
     fn note_body(&self, channel: ChannelId, body: AckBody) {
@@ -600,31 +1009,56 @@ impl Wants {
     }
 
     fn confirmed(&self) {
-        self.lock().confirmed();
+        let mut queue = self.lock();
+        queue.confirmed();
+        queue.settle();
     }
 
     fn retry(&self, at: Instant) {
-        self.lock().retry(at);
+        let mut queue = self.lock();
+        queue.retry(at);
+        queue.settle();
     }
 
     fn hold(&self, at: Instant) {
-        self.lock().hold(at);
+        let mut queue = self.lock();
+        queue.hold(at);
+        queue.settle();
     }
 
-    fn refuse(&self) -> Vec<Refusal> {
-        self.lock().refuse(Instant::now())
+    fn refuse(&self) -> (Vec<Refusal>, Option<Waiter>) {
+        let mut queue = self.lock();
+        let refused = queue.refuse(Instant::now());
+        queue.settle();
+        refused
     }
 
-    fn forget(&self, channel: ChannelId) {
-        self.lock().forget(channel);
+    fn echo(&self, channel: ChannelId, id: MessageId) -> Echo {
+        let mut queue = self.lock();
+        let echo = queue.echo(channel, id);
+        queue.settle();
+        echo
+    }
+
+    fn read_by_message(&self, channel: ChannelId, id: MessageId) {
+        let mut queue = self.lock();
+        queue.read_by_message(channel, id);
+        queue.settle();
     }
 
     fn forget_all(&self) {
         self.lock().forget_all();
     }
 
-    fn reconcile(&self, ready: impl Fn(ChannelId) -> Option<ReadState>) {
-        self.lock().reconcile(ready);
+    fn reconcile(
+        &self,
+        ready: impl Fn(ChannelId) -> Option<ReadState>,
+        still_held: impl Fn(ChannelId) -> bool,
+    ) {
+        let mut queue = self.lock();
+        queue.reconcile(ready, still_held);
+        queue.settle();
+        drop(queue);
         self.changed.notify_one();
     }
 
@@ -732,6 +1166,28 @@ impl AckSender {
         self.wants.want_bulk(entries);
     }
 
+    // Mark Unread: resolves once Discord took it or refused it, or something later replaced it.
+    pub(crate) fn want_unread(&self, channel: ChannelId, unread: Unread) -> Marked {
+        self.wants.want_manual(channel, unread)
+    }
+
+    // A Mark Unread for the channel is pending or on its way.
+    pub(crate) fn marking(&self, channel: ChannelId) -> bool {
+        self.wants.marking(channel)
+    }
+
+    pub(crate) fn cancel_queued_mark(&self, channel: ChannelId) -> bool {
+        self.wants.cancel_queued_mark(channel)
+    }
+
+    pub(crate) fn needs_read_ack(&self, channel: ChannelId) -> bool {
+        self.wants.needs_read_ack(channel)
+    }
+
+    pub(crate) fn marking_channels(&self) -> Vec<ChannelId> {
+        self.wants.marking_channels()
+    }
+
     // "Now" is when the user acted, not when the ack goes out.
     fn resolve(&self, ack: Ack) -> Option<MessageId> {
         let id = AckTarget::from(ack).resolve(self.rest.server_now_millis());
@@ -745,10 +1201,14 @@ impl AckSender {
         id
     }
 
-    // Discord set the channel's position on its own, maybe behind what was sent (a mark as unread
-    // elsewhere): what's pending for it is dropped; the next ack goes out even if it isn't newer.
-    pub(crate) fn forget(&self, channel: ChannelId) {
-        self.wants.forget(channel);
+    // A manual MESSAGE_ACK. Made elsewhere, it may be behind what was sent: what's pending is
+    // dropped, and the next ack goes out even if it isn't newer. Akari's own echo drops nothing.
+    pub(crate) fn echo(&self, channel: ChannelId, id: MessageId) -> Echo {
+        self.wants.echo(channel, id)
+    }
+
+    pub(crate) fn read_by_message(&self, channel: ChannelId, id: MessageId) {
+        self.wants.read_by_message(channel, id);
     }
 
     // A READY is coming: its read states are Discord's, whatever was sent before. What's pending
@@ -759,8 +1219,12 @@ impl AckSender {
 
     // With READY's read states as it delivered them: drops what was pending at `forget_all` where
     // Discord moved. Refused, the rest goes back to READY's state.
-    pub(crate) fn reconcile(&self, ready: impl Fn(ChannelId) -> Option<ReadState>) {
-        self.wants.reconcile(ready);
+    pub(crate) fn reconcile(
+        &self,
+        ready: impl Fn(ChannelId) -> Option<ReadState>,
+        still_held: impl Fn(ChannelId) -> bool,
+    ) {
+        self.wants.reconcile(ready, still_held);
     }
 
     pub(crate) fn close(&self) {
@@ -834,9 +1298,10 @@ async fn send(
     while let Some(request) = wants.next().await {
         let last_viewed = last_viewed(rest.server_now_millis().unwrap_or_else(wall_millis));
         let result = match request.entries[..] {
-            [(channel, id)] if !request.bulk => {
-                rest.ack(channel, id, last_viewed, request.body).await
-            }
+            [(channel, id)] if !request.bulk => match request.manual {
+                Some(mentions) => rest.ack_manual(channel, id, mentions).await,
+                None => rest.ack(channel, id, last_viewed, request.body).await,
+            },
             _ => rest.ack_bulk(&request.entries).await,
         };
         let err = match result {
@@ -876,7 +1341,7 @@ async fn send(
         }
         log(&request, Outcome::Refused(&err));
         let _gate = wants.gate();
-        let refusals = wants.refuse();
+        let (refusals, waiter) = wants.refuse();
         #[cfg(test)]
         let park = wants
             .park
@@ -890,6 +1355,9 @@ async fn send(
         }
         for refusal in refusals {
             refused(refusal);
+        }
+        if let Some(waiter) = waiter {
+            let _ = waiter.send(Err(err));
         }
         #[cfg(test)]
         if let Some((.., handled)) = park {
