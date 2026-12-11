@@ -33,8 +33,14 @@ struct PinsCommands: Commands {
 
     // AppKit still hands ⌘P to the menu under a sheet, and the views' own sheets (a form's
     // question, a link's confirmation) are nothing the session knows of.
-    static func toggle(_ session: SessionModel?) {
-        guard NSApp.modalWindow == nil, !NSApp.windows.contains(where: { $0.attachedSheet != nil }) else {
+    static func toggle(
+        _ session: SessionModel?,
+        keyWindow: () -> NSWindow? = { NSApp.keyWindow }
+    ) {
+        guard NSApp.modalWindow == nil,
+            !NSApp.windows.contains(where: { $0.attachedSheet != nil }),
+            !(keyWindow()?.contentView is ViewerView)
+        else {
             return
         }
         session?.togglePins()

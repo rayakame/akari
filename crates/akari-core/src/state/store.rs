@@ -591,6 +591,14 @@ impl Store {
         });
     }
 
+    pub(crate) fn message_gone(&self, channel: ChannelId, message: MessageId) {
+        self.write("message gone", |inner, events| {
+            inner
+                .state
+                .remove_messages(channel, &[message], false, events);
+        });
+    }
+
     pub(crate) fn ack_pins(&self, channel: ChannelId) -> bool {
         if !self.pins_unread(channel) {
             return false;

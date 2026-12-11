@@ -115,6 +115,7 @@ fn brings_media(event: &StoreEvent) -> bool {
             | StoreEvent::MessageUpdated(_)
             | StoreEvent::MessagesLoaded { .. }
             | StoreEvent::MessagesRefreshed { .. }
+            | StoreEvent::PinsChanged { .. }
             | StoreEvent::Restored
             | StoreEvent::Ready
             | StoreEvent::DisplaySettingsChanged

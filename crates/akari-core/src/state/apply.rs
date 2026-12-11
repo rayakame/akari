@@ -1244,6 +1244,7 @@ impl State {
         let next = Arc::new(known.patch(update));
         if next != known {
             let id = next.id;
+            let behind = self.list_behind(id);
             self.mark_channel(&next);
             self.threads.remove(&known);
             self.threads.add(&next);
@@ -1251,6 +1252,7 @@ impl State {
             self.changing_pins(id, events, |state| {
                 state.entities.channels.insert(id, stored);
             });
+            self.tell_lists_behind([(id, behind)], events);
             events.push(StoreEvent::ChannelUpdated(next.clone()));
             if self.drop_stale_latest(id, known.last_message_id) {
                 self.reread_boxes(id, events);
@@ -2034,11 +2036,12 @@ impl State {
         self.windows.pending(channel, id)
     }
 
-    // A post's first message can be here from post-data alone: its card's media asks for it.
+    // A post's first message or a pin can be here outside the channel's window: media asks for it.
     pub(crate) fn message(&self, channel: ChannelId, id: MessageId) -> Option<Arc<Message>> {
         self.windows
             .message(channel, id)
             .or_else(|| self.preview_message(channel, id))
+            .or_else(|| self.windows.pinned(channel, id))
     }
 
     pub(crate) fn current_user(&self) -> Option<Arc<CurrentUser>> {

@@ -266,6 +266,10 @@ final class MessageListBridge: MessageListActions {
         messages.viewer(items, at: index, of: row)
     }
 
+    func mediaViewerOpen(_ open: Bool) {
+        messages.setMediaViewerOpen(open)
+    }
+
     func revealMedia(_ key: MediaKey) {
         messages.reveal(media: key)
     }

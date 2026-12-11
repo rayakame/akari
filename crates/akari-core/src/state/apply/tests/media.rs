@@ -513,3 +513,109 @@ fn a_media_channels_posts_hide_download_options() {
         "the channel turned the option back on"
     );
 }
+
+fn load_dm_pins(state: &mut State, messages: &[Value]) {
+    let ask = state
+        .begin_pins(
+            Snowflake::new(DM),
+            crate::state::PinsLoad::First,
+            &mut Vec::new(),
+        )
+        .expect("begin pins");
+    let items: Vec<Value> = messages
+        .iter()
+        .enumerate()
+        .map(|(i, message)| {
+            json!({
+                "pinned_at": format!("2026-10-02T09:30:{:02}.000000+00:00", 20 - i),
+                "message": message,
+            })
+        })
+        .collect();
+    let page: crate::model::MessagePins =
+        serde_json::from_str(&json!({"items": items, "has_more": false}).to_string()).unwrap();
+    state.finish_pins(ask, page, &mut Vec::new());
+}
+
+fn pin_cover(state: &State, id: u64) -> Option<MediaCover> {
+    let pin = state
+        .pins(Snowflake::new(DM))
+        .items
+        .into_iter()
+        .find(|item| item.message.id == Snowflake::new(id))
+        .expect("pinned message");
+    state.shown_attachments(&pin.message, wall_millis())[0].cover
+}
+
+#[test]
+fn pinned_only_dm_messages_are_included_in_scans_settled_and_kept_across_ready() {
+    let mut state = ready_state();
+    // DM is NOT viewed in any message window: messages 10 and 11 live only in pins.
+    load_dm_pins(
+        &mut state,
+        &[
+            with_image(dm_message(10, DM), MIRA, image(0, None)),
+            with_image(dm_message(11, DM), MIRA, image(0, None)),
+        ],
+    );
+    assert_eq!(pin_cover(&state, 10), Some(MediaCover::Pending));
+    assert_eq!(pin_cover(&state, 11), Some(MediaCover::Pending));
+
+    assert_eq!(
+        state.scans_due(false),
+        vec![(
+            Snowflake::new(DM),
+            vec![Snowflake::new(10), Snowflake::new(11)]
+        )]
+    );
+
+    state.ask_scans(&[Snowflake::new(10), Snowflake::new(11)]);
+    state.forget_gone_scans();
+    assert!(
+        state.scans_due(false).is_empty(),
+        "forget_gone_scans must keep asked scans for pinned messages"
+    );
+
+    let mut events = Vec::new();
+    state.settle_scans(
+        Snowflake::new(DM),
+        &[Snowflake::new(10), Snowflake::new(11)],
+        &mut events,
+    );
+    let described: Vec<String> = events.iter().map(describe).collect();
+    assert_eq!(described, [format!("PinsChanged({DM})")]);
+    assert_eq!(pin_cover(&state, 10), None);
+    assert_eq!(pin_cover(&state, 11), None);
+}
+
+#[test]
+fn friendship_changes_emit_single_pins_changed_for_private_pinned_media() {
+    let mut state = ready_state();
+    load_dm_pins(
+        &mut state,
+        &[
+            with_image(dm_message(10, DM), MIRA, image(0, None)),
+            with_image(dm_message(11, DM), MIRA, image(0, None)),
+        ],
+    );
+    assert_eq!(pin_cover(&state, 10), Some(MediaCover::Pending));
+    assert_eq!(pin_cover(&state, 11), Some(MediaCover::Pending));
+
+    let events = apply(
+        &mut state,
+        "RELATIONSHIP_ADD",
+        json!({"id": MIRA.to_string(), "type": 1, "user_ignored": false}),
+    );
+    assert_eq!(events, [format!("PinsChanged({DM})")]);
+    assert_eq!(pin_cover(&state, 10), None);
+    assert_eq!(pin_cover(&state, 11), None);
+
+    let events = apply(
+        &mut state,
+        "RELATIONSHIP_REMOVE",
+        json!({"id": MIRA.to_string(), "type": 1}),
+    );
+    assert_eq!(events, [format!("PinsChanged({DM})")]);
+    assert_eq!(pin_cover(&state, 10), Some(MediaCover::Pending));
+    assert_eq!(pin_cover(&state, 11), Some(MediaCover::Pending));
+}

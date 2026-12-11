@@ -282,7 +282,7 @@ impl State {
         self.name_pin(channel, events);
     }
 
-    pub(super) fn remove_messages(
+    pub(crate) fn remove_messages(
         &mut self,
         channel: ChannelId,
         ids: &[MessageId],

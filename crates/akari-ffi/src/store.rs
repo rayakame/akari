@@ -593,7 +593,7 @@ impl Store {
         let page = self.core.pins(channel_id);
         let names = Names::new(&self.core, channel_id);
         let mut misses = 0;
-        PinsPage {
+        let page = PinsPage {
             items: page
                 .items
                 .iter()
@@ -604,7 +604,16 @@ impl Store {
                 .collect(),
             has_more: page.has_more,
             state: page.state.into(),
+        };
+        if misses > 0 {
+            tracing::debug!(
+                target: "akari_ffi::content",
+                channel_id = channel_id.get(),
+                misses,
+                "parsed on read"
+            );
         }
+        page
     }
 
     /// Whether `Account.fetch_thread` or `check_thread` found this session that the user can't

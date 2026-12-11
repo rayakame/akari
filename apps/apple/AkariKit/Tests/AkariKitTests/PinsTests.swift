@@ -419,6 +419,45 @@ final class PinsModelTests {
         session.close()
     }
 
+    @Test
+    func unrelatedReplyTargetChangesDoNotRereadPinsAndCrossChannelTargetsUpdate() async throws {
+        let sameChannel = reply(104, to: 1, in: 11, by: ray)
+        let crossChannel = reply(105, to: 2, in: 12, by: ray)
+        store.update { $0.pins[id(11)] = pinned([sameChannel, crossChannel]) }
+        let session = session()
+        let pins = try await opened(session)
+
+        let readsBefore = store.log.reads.filter { $0 == .pins(id(11)) }.count
+        session.apply(EventBatch([.replyTargetChanged(channelId: id(11), targetId: id(999))]))
+        #expect(store.log.reads.filter { $0 == .pins(id(11)) }.count == readsBefore)
+
+        store.update { $0.answer(.deleted, message: 2, in: 12) }
+        session.apply(EventBatch([.replyTargetChanged(channelId: id(12), targetId: id(2))]))
+        #expect(pins.rows.last?.reply?.target == .deleted)
+        session.close()
+    }
+
+    @Test
+    func rereadBatchesReplyTargetReadsPerChannel() async throws {
+        let first = reply(104, to: 1, in: 11, by: ray)
+        let second = reply(105, to: 2, in: 11, by: ray)
+        let duplicate = reply(106, to: 1, in: 11, by: ray)
+        store.update {
+            $0.pins[id(11)] = pinned([first, second, duplicate])
+            $0.answer(.deleted, message: 2, in: 11)
+        }
+        let session = session()
+        let pins = try await opened(session)
+
+        #expect(pins.rows.map { $0.reply?.target } == [.notLoaded, .deleted, .notLoaded])
+        #expect(store.log.reads.contains(.replyTargets(id(11), [id(1), id(2)])))
+        let singleReads = store.log.reads.filter {
+            if case .replyTarget = $0 { true } else { false }
+        }
+        #expect(singleReads.isEmpty)
+        session.close()
+    }
+
     // A pin the gateway couldn't place (no copy of its message): the dot says so, and the core
     // asks again where Discord named a newer pin than the list has.
     @Test
@@ -539,6 +578,51 @@ final class PinsModelTests {
         session.apply(EventBatch([.pinsUnreadChanged(channelId: id(11))]))
         #expect(store.log.calls.filter { $0 == .ackPins(id(11)) }.count == 3, "not once it closed")
         session.close()
+    }
+
+    @Test
+    func unmuteOrJoinWhileOpenAcksNewlyUnreadPinsWithoutReloading() async throws {
+        store.update { state in
+            state.pins[id(11)] = self.pins([], in: 11)
+            state.pins[id(20)] = self.pins([], in: 20)
+            state.pins[id(31)] = self.pins([], in: 31)
+        }
+        // 1. Guild channel unmute.
+        let guildSession = session(in: 11)
+        defer { guildSession.close() }
+        _ = try await opened(guildSession)
+        store.log.forget()
+        store.update { $0.unreadPins = [] }
+        guildSession.apply(EventBatch([.guildSettingsChanged(guildId: id(1))]))
+        #expect(store.log.calls.filter { $0 == .ackPins(id(11)) }.isEmpty)
+
+        store.update { $0.unreadPins = [id(11)] }
+        guildSession.apply(EventBatch([.guildSettingsChanged(guildId: id(1))]))
+        await Task.yield()
+        #expect(store.log.calls.filter { $0 == .ackPins(id(11)) }.count == 1)
+        #expect(store.log.calls.filter { $0 == .loadPins(id(11)) }.isEmpty)
+
+        // 2. DM unmute (guildId == nil).
+        let dmSession = session(in: 20)
+        defer { dmSession.close() }
+        _ = try await opened(dmSession)
+        store.log.forget()
+        store.update { $0.unreadPins = [id(20)] }
+        dmSession.apply(EventBatch([.guildSettingsChanged(guildId: nil)]))
+        await Task.yield()
+        #expect(store.log.calls.filter { $0 == .ackPins(id(20)) }.count == 1)
+        #expect(store.log.calls.filter { $0 == .loadPins(id(20)) }.isEmpty)
+
+        // 3. Thread join (channel update).
+        let threadSession = session(in: 31)
+        defer { threadSession.close() }
+        _ = try await opened(threadSession)
+        store.log.forget()
+        store.update { $0.unreadPins = [id(31)] }
+        threadSession.apply(EventBatch([.channelUpdated(channelId: id(31), guildId: id(1))]))
+        await Task.yield()
+        #expect(store.log.calls.filter { $0 == .ackPins(id(31)) }.count == 1)
+        #expect(store.log.calls.filter { $0 == .loadPins(id(31)) }.isEmpty)
     }
 
     // The view opens it as it shows.
@@ -726,6 +810,36 @@ final class PinsModelTests {
     }
 
     @Test
+    func synchronousBackToBackUnpinMarksBusyImmediatelyAndSendsOnce() async throws {
+        store.update { state in
+            state.pins[id(11)] = self.pins([103])
+            state.allow(allowed(unpin: true), message: 103, in: 11)
+        }
+        account.holdPins.withLock { $0 = true }
+        let session = session()
+        defer { session.close() }
+        let pins = try await opened(session)
+        let row = try #require(pins.rows.first)
+
+        // Modal confirmation must not mark busy before the user confirms.
+        pins.unpin(row, shift: false)
+        #expect(session.pinQuestion != nil)
+        #expect(pins.unpinning.isEmpty)
+        session.answerPinQuestion(false)
+
+        // Two synchronous Shift-clicks in the same turn send only one unpin request.
+        pins.unpin(row, shift: true)
+        #expect(pins.unpinning.contains(id(103)))
+        pins.unpin(row, shift: true)
+        try await eventually { self.store.log.calls.contains(.unpin(id(11), id(103))) }
+        account.pinReplies.send(())
+        account.pinReplies.finish()
+
+        try await eventually { pins.unpinning.isEmpty }
+        #expect(store.log.calls.filter { $0 == .unpin(id(11), id(103)) }.count == 1)
+    }
+
+    @Test
     func aRefusedUnpinOffersToTryAgain() async throws {
         store.update { state in
             state.pins[id(11)] = self.pins([103])
@@ -745,6 +859,61 @@ final class PinsModelTests {
         session.answerMessageConfirmation(true)
         try await eventually { self.store.log.calls.filter { $0 == .unpin(id(11), id(103)) }.count == 2 }
         session.close()
+    }
+
+    @Test
+    func closingThePopoutOrSessionStopsARetiredModelFromLoadingOrAckingAgain() async throws {
+        account.holdPinLoads.withLock { $0 = true }
+        account.pinsAfterLoad.withLock { $0[id(11)] = self.pins([103], more: true) }
+        let session = session()
+        defer { session.close() }
+        session.togglePins()
+        let pins = try #require(session.pins)
+
+        let opening = Task { await pins.open() }
+        try await eventually { self.store.log.calls.contains(.loadPins(id(11))) }
+        // Queue a follow-up reload while the first page is still in flight, then close the popout.
+        session.apply(EventBatch([.pinsUnreadChanged(channelId: id(11))]))
+        session.closePins()
+        #expect(session.pins == nil)
+
+        account.holdPinLoads.withLock { $0 = false }
+        account.pinLoadReplies.send(())
+        await opening.value
+        for _ in 0..<5 {
+            await Task.yield()
+        }
+
+        #expect(store.log.calls.filter { $0 == .loadPins(id(11)) }.count == 1)
+        let acksBefore = store.log.calls.filter { $0 == .ackPins(id(11)) }.count
+
+        // Subsequent calls or events on the retired model must not issue requests.
+        await pins.open()
+        await pins.retry()
+        await pins.loadMore()
+        pins.apply(EventBatch([.pinsUnreadChanged(channelId: id(11))]))
+        for _ in 0..<5 {
+            await Task.yield()
+        }
+        #expect(store.log.calls.filter { $0 == .loadPins(id(11)) }.count == 1)
+        #expect(store.log.calls.filter { $0 == .loadMorePins(id(11)) }.count == 0)
+        #expect(store.log.calls.filter { $0 == .ackPins(id(11)) }.count == acksBefore)
+
+        // Closing the session also retires an open pins model.
+        account.holdPinLoads.withLock { $0 = true }
+        session.togglePins()
+        let second = try #require(session.pins)
+        let reopening = Task { await second.open() }
+        try await eventually { self.store.log.calls.filter { $0 == .loadPins(id(11)) }.count == 2 }
+        session.apply(EventBatch([.pinsUnreadChanged(channelId: id(11))]))
+        session.close()
+        account.holdPinLoads.withLock { $0 = false }
+        account.pinLoadReplies.send(())
+        await reopening.value
+        for _ in 0..<5 {
+            await Task.yield()
+        }
+        #expect(store.log.calls.filter { $0 == .loadPins(id(11)) }.count == 2)
     }
 }
 
@@ -886,7 +1055,7 @@ final class PinsButtonTests {
 
     // Removed from a private thread without Manage Threads: Discord sends no delete of it.
     @Test
-    func thePopoutClosesAndStaysShutInAPrivateThreadTheUserLeft() {
+    func thePopoutClosesInAPrivateThreadTheUserLeft() {
         store.update { state in
             state.channels[id(31)]?.thread?.private = true
             state.permissions[id(31)] = [.viewChannel, .sendMessages]
@@ -897,11 +1066,9 @@ final class PinsButtonTests {
 
         store.update { $0.channels[id(31)]?.thread?.joined = false }
         session.apply(EventBatch([.channelUpdated(channelId: id(31), guildId: id(1))]))
-        #expect(session.pins == nil)
-        session.togglePins()
 
         #expect(session.pins == nil)
-        #expect(session.pinsDisabled)
+        #expect(session.messages?.channelId == id(11))
         session.close()
     }
 
@@ -933,5 +1100,308 @@ final class PinsButtonTests {
         session.togglePins(of: id(99))
         #expect(session.pins == nil)
         session.close()
+    }
+
+    @Test(arguments: [
+        StoreEvent.channelUpdated(channelId: id(11), guildId: id(1)),
+        .guildUpdated(guildId: id(1)),
+        .currentMemberUpdated(guildId: id(1)),
+        .ready,
+    ])
+    func canUnpinInvalidatesObservationOnPermissionAndChannelUpdates(event: StoreEvent) throws {
+        store.update { state in
+            state.pins[id(11)] = PinsPage(
+                items: [PinnedMessage(message: message(103, in: 11), pinnedAt: Date(timeIntervalSince1970: 1))],
+                hasMore: false, state: .loaded)
+            state.allow(
+                MessageActions(
+                    reply: true, replyPings: true, mentionToggle: true, edit: false, delete: false,
+                    pin: false, unpin: true, react: false, toggleReaction: false, removeReactions: false,
+                    markUnread: false, copyLink: true, createThread: false, viewThread: false),
+                message: 103, in: 11)
+        }
+        session.togglePins()
+        let pins = try #require(session.pins)
+        let row = try #require(pins.rows.first)
+        nonisolated(unsafe) var observed = false
+        let before = withObservationTracking {
+            pins.canUnpin(row)
+        } onChange: {
+            observed = true
+        }
+        #expect(before)
+
+        store.update { $0.allow(nil, message: 103, in: 11) }
+        session.apply(EventBatch([event]))
+
+        #expect(observed)
+        #expect(!pins.canUnpin(row))
+        session.close()
+    }
+
+    @Test
+    func canUnpinIgnoresUnrelatedChannelUpdates() throws {
+        store.update { state in
+            state.pins[id(11)] = PinsPage(
+                items: [PinnedMessage(message: message(103, in: 11), pinnedAt: Date(timeIntervalSince1970: 1))],
+                hasMore: false, state: .loaded)
+            state.allow(
+                MessageActions(
+                    reply: true, replyPings: true, mentionToggle: true, edit: false, delete: false,
+                    pin: false, unpin: true, react: false, toggleReaction: false, removeReactions: false,
+                    markUnread: false, copyLink: true, createThread: false, viewThread: false),
+                message: 103, in: 11)
+        }
+        session.togglePins()
+        let pins = try #require(session.pins)
+        let row = try #require(pins.rows.first)
+
+        nonisolated(unsafe) var observed = false
+        _ = withObservationTracking {
+            pins.canUnpin(row)
+        } onChange: {
+            observed = true
+        }
+        session.apply(EventBatch([.channelUpdated(channelId: id(99), guildId: id(1))]))
+        #expect(!observed)
+        #expect(pins.canUnpin(row))
+        session.close()
+    }
+
+    @Test(arguments: [
+        StoreEvent.displaySettingsChanged,
+        .userUpdated(userId: id(2)),
+        .guildUpdated(guildId: id(1)),
+        .currentMemberUpdated(guildId: id(1)),
+        .channelUpdated(channelId: id(11), guildId: id(1)),
+    ])
+    func openPinsRereadOnDisplaySettingsAndNameUpdates(event: StoreEvent) throws {
+        store.update { state in
+            state.pins[id(11)] = PinsPage(
+                items: [PinnedMessage(message: message(103, in: 11, content: "before"), pinnedAt: Date(timeIntervalSince1970: 1))],
+                hasMore: false, state: .loaded)
+        }
+        session.togglePins()
+        let pins = try #require(session.pins)
+        #expect(pins.rows.first?.message.content == "before")
+
+        store.update { state in
+            state.pins[id(11)] = PinsPage(
+                items: [PinnedMessage(message: message(103, in: 11, content: "after"), pinnedAt: Date(timeIntervalSince1970: 1))],
+                hasMore: false, state: .loaded)
+        }
+        session.apply(EventBatch([event]))
+
+        #expect(pins.rows.first?.message.content == "after")
+        session.close()
+    }
+
+    @Test
+    func splitMediaViewerBlocksPinsUntilClosed() async throws {
+        defer { session.close() }
+        await session.openBeside(thread: id(31), from: id(11))
+        let split = try #require(session.split)
+        #expect(!session.showsModal)
+
+        split.setMediaViewerOpen(true)
+        #expect(split.mediaViewerOpen)
+        #expect(session.showsModal)
+        session.togglePins()
+        #expect(session.pins == nil)
+
+        split.setMediaViewerOpen(false)
+        #expect(!split.mediaViewerOpen)
+        #expect(!session.showsModal)
+        session.togglePins()
+        #expect(session.pins != nil)
+    }
+
+    @Test
+    func retiringAListClearsItsOpenMediaViewer() async throws {
+        defer { session.close() }
+        let first = try #require(session.messages)
+
+        first.setMediaViewerOpen(true)
+        #expect(first.mediaViewerOpen)
+        #expect(session.showsModal)
+
+        session.open(channel: id(12))
+        #expect(!first.mediaViewerOpen)
+        #expect(!session.showsModal)
+        session.togglePins()
+        #expect(session.pins != nil)
+        session.closePins()
+
+        session.open(channel: id(11))
+        await session.openBeside(thread: id(31), from: id(11))
+        let split = try #require(session.split)
+        split.setMediaViewerOpen(true)
+        #expect(session.showsModal)
+
+        session.closeSplit()
+        #expect(!split.mediaViewerOpen)
+        #expect(!session.showsModal)
+    }
+
+    @Test
+    func coldLaunchDmPinsHydratesPrivateCopyOnReady() throws {
+        defer { session.close() }
+        store.update { state in
+            state.channels[id(20)] = nil
+        }
+        session.open(.home)
+        session.open(channel: id(20))
+        session.togglePins()
+        let pins = try #require(session.pins)
+        #expect(!pins.isPrivate)
+
+        store.update { state in
+            state.talk(dm(20, with: 2), with: user(2, name: "Ray"))
+        }
+        session.apply(EventBatch([.ready]))
+
+        #expect(pins.isPrivate)
+        #expect(pins.emptyText == "This direct message doesn't have\nany pinned messages... yet.")
+        #expect(pins.protip == "You can pin a message from its context menu.")
+    }
+
+    @Test
+    func coldLaunchGuildThreadPinsHydratesGuildAndParentInvalidationOnReady() throws {
+        defer { session.close() }
+        store.update { state in
+            state.channels[id(31)] = nil
+        }
+        session.open(channel: id(31))
+        session.togglePins()
+        let pins = try #require(session.pins)
+
+        store.update { state in
+            state.channels[id(31)] = thread(31, in: 11)
+            state.pins[id(31)] = PinsPage(
+                items: [PinnedMessage(message: message(103, in: 31, content: "before"), pinnedAt: Date(timeIntervalSince1970: 1))],
+                hasMore: false, state: .loaded)
+            state.allow(
+                MessageActions(
+                    reply: true, replyPings: true, mentionToggle: true, edit: false, delete: false,
+                    pin: false, unpin: true, react: false, toggleReaction: false, removeReactions: false,
+                    markUnread: false, copyLink: true, createThread: false, viewThread: false),
+                message: 103, in: 31)
+        }
+        session.apply(EventBatch([.ready]))
+        let row = try #require(pins.rows.first)
+        #expect(pins.canUnpin(row))
+
+        store.update { $0.allow(nil, message: 103, in: 31) }
+        session.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+        #expect(!pins.canUnpin(row), "parent channel update should invalidate unpin cache after READY")
+
+        store.update { state in
+            state.pins[id(31)] = PinsPage(
+                items: [PinnedMessage(message: message(103, in: 31, content: "after"), pinnedAt: Date(timeIntervalSince1970: 1))],
+                hasMore: false, state: .loaded)
+        }
+        session.apply(EventBatch([.guildUpdated(guildId: id(1))]))
+        #expect(pins.rows.first?.message.content == "after", "guild update should reread pins after READY")
+    }
+
+    @Test
+    func coldLaunchSystemDmPinsClosesOnceReadyIdentifiesSystemDm() {
+        defer { session.close() }
+        session.open(.home)
+        session.open(channel: id(29))
+        session.togglePins()
+        #expect(session.pins?.channelId == id(29))
+
+        var system = user(3, name: "Discord")
+        system.system = true
+        store.update { state in
+            state.talk(dm(29, with: 3), with: system)
+        }
+        session.apply(EventBatch([.ready]))
+
+        #expect(session.pins == nil)
+    }
+
+    @Test
+    func modalThreadBrowserBlocksPinsWhilePopoutSwapsWithIt() {
+        defer { session.close() }
+        session.openThreadBrowser(of: id(11), as: .modal)
+        #expect(session.showsModal)
+        session.togglePins()
+        #expect(session.pins == nil)
+        #expect(session.threadBrowser?.presentation == .modal)
+
+        session.closeThreadBrowser()
+        #expect(!session.showsModal)
+        session.togglePins()
+        #expect(session.pins?.channelId == id(11))
+
+        session.openThreadBrowser(of: id(11), as: .popout)
+        #expect(!session.showsModal)
+        #expect(session.pins == nil)
+        session.togglePins()
+        #expect(session.threadBrowser == nil)
+        #expect(session.pins?.channelId == id(11))
+    }
+
+    @Test
+    func pinsCloseWhenAnAgeGateOrLostAccessOrASystemDMShutsThem() throws {
+        defer { session.close() }
+        session.togglePins()
+        #expect(session.pins?.channelId == id(11))
+
+        // An age gate.
+        store.update { $0.ageGates[id(11)] = .tooYoung(server: true) }
+        session.apply(EventBatch([.ageGateChanged(guildId: id(1))]))
+        #expect(session.pins == nil)
+
+        // A thread whose parent's permissions drop View Channel.
+        store.update { $0.ageGates[id(11)] = .open }
+        session.open(channel: id(31))
+        session.togglePins()
+        #expect(session.pins?.channelId == id(31))
+        store.update { $0.permissions[id(31)] = [] }
+        session.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+        #expect(session.pins == nil)
+
+        // A DM whose recipient turns out to be a system user.
+        session.open(.home)
+        session.open(channel: id(20))
+        session.togglePins()
+        #expect(session.pins?.channelId == id(20))
+        store.update { state in
+            var sys = user(2, name: "Ray")
+            sys.system = true
+            state.users[id(2)] = sys
+        }
+        session.apply(EventBatch([.userUpdated(userId: id(2))]))
+        #expect(session.pins == nil)
+    }
+
+    @Test
+    func openThreadFormClosesPinsAndShortcutRespectsModals() {
+        defer { session.close() }
+        store.update { state in
+            state.threadCreations[id(11)] = ThreadCreation(public: true, private: false)
+        }
+        // Opening the thread form closes an open pins popout.
+        session.togglePins()
+        #expect(session.pins?.channelId == id(11))
+        session.openThreadForm(in: id(11), location: .message)
+        #expect(session.pins == nil)
+        #expect(session.threadForm?.parentId == id(11))
+        session.closeThreadForm()
+
+        // ⌘⇧⌥N (openThreadFormHere) is blocked while a modal is shown.
+        session.openThreadBrowser(of: id(11), as: .modal)
+        #expect(session.showsModal)
+        session.openThreadFormHere()
+        #expect(session.threadForm == nil)
+        #expect(session.threadBrowser?.presentation == .modal)
+
+        // The modal Threads browser's Create button calls openThreadForm directly and still opens.
+        session.openThreadForm(in: id(11), location: .message)
+        #expect(session.threadBrowser == nil)
+        #expect(session.threadForm?.parentId == id(11))
     }
 }

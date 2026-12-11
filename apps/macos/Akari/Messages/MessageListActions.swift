@@ -82,6 +82,7 @@ protocol MessageListActions: AnyObject {
     func openMedia(_ key: ImageKey)
     // The viewer on a row's media from `index` (D146); nil leaves it to the browser.
     func viewer(_ items: [ViewerModel.Item], at index: Int, of row: MessageListModel.Row) -> ViewerModel?
+    func mediaViewerOpen(_ open: Bool)
     // A spoilered attachment's click, for the session.
     func revealMedia(_ key: MediaKey)
     // A sensitive attachment's eye.
@@ -143,6 +144,7 @@ extension MessageListActions {
     func viewer(_ items: [ViewerModel.Item], at index: Int, of row: MessageListModel.Row) -> ViewerModel? {
         nil
     }
+    func mediaViewerOpen(_ open: Bool) {}
     func revealMedia(_ key: MediaKey) {}
     func toggleSensitive(_ key: MediaKey) {}
     func mediaURL(_ key: ImageKey) async -> URL? { nil }

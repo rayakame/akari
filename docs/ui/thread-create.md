@@ -26,7 +26,11 @@ observed by Chris on the second account (TF-O1–O5, 2026-10-23). The requests a
   private threads. Both close the browser first.
 - **⌘⇧⌥N** ("Create a thread"): the open channel's form, or the open thread's parent's; nothing in
   DMs or where the user may create no thread. It never toggles: it replaces what the slot shows.
-  *Akari: File > Create Thread, with the same keys, disabled where it would do nothing.*
+  *Akari: File > Create Thread, with the same keys, disabled where it would do nothing and while
+  one of the session's modals is up (those that turn ⌘P off,
+  [pins.md](pins.md#opening-and-closing)); under any other sheet or modal window and in the media
+  viewer it does nothing. The form would open behind the modal; the official client's shortcut
+  has no such check (read in 0.0.425, module 426819).*
 - *Later in Akari:* T and Shift+T on a focused message (with keyboard focus on messages), the
   composer's "+" menu, `/thread`, the nudge under a chain of replies, and attachments and
   stickers in the first message.

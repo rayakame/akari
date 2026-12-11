@@ -49,14 +49,14 @@ its ring 3). The official badge's size wasn't read.*
 - *View > Show Pinned Messages (Hide while open) carries ⌘P; the File menu's Print, which would
   hold ⌘P, is gone: Akari prints nothing. The item is disabled while one of the session's modals
   is up: the delete, pin or unpin question, the removals' question, an alert of a refused action
-  or of a join or leave, the reactions window. Under any other sheet or modal window (the New
-  Thread form's question or alert, a post form's alert, a link's confirmation, the logout alert, a
-  save panel) it does nothing, though it doesn't look disabled: AppKit still hands ⌘P to the menu
-  there, and the session doesn't know of those.*
+  or of a join or leave, the reactions window, the Threads browser's modal, the media viewer.
+  Under any other sheet or modal window (the New Thread form's question or alert, a post form's
+  alert, a link's confirmation, the logout alert, a save panel) it does nothing, though it doesn't
+  look disabled: AppKit still hands ⌘P to the menu there, and the session doesn't know of those.*
 - *The popout is a key panel attached to the window over a clear shield, as the Threads popout:
   a click outside closes it and goes no further. Like that popout it also closes with the window
-  (closing, minimizing, full screen), when Akari goes to the background and when another of its
-  windows takes the key, which keeps it; a question asked over it doesn't close it.*
+  (closing, minimizing, full screen) and when another of Akari's windows takes the key, which
+  keeps it; a question asked over it doesn't close it, nor does another app coming forward.*
 
 ## The popout
 

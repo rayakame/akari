@@ -606,7 +606,7 @@ client was looked at in a network tab. Answers are read leniently.
 | 50021 | "Invalid Message Type" | `SystemMessage` |
 | 50019 | "Invalid Channel Type" | `WrongChannel` |
 | 50001; 50013 or another 403 | "No Access"; "The Pin Broke" with Discord's message | `Forbidden` (*Akari:* one for all) |
-| 10008 | "Unknown Message" | `Gone`; for an unpin, done (*Akari*: the pin went with the message) |
+| 10008 | "Unknown Message" | `Gone`, the message leaves every copy, as for a delete's 10008; for an unpin, done (*Akari*: the pin went with the message) |
 | anything else | "The Pin Broke" with Discord's message, without a code "Error" | `Request(RequestError)` |
 
 The official client's unpin has one alert for every failure ("The Pin Is Stuck!" with Try
@@ -662,7 +662,8 @@ kind of channel (`PIN_LIMIT`).
   the oldest such pin first, as the pins came; the pins that came after it never show an
   earlier time than the one it was named. Every pin time Discord names waits for a pin the
   gateway places to take it; one still waiting may be a pin the list lacks, so the list stays
-  behind (`NotLoaded`) until a first page lands, also once a later pin is named.
+  behind (`NotLoaded`), also once a later pin is named, until a first page asked after the time
+  was named lands: one named while a first page loads keeps the list behind after that page.
 - **Changes while a page loads** are put over it, like a history page's: an update unless the
   page has a newer edit, a delete, an unpin, a reaction (for a message a reaction reached
   meanwhile, a copy of this session gives its counts, else the reaction is applied once: a
@@ -687,8 +688,9 @@ and on a new pin while it is open), up to the channel's newest pin. The store ha
 (`PinsUnreadChanged`) and keeps it if the request fails, as the official client does. Three tries,
 2 s and then 4 s apart or a longer `retry_after`, for network failures, 5xx answers and rate
 limits; Discord's refusal ends them, and a 401 closes the account. *Akari:* the official client
-tries again after any failure and waits for the network first. Not replayed over a READY prepared
-meanwhile, unlike a message's ack.
+tries again after any failure and waits for the network first. One ack runs per channel at a time:
+one asked while a try is under way goes again after it, with three tries of its own; none goes
+after the account closes. Not replayed over a READY prepared meanwhile, unlike a message's ack.
 
 ### akari-cli
 
@@ -781,14 +783,15 @@ What akari-core keeps of an attachment, and the requests behind its covers
   official client's `validContentScanVersion`).
 - `PATCH /channels/{channel.id}/explicit-media {message_ids: [1–75]}` asks Discord to scan; the
   answer is a 204 and the results come as MESSAGE_UPDATEs with the versions and flags. akari-core
-  asks for every message in a viewed channel whose media waits (loaded, created or updated, not
-  the user's own, only where a setting covers something), a viewed thread's starter message
-  among them, once per message per session, per channel in chunks of 75, after up to 0.8 s;
-  3 s after asking it stops waiting, answered or not and however long the request takes (the
-  client's −1). *The official client sends a channel's messages in one request; the docs' limit
-  is 75.* *An ask that failed with a network or server error or a rate limit goes again with the
-  next READY or page while the media is still unscanned; a READY forgets the asks of messages
-  no window shows.*
+  asks for every message whose media waits (loaded, created or updated, not the user's own, only
+  where a setting covers something) in a viewed channel, a viewed thread's starter message among
+  them, or in a pins list, also of a channel not viewed, as the official client does; once per
+  message per session, per channel in chunks of 75, after up to 0.8 s; 3 s after asking it stops
+  waiting, answered or not and however long the request takes (the client's −1). *The official
+  client sends a channel's messages in one request; the docs' limit is 75.* *An ask that failed
+  with a network or server error or a rate limit goes again with the next READY or page while the
+  media is still unscanned; a READY forgets the asks of messages no window, starter or pins list
+  shows.*
 - A DM's covers depend on whether the author is a friend: RELATIONSHIP_ADD and _REMOVE update
   that author's messages with media.
 - The user's `nsfw_allowed` (READY's user, USER_UPDATE) is `false` for a user Discord knows is

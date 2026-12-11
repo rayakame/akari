@@ -40,6 +40,17 @@ public struct ReplyLine: Equatable, Sendable {
         batch(for: [message], in: store)[0]
     }
 
+    static func of(_ answered: RepliedTo, target: ReplyTarget, channelKnown: Bool) -> ReplyLine {
+        var authorName: String?
+        if case .loaded(let preview) = target {
+            authorName = preview.author.displayName
+        }
+        return ReplyLine(
+            channelId: answered.channelId, messageId: answered.messageId, target: target,
+            mentionsAuthor: answered.mentionsAuthor, authorName: authorName,
+            channelKnown: channelKnown)
+    }
+
     @MainActor
     static func batch(for messages: [Message], in store: Store) -> [ReplyLine?] {
         var idsByChannel: [ChannelId: [MessageId]] = [:]
@@ -72,14 +83,7 @@ public struct ReplyLine: Equatable, Sendable {
                 return nil
             }
             let target = targets[answered.channelId]?[answered.messageId] ?? .notLoaded
-            var authorName: String?
-            if case .loaded(let preview) = target {
-                authorName = preview.author.displayName
-            }
-            return ReplyLine(
-                channelId: answered.channelId, messageId: answered.messageId, target: target,
-                mentionsAuthor: answered.mentionsAuthor, authorName: authorName,
-                channelKnown: known[answered.channelId] ?? false)
+            return of(answered, target: target, channelKnown: known[answered.channelId] ?? false)
         }
     }
 

@@ -257,7 +257,7 @@ apps/linux ──► akari-core, akari-markdown   (later, as a workspace member)
   37) are enabled only by `akari-cli`. Cargo unifies features across a workspace build, so
   `cargo build --workspace` would compile `akari-core` with them for `akari-ffi` too: app
   builds always build `-p akari-ffi`, and CI checks that `-p akari-ffi` pulls in none of
-  them, nor `insecure-test-endpoints` (plaintext test servers), which only test suites
+  them, nor `insecure-test-endpoints` (plaintext test servers and short test timings), which only test suites
   enable as a dev-dependency.
 - Swift and Kotlin apps reach Rust only through `akari-ffi`; the Linux app links the
   crates directly. How state crosses the boundary (records read by ID, ID-only events,

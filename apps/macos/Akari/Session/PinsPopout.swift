@@ -2,6 +2,47 @@ import AkariKit
 import AppKit
 import SwiftUI
 
+@MainActor
+final class PinHeightCache {
+    private struct Key: Hashable {
+        let id: MessageId
+        let width: CGFloat
+    }
+
+    private struct Entry {
+        let shown: Message
+        let hasReply: Bool
+        let height: CGFloat
+    }
+
+    private var entries: [Key: Entry] = [:]
+    private let measure: @MainActor (Message, ReplyLine?, CGFloat) -> CGFloat
+
+    init(
+        measure: @escaping @MainActor (Message, ReplyLine?, CGFloat) -> CGFloat = {
+            shown, reply, width in
+            MessagePreview.height(of: shown, reply: reply, spaced: false, width: width)
+        }
+    ) {
+        self.measure = measure
+    }
+
+    func height(for row: MessageListModel.Row, width: CGFloat) -> CGFloat {
+        let key = Key(id: row.message.id, width: width)
+        let hasReply = row.reply != nil
+        if let entry = entries[key], entry.shown == row.shown, entry.hasReply == hasReply {
+            return entry.height
+        }
+        let height = measure(row.shown, row.reply, width)
+        entries[key] = Entry(shown: row.shown, hasReply: hasReply, height: height)
+        return height
+    }
+
+    func clear() {
+        entries.removeAll()
+    }
+}
+
 // From Discord's stylesheet (canary 671549).
 enum PinsLayout {
     static let width: CGFloat = 420
@@ -56,12 +97,21 @@ enum PinsLayout {
     }
 
     @MainActor
-    static func frame(of pins: PinsModel, button: CGRect, area: CGSize) -> CGRect {
-        frame(button: button, content: contentHeight(pins, upTo: area.height), area: area)
+    static func frame(
+        of pins: PinsModel, button: CGRect, area: CGSize, heights: PinHeightCache? = nil,
+        scrollers: NSScroller.Style = NSScroller.preferredScrollerStyle
+    ) -> CGRect {
+        frame(
+            button: button,
+            content: contentHeight(pins, upTo: area.height, heights: heights, scrollers: scrollers),
+            area: area)
     }
 
     @MainActor
-    static func contentHeight(_ pins: PinsModel, upTo limit: CGFloat) -> CGFloat {
+    static func contentHeight(
+        _ pins: PinsModel, upTo limit: CGFloat, heights: PinHeightCache? = nil,
+        scrollers: NSScroller.Style = NSScroller.preferredScrollerStyle
+    ) -> CGFloat {
         switch pins.phase {
         case .loading:
             return firstSpinnerTop + spinner + firstSpinnerBottom
@@ -70,9 +120,10 @@ enum PinsLayout {
         case .empty:
             return emptyHeight(pins.emptyText) + emptyBottom + footerHeight(pins)
         case .list:
+            let measured = previewWidth(for: cardWidth(for: listWidth(scrollers)))
             var height = listTop
             for row in pins.rows where height <= limit {
-                height += cardHeight(row) + cardGap
+                height += cardHeight(row, previewWidth: measured, heights: heights) + cardGap
             }
             // The last card's gap is the space before the spinner or the button.
             if pins.loadingMore {
@@ -87,14 +138,48 @@ enum PinsLayout {
         }
     }
 
+    static func listWidth(_ scrollers: NSScroller.Style) -> CGFloat {
+        scrollers == .legacy
+            ? width - NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : width
+    }
+
+    static func cardWidth(for contentWidth: CGFloat) -> CGFloat {
+        max(0, contentWidth - listLeading - cardTrailing)
+    }
+
+    static func previewWidth(for cardWidth: CGFloat) -> CGFloat {
+        max(0, cardWidth - 2 + messageShift - (24 - 16))
+    }
+
     @MainActor
     static func previewHeight(_ row: MessageListModel.Row) -> CGFloat {
-        MessagePreview.height(of: row.shown, reply: row.reply, spaced: false, width: previewWidth)
+        previewHeight(row, width: previewWidth, heights: nil)
+    }
+
+    @MainActor
+    static func previewHeight(
+        _ row: MessageListModel.Row, width: CGFloat, heights: PinHeightCache? = nil
+    ) -> CGFloat {
+        if let heights {
+            return heights.height(for: row, width: width)
+        }
+        return MessagePreview.height(of: row.shown, reply: row.reply, spaced: false, width: width)
+    }
+
+    static func cardHeight(preview: CGFloat) -> CGFloat {
+        2 + messageInset - rowTop + preview + messageInset
     }
 
     @MainActor
     static func cardHeight(_ row: MessageListModel.Row) -> CGFloat {
-        2 + messageInset - rowTop + previewHeight(row) + messageInset
+        cardHeight(row, previewWidth: previewWidth, heights: nil)
+    }
+
+    @MainActor
+    static func cardHeight(
+        _ row: MessageListModel.Row, previewWidth: CGFloat, heights: PinHeightCache? = nil
+    ) -> CGFloat {
+        cardHeight(preview: previewHeight(row, width: previewWidth, heights: heights))
     }
 
     static func emptyHeight(_ text: String) -> CGFloat {
@@ -186,9 +271,10 @@ struct PinsPanel: View {
     let size: CGSize
     /// Fixed for tests; otherwise the pointer's.
     var hovered: MessageId?
+    var heights: PinHeightCache?
 
     var body: some View {
-        PinsPopoutView(pins: pins, hovered: hovered)
+        PinsPopoutView(pins: pins, hovered: hovered, heights: heights)
             .frame(width: size.width, height: size.height)
             .background(Color(nsColor: Palette.surfaceHigh))
             .clipShape(RoundedRectangle(cornerRadius: PinsLayout.radius))
@@ -205,6 +291,7 @@ struct PinsPanel: View {
 struct PinsPopoutView: View {
     let pins: PinsModel
     var hovered: MessageId?
+    var heights: PinHeightCache?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -242,7 +329,7 @@ struct PinsPopoutView: View {
                 PinsFooter(text: pins.protip)
             }
         case .list:
-            PinsList(pins: pins, hovered: hovered)
+            PinsList(pins: pins, hovered: hovered, heights: heights)
         }
     }
 }
@@ -277,13 +364,18 @@ struct PinsHeader: View {
 struct PinsList: View {
     let pins: PinsModel
     var hovered: MessageId?
+    var heights: PinHeightCache?
+    @State private var contentWidth = PinsLayout.width
 
     var body: some View {
+        let cardWidth = PinsLayout.cardWidth(for: contentWidth)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: PinsLayout.cardGap) {
                 ForEach(pins.rows) { row in
                     PinnedCard(
                         row: row, unpins: pins.canUnpin(row), busy: pins.unpinning.contains(row.message.id),
+                        cardWidth: cardWidth,
+                        heights: heights,
                         hoveredLook: hovered.map { $0 == row.id },
                         jump: { shift in pins.jump(to: row, shift: shift) },
                         unpin: { shift in pins.unpin(row, shift: shift) })
@@ -320,7 +412,14 @@ struct PinsList: View {
             .padding(.leading, PinsLayout.listLeading)
             .padding(.trailing, PinsLayout.cardTrailing)
             .background {
-                ScrollEnd(distance: PinsLayout.loadDistance) {
+                ScrollEnd(
+                    distance: PinsLayout.loadDistance,
+                    onContentWidth: { width in
+                        if width != contentWidth {
+                            contentWidth = width
+                        }
+                    }
+                ) {
                     Task { await pins.reachedEnd() }
                 }
             }
@@ -337,7 +436,44 @@ struct PinnedCard: View {
     let row: MessageListModel.Row
     let unpins: Bool
     let busy: Bool
+    var cardWidth: CGFloat = PinsLayout.cardWidth
+    var heights: PinHeightCache?
     /// Fixed for tests; otherwise the pointer's.
+    var hoveredLook: Bool?
+    let jump: (_ shift: Bool) -> Void
+    let unpin: (_ shift: Bool) -> Void
+
+    var body: some View {
+        let previewWidth = PinsLayout.previewWidth(for: cardWidth)
+        let preview = PinsLayout.previewHeight(row, width: previewWidth, heights: heights)
+        PinnedPreview(row: row)
+            .frame(width: previewWidth, height: preview)
+            .offset(x: 1 - PinsLayout.messageShift, y: 1 + PinsLayout.messageInset - PinsLayout.rowTop)
+            .frame(width: cardWidth, height: PinsLayout.cardHeight(preview: preview), alignment: .topLeading)
+            .overlay {
+                PinnedCardHover(
+                    unpins: unpins, busy: busy, hoveredLook: hoveredLook,
+                    jump: jump, unpin: unpin)
+            }
+            .background(Color(nsColor: Palette.surfaceHigher))
+            .clipShape(RoundedRectangle(cornerRadius: PinsLayout.cardRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: PinsLayout.cardRadius)
+                    .strokeBorder(Color(nsColor: Palette.borderSubtle), lineWidth: 1)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityAction(named: PinsModel.jump) { jump(false) }
+            .accessibilityActions {
+                if unpins && !busy {
+                    Button(PinsModel.unpin) { unpin(false) }
+                }
+            }
+    }
+}
+
+private struct PinnedCardHover: View {
+    let unpins: Bool
+    let busy: Bool
     var hoveredLook: Bool?
     let jump: (_ shift: Bool) -> Void
     let unpin: (_ shift: Bool) -> Void
@@ -345,33 +481,17 @@ struct PinnedCard: View {
     @Environment(\.clickModifiers) private var modifiers
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            PinnedPreview(row: row)
-                .frame(width: PinsLayout.previewWidth, height: PinsLayout.previewHeight(row))
-                .offset(x: 1 - PinsLayout.messageShift, y: 1 + PinsLayout.messageInset - PinsLayout.rowTop)
+        ZStack(alignment: .topTrailing) {
+            Color.clear
             if hoveredLook ?? hovered {
                 buttons
-                    .frame(width: PinsLayout.cardWidth - 2 - PinsLayout.buttonsInset, alignment: .trailing)
                     .padding(.top, 1 + PinsLayout.buttonsInset)
-                    .padding(.leading, 1)
+                    .padding(.trailing, 1 + PinsLayout.buttonsInset)
             }
         }
-        .frame(width: PinsLayout.cardWidth, height: PinsLayout.cardHeight(row), alignment: .topLeading)
-        .background(Color(nsColor: Palette.surfaceHigher))
-        .clipShape(RoundedRectangle(cornerRadius: PinsLayout.cardRadius))
-        .overlay {
-            RoundedRectangle(cornerRadius: PinsLayout.cardRadius)
-                .strokeBorder(Color(nsColor: Palette.borderSubtle), lineWidth: 1)
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(RoundedRectangle(cornerRadius: PinsLayout.cardRadius))
         .onHover { hovered = $0 }
-        .accessibilityElement(children: .contain)
-        .accessibilityAction(named: PinsModel.jump) { jump(false) }
-        .accessibilityActions {
-            if unpins && !busy {
-                Button(PinsModel.unpin) { unpin(false) }
-            }
-        }
     }
 
     private var buttons: some View {
@@ -427,18 +547,38 @@ struct UnpinButton: View {
 // Links, spoilers and media open from the list, after Jump.
 struct PinnedPreview: NSViewRepresentable {
     let row: MessageListModel.Row
-    var now = Date()
+    var now: Date?
     @Environment(\.imageCache) private var images
+
+    final class Coordinator {
+        var row: MessageListModel.Row?
+        weak var images: ImageCache?
+        // "Today at …" holds until the day changes.
+        var day: Date?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeNSView(context: Context) -> MessagePreviewView {
         MessagePreviewView(interactive: false)
     }
 
     func updateNSView(_ view: MessagePreviewView, context: Context) {
+        let coordinator = context.coordinator
+        let time = now ?? Date()
+        let day = Calendar.current.startOfDay(for: time)
+        if coordinator.day == day, coordinator.row == row, coordinator.images === images {
+            return
+        }
+        coordinator.row = row
+        coordinator.images = images
+        coordinator.day = day
         view.cell.images = images
         MessagePreview.configure(
             view.cell, with: row.shown, reply: row.reply, authorName: row.authorName, menu: false,
-            spaced: false, now: now)
+            spaced: false, now: time)
     }
 }
 

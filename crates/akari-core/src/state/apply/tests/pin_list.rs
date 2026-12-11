@@ -1770,6 +1770,25 @@ fn a_later_page_that_doesnt_move_the_cursor_back_ends_the_paging() {
     assert!(begin(&mut state, PinsLoad::More).0.is_none());
 }
 
+#[test]
+fn a_later_page_within_the_same_millisecond_as_the_cursor_ends_the_paging() {
+    let mut state = ready_state();
+    let first = json!({
+        "pinned_at": "2026-10-02T09:30:00.250900+00:00",
+        "message": pinned(2, GENERAL),
+    });
+    let second = json!({
+        "pinned_at": "2026-10-02T09:30:00.250100+00:00",
+        "message": pinned(1, GENERAL),
+    });
+
+    load(&mut state, PinsLoad::First, &[first], true);
+    load(&mut state, PinsLoad::More, &[second], true);
+
+    assert!(!page(&state).has_more);
+    assert!(begin(&mut state, PinsLoad::More).0.is_none());
+}
+
 // Unpinned while Akari was away: the list shows it until the reload, the history copy is newer.
 #[test]
 fn an_earlier_connections_pin_doesnt_outrank_a_copy_loaded_since() {
@@ -2299,4 +2318,1042 @@ fn a_reply_target_a_page_carries_keeps_its_newer_text_over_an_edit_while_it_load
         ReplyTarget::Loaded(preview) => assert_eq!(&*preview.content, "newer"),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_stale_refresh_that_reconciles_a_deleted_message_removes_it_from_pins() {
+    let mut state = ready_state();
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    load_page(
+        &mut state,
+        GENERAL,
+        LoadKind::Latest,
+        &[100, 101, 102],
+        true,
+    );
+    load(&mut state, PinsLoad::First, &[pin(101, 1)], false);
+    assert_eq!(listed(&state), [101]);
+
+    apply(&mut state, "READY", ready_value());
+    assert!(state.messages(id(GENERAL)).unwrap().stale);
+    assert_eq!(listed(&state), [101]);
+
+    load_page(&mut state, GENERAL, LoadKind::Refresh, &[100, 102], true);
+
+    assert_eq!(message_ids(&state, GENERAL), Some(vec![100, 102]));
+    assert!(
+        listed(&state).is_empty(),
+        "deleted message remained in pins: {:?}",
+        listed(&state)
+    );
+}
+
+#[test]
+fn finish_pins_reconciles_in_flight_own_reaction_without_doubling_window_copy() {
+    use crate::state::ReactionEmoji;
+
+    let mut state = ready_state();
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    load_page(&mut state, GENERAL, LoadKind::Latest, &[101], true);
+
+    let emoji = ReactionEmoji::unicode("👍");
+    let mut events = Vec::new();
+    state.want_reaction(
+        id(GENERAL),
+        id(101),
+        &emoji,
+        crate::state::apply::reactions::OwnChange::React,
+        0,
+        &mut events,
+    );
+
+    // Pins page loads before the reaction PUT finishes, returning pre-toggle reactions: [].
+    load(&mut state, PinsLoad::First, &[pin(101, 1)], false);
+
+    let pinned_copy = &page(&state).items[0].message;
+    assert_eq!(pinned_copy.reactions().len(), 1);
+    assert!(pinned_copy.reactions()[0].me);
+    assert_eq!(pinned_copy.reactions()[0].normal, 1);
+
+    // Window copy must not be double-incremented.
+    let window_copy = state.message(id(GENERAL), id(101)).unwrap();
+    assert_eq!(window_copy.reactions().len(), 1);
+    assert!(window_copy.reactions()[0].me);
+    assert_eq!(window_copy.reactions()[0].normal, 1);
+}
+
+#[test]
+fn first_reload_overlapping_a_complete_pins_list_keeps_it_ended() {
+    let mut state = ready_state();
+    // Load two pages to the end: [30, 20] (has_more=true) then [10] (has_more=false).
+    load(&mut state, PinsLoad::First, &[pin(30, 3), pin(20, 2)], true);
+    load(&mut state, PinsLoad::More, &[pin(10, 1)], false);
+    assert_eq!(listed(&state), [30, 20, 10]);
+    assert!(!page(&state).has_more);
+
+    // A new pin arrives; First reload returns [40, 30] with has_more=true (overlapping 30).
+    last_pin(&mut state, 4);
+    load(&mut state, PinsLoad::First, &[pin(40, 4), pin(30, 3)], true);
+    assert_eq!(listed(&state), [40, 30, 20, 10]);
+    assert!(
+        !page(&state).has_more,
+        "complete tail should keep has_more false"
+    );
+
+    // A second overlapping First reload still finds the list complete and keeps has_more false.
+    last_pin(&mut state, 5);
+    load(&mut state, PinsLoad::First, &[pin(50, 5), pin(40, 4)], true);
+    assert_eq!(listed(&state), [50, 40, 30, 20, 10]);
+    assert!(
+        !page(&state).has_more,
+        "second overlapping reload should still keep has_more false"
+    );
+
+    // If a First reload does NOT overlap the confirmed list, has_more must become true.
+    last_pin(&mut state, 7);
+    load(&mut state, PinsLoad::First, &[pin(70, 7), pin(60, 6)], true);
+    assert!(
+        page(&state).has_more,
+        "gap before confirmed tail needs paging"
+    );
+}
+
+#[test]
+fn finish_pins_with_owed_echo_does_not_clobber_confirmed_discord_state() {
+    use crate::state::ReactionEmoji;
+    use crate::state::apply::reactions::{OwnChange, ReactionAsk};
+
+    let mut state = ready_state();
+    // Pin 101 is loaded in pins only (not in the live window), so finish_pins takes the `!took` path.
+    load(&mut state, PinsLoad::First, &[pin(101, 1)], false);
+
+    let emoji = ReactionEmoji::unicode("👍");
+    let mut events = Vec::new();
+    let wish = state
+        .want_reaction(
+            id(GENERAL),
+            id(101),
+            &emoji,
+            OwnChange::React,
+            0,
+            &mut events,
+        )
+        .unwrap();
+    assert_eq!(
+        state.ask_reaction(wish.channel, wish.message, &wish.emoji),
+        Some(ReactionAsk {
+            add: true,
+            burst: false,
+        })
+    );
+    state.want_reaction(
+        id(GENERAL),
+        id(101),
+        &emoji,
+        OwnChange::Remove { burst: false },
+        0,
+        &mut events,
+    );
+    assert!(!state.reaction_answered(wish.channel, wish.message, &wish.emoji, true));
+
+    // A stale pins reload fetched before PUT landed returns me: false while PUT's echo is owed.
+    last_pin(&mut state, 2);
+    load(&mut state, PinsLoad::First, &[pin(101, 2)], false);
+
+    assert_eq!(
+        state.ask_reaction(wish.channel, wish.message, &wish.emoji),
+        Some(ReactionAsk {
+            add: false,
+            burst: false,
+        })
+    );
+    assert!(state.reaction_answered(wish.channel, wish.message, &wish.emoji, false));
+    state.settle_reaction(wish.channel, wish.message, &wish.emoji, &mut events);
+    let pinned_copy = &page(&state).items[0].message;
+    assert_eq!(pinned_copy.reactions().len(), 1);
+    assert!(pinned_copy.reactions()[0].me);
+    assert_eq!(pinned_copy.reactions()[0].normal, 1);
+}
+
+#[test]
+fn optimistic_reaction_during_in_flight_pins_load_does_not_clobber_discord_truth() {
+    use crate::state::ReactionEmoji;
+    use crate::state::apply::reactions::{OwnChange, ReactionAsk};
+
+    let put = ReactionAsk {
+        add: true,
+        burst: false,
+    };
+    let delete = ReactionAsk {
+        add: false,
+        burst: false,
+    };
+    let emoji = ReactionEmoji::unicode("👍");
+
+    // Case 1: Optimistic React during an in-flight pins reload on an unchecked unwindowed pin.
+    // replay() puts Missed::Reacted onto the loaded pin copy, but raw wire me: false must keep
+    // own.discord false so a refused PUT rolls back to [].
+    let mut state = ready_state();
+    load(&mut state, PinsLoad::First, &[pin(101, 1)], false);
+    apply(&mut state, "READY", ready_value());
+    let (ask, _) = begin(&mut state, PinsLoad::First);
+    let ask = ask.unwrap();
+
+    let mut events = Vec::new();
+    let wish = state
+        .want_reaction(
+            id(GENERAL),
+            id(101),
+            &emoji,
+            OwnChange::React,
+            0,
+            &mut events,
+        )
+        .unwrap();
+    assert_eq!(
+        state.ask_reaction(wish.channel, wish.message, &wish.emoji),
+        Some(put)
+    );
+
+    finish(&mut state, ask, &[pin(101, 2)], false);
+    let pinned_copy = &page(&state).items[0].message;
+    assert_eq!(pinned_copy.reactions().len(), 1);
+    assert!(pinned_copy.reactions()[0].me);
+
+    assert!(
+        state.reaction_answered(wish.channel, wish.message, &wish.emoji, false),
+        "refused PUT must not be swallowed after pins Missed::Reacted replay"
+    );
+    state.settle_reaction(wish.channel, wish.message, &wish.emoji, &mut events);
+    assert!(page(&state).items[0].message.reactions().is_empty());
+
+    // Case 2: Symmetric optimistic Unreact during in-flight pins reload; refused DELETE rolls back.
+    let mut confirmed_pin = pin(101, 1);
+    confirmed_pin["message"]["reactions"] = json!([{
+        "emoji": {"id": null, "name": "👍"},
+        "count": 1,
+        "count_details": {"normal": 1, "burst": 0},
+        "me": true,
+        "me_burst": false,
+    }]);
+    let mut state = ready_state();
+    load(
+        &mut state,
+        PinsLoad::First,
+        std::slice::from_ref(&confirmed_pin),
+        false,
+    );
+    apply(&mut state, "READY", ready_value());
+    let (ask, _) = begin(&mut state, PinsLoad::First);
+    let ask = ask.unwrap();
+
+    let mut events = Vec::new();
+    let wish = state
+        .want_reaction(
+            id(GENERAL),
+            id(101),
+            &emoji,
+            OwnChange::Unreact,
+            0,
+            &mut events,
+        )
+        .unwrap();
+    assert_eq!(
+        state.ask_reaction(wish.channel, wish.message, &wish.emoji),
+        Some(delete)
+    );
+
+    finish(&mut state, ask, &[confirmed_pin], false);
+    assert!(page(&state).items[0].message.reactions().is_empty());
+
+    assert!(
+        state.reaction_answered(wish.channel, wish.message, &wish.emoji, false),
+        "refused DELETE must not be swallowed after pins Missed::Reacted replay"
+    );
+    state.settle_reaction(wish.channel, wish.message, &wish.emoji, &mut events);
+    let pinned_copy = &page(&state).items[0].message;
+    assert_eq!(pinned_copy.reactions().len(), 1);
+    assert!(pinned_copy.reactions()[0].me);
+    assert_eq!(pinned_copy.reactions()[0].normal, 1);
+
+    // Case 3: asked.echoed == true guard on pins reload preserves own.discord = true across a
+    // stale unreacted wire response when owed is empty.
+    let mut state = ready_state();
+    load(&mut state, PinsLoad::First, &[pin(101, 1)], false);
+    let mut events = Vec::new();
+    let wish = state
+        .want_reaction(
+            id(GENERAL),
+            id(101),
+            &emoji,
+            OwnChange::React,
+            0,
+            &mut events,
+        )
+        .unwrap();
+    assert_eq!(
+        state.ask_reaction(wish.channel, wish.message, &wish.emoji),
+        Some(put)
+    );
+    apply(
+        &mut state,
+        "MESSAGE_REACTION_ADD",
+        json!({
+            "channel_id": GENERAL.to_string(),
+            "message_id": "101",
+            "user_id": ME.to_string(),
+            "emoji": {"id": null, "name": "👍"},
+            "type": 0,
+        }),
+    );
+    state.want_reaction(
+        id(GENERAL),
+        id(101),
+        &emoji,
+        OwnChange::Remove { burst: false },
+        0,
+        &mut events,
+    );
+
+    last_pin(&mut state, 2);
+    load(&mut state, PinsLoad::First, &[pin(101, 2)], false);
+
+    assert!(!state.reaction_answered(wish.channel, wish.message, &wish.emoji, true));
+    assert_eq!(
+        state.ask_reaction(wish.channel, wish.message, &wish.emoji),
+        Some(delete)
+    );
+    assert!(state.reaction_answered(wish.channel, wish.message, &wish.emoji, false));
+    state.settle_reaction(wish.channel, wish.message, &wish.emoji, &mut events);
+    let pinned_copy = &page(&state).items[0].message;
+    assert_eq!(pinned_copy.reactions().len(), 1);
+    assert!(pinned_copy.reactions()[0].me);
+    assert_eq!(pinned_copy.reactions()[0].normal, 1);
+}
+
+#[test]
+fn stale_pins_page_after_remove_all_does_not_overwrite_live_own_reaction_state() {
+    use crate::state::apply::reactions::{OwnChange, ReactionAsk};
+
+    let mut state = ready_state();
+    let emoji = ReactionEmoji::unicode("👍");
+    let put = ReactionAsk {
+        add: true,
+        burst: false,
+    };
+    let mut confirmed_pin = pin(101, 1);
+    confirmed_pin["message"]["reactions"] = json!([{
+        "emoji": {"id": null, "name": "👍"},
+        "count": 1,
+        "count_details": {"normal": 1, "burst": 0},
+        "me": true,
+        "me_burst": false,
+    }]);
+    load(&mut state, PinsLoad::First, &[confirmed_pin.clone()], false);
+
+    last_pin(&mut state, 2);
+    let ask = begin(&mut state, PinsLoad::First).0.unwrap();
+
+    // Gateway clears reactions while the pins reload is in flight, then user optimistically re-adds.
+    apply(
+        &mut state,
+        "MESSAGE_REACTION_REMOVE_ALL",
+        json!({
+            "channel_id": GENERAL.to_string(),
+            "message_id": "101",
+        }),
+    );
+    let mut events = Vec::new();
+    let wish = state
+        .want_reaction(
+            id(GENERAL),
+            id(101),
+            &emoji,
+            OwnChange::React,
+            0,
+            &mut events,
+        )
+        .unwrap();
+    assert_eq!(
+        state.ask_reaction(wish.channel, wish.message, &wish.emoji),
+        Some(put)
+    );
+
+    // Stale pins response predates REMOVE_ALL and still lists me: true.
+    finish(&mut state, ask, &[confirmed_pin], false);
+    assert_eq!(page(&state).items[0].message.reactions().len(), 1);
+
+    // Refused PUT must roll back to empty instead of keeping the stale wire state.
+    assert!(
+        state.reaction_answered(wish.channel, wish.message, &wish.emoji, false),
+        "refused PUT must report refusal after stale pins page"
+    );
+    state.settle_reaction(wish.channel, wish.message, &wish.emoji, &mut events);
+    assert!(
+        page(&state).items[0].message.reactions().is_empty(),
+        "stale pins page must not overwrite OwnReaction.discord when live reactions were kept"
+    );
+}
+
+#[test]
+fn unplaced_pin_arriving_during_first_load_keeps_list_behind_after_stale_page() {
+    // Case 1: unplaced pin A and live pin B arrive while a First reload is in flight.
+    let mut state = three_pins();
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    apply(&mut state, "MESSAGE_CREATE", message(11, GENERAL));
+    last_pin(&mut state, 4);
+    let ask = begin(&mut state, PinsLoad::First).0.unwrap();
+
+    // Unplaced pin A at 5, then live pin B (11) at 6 while ask is still in flight.
+    last_pin(&mut state, 5);
+    whole(&mut state, 11, true, "pinned");
+    last_pin(&mut state, 6);
+
+    finish(
+        &mut state,
+        ask,
+        &[pin(4, 4), pin(3, 3), pin(2, 2), pin(1, 1)],
+        false,
+    );
+    assert_eq!(page(&state).state, PinsState::NotLoaded);
+    assert!(begin(&mut state, PinsLoad::First).0.is_some());
+
+    // Case 2: B's time (4) arrived before begin_pins, unplaced C (5) arrived during First, and
+    // B's late MESSAGE_UPDATE consumed one wait during First (must decrement covered_waiting).
+    let mut state = three_pins();
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    apply(&mut state, "MESSAGE_CREATE", message(11, GENERAL));
+    last_pin(&mut state, 4);
+    let ask = begin(&mut state, PinsLoad::First).0.unwrap();
+
+    last_pin(&mut state, 5);
+    whole(&mut state, 11, true, "pinned");
+
+    finish(
+        &mut state,
+        ask,
+        &[pin(4, 4), pin(3, 3), pin(2, 2), pin(1, 1)],
+        false,
+    );
+    assert_eq!(page(&state).state, PinsState::NotLoaded);
+    assert!(begin(&mut state, PinsLoad::First).0.is_some());
+}
+
+#[test]
+fn cold_first_pins_load_seeds_heard_so_live_pin_does_not_steal_old_last_pin() {
+    let mut state = ready_state();
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    apply(&mut state, "MESSAGE_CREATE", message(11, GENERAL));
+    // Channel already knows of an old pin at minute 5 before the pins list is ever opened.
+    last_pin(&mut state, 5);
+
+    let ask = begin(&mut state, PinsLoad::First).0.unwrap();
+    // Live pin 11 arrives during the cold load; its MESSAGE_UPDATE must not steal minute 5.
+    whole(&mut state, 11, true, "pinned");
+    // Pin 11's own CHANNEL_PINS_UPDATE arrives at minute 6 and names it cleanly.
+    last_pin(&mut state, 6);
+    finish(&mut state, ask, &[pin(3, 5)], false);
+
+    assert_eq!(listed(&state), [11, 3]);
+    assert_eq!(pinned_at(&state, 11), at(6));
+    assert_eq!(page(&state).state, PinsState::Loaded);
+}
+
+#[test]
+fn optimistic_reaction_during_pins_load_does_not_overwrite_fresh_page_reactions() {
+    use crate::state::apply::reactions::OwnChange;
+
+    let mut state = ready_state();
+    load(&mut state, PinsLoad::First, &[pin(101, 1)], false);
+
+    last_pin(&mut state, 2);
+    let ask = begin(&mut state, PinsLoad::First).0.unwrap();
+
+    // Optimistic click and rollback while the pins reload is in flight must not record into
+    // `list.missed` and make `take_current_reactions` clobber reactions brought by the page.
+    let thumb = ReactionEmoji::unicode("👍");
+    let mut events = Vec::new();
+    let wish = state
+        .want_reaction(
+            id(GENERAL),
+            id(101),
+            &thumb,
+            OwnChange::React,
+            0,
+            &mut events,
+        )
+        .unwrap();
+    let _ = state.ask_reaction(wish.channel, wish.message, &wish.emoji);
+    assert!(state.reaction_answered(wish.channel, wish.message, &wish.emoji, false));
+    state.settle_reaction(wish.channel, wish.message, &wish.emoji, &mut events);
+
+    let mut fresh = pin(101, 2);
+    fresh["message"]["reactions"] = json!([{
+        "emoji": {"id": null, "name": "🔥"},
+        "count": 1,
+        "count_details": {"normal": 1, "burst": 0},
+        "me": false,
+        "me_burst": false,
+    }]);
+    finish(&mut state, ask, &[fresh], false);
+
+    let current = page(&state);
+    let reactions = current.items[0].message.reactions();
+    assert_eq!(reactions.len(), 1);
+    assert_eq!(reactions[0].emoji, ReactionEmoji::unicode("🔥"));
+    assert_eq!(reactions[0].normal, 1);
+    assert!(!reactions[0].me);
+}
+
+#[test]
+fn stale_pins_reload_after_ready_tracks_replayed_reactions_per_emoji() {
+    use crate::state::apply::reactions::{OwnChange, ReactionAsk};
+
+    let thumb = ReactionEmoji::unicode("👍");
+    let fire = ReactionEmoji::unicode("🔥");
+    let put = ReactionAsk {
+        add: true,
+        burst: false,
+    };
+
+    let mut initial = pin(101, 1);
+    initial["message"]["reactions"] = json!([
+        {
+            "emoji": {"id": null, "name": "👍"},
+            "count": 1,
+            "count_details": {"normal": 1, "burst": 0},
+            "me": true,
+            "me_burst": false,
+        },
+        {
+            "emoji": {"id": null, "name": "🔥"},
+            "count": 1,
+            "count_details": {"normal": 1, "burst": 0},
+            "me": false,
+            "me_burst": false,
+        }
+    ]);
+    let mut state = ready_state();
+    load(&mut state, PinsLoad::First, &[initial], false);
+
+    // READY clears confirmed pins so finish_pins takes the replay path instead of take_current_reactions.
+    apply(&mut state, "READY", ready_value());
+    let ask = begin(&mut state, PinsLoad::First).0.unwrap();
+
+    // Gateway removes 👍 while the reload is in flight; user clicks 👍 and 🔥 optimistically.
+    apply(
+        &mut state,
+        "MESSAGE_REACTION_REMOVE_EMOJI",
+        json!({
+            "channel_id": GENERAL.to_string(),
+            "message_id": "101",
+            "emoji": {"id": null, "name": "👍"},
+        }),
+    );
+    let mut events = Vec::new();
+    let thumb_wish = state
+        .want_reaction(
+            id(GENERAL),
+            id(101),
+            &thumb,
+            OwnChange::React,
+            0,
+            &mut events,
+        )
+        .unwrap();
+    assert_eq!(
+        state.ask_reaction(thumb_wish.channel, thumb_wish.message, &thumb_wish.emoji),
+        Some(put)
+    );
+    let fire_wish = state
+        .want_reaction(
+            id(GENERAL),
+            id(101),
+            &fire,
+            OwnChange::React,
+            0,
+            &mut events,
+        )
+        .unwrap();
+    assert_eq!(
+        state.ask_reaction(fire_wish.channel, fire_wish.message, &fire_wish.emoji),
+        Some(put)
+    );
+
+    // Wire page predates REMOVE_EMOJI on 👍 (still me: true), while 🔥 already has me: true from elsewhere.
+    let mut wire = pin(101, 2);
+    wire["message"]["reactions"] = json!([
+        {
+            "emoji": {"id": null, "name": "👍"},
+            "count": 1,
+            "count_details": {"normal": 1, "burst": 0},
+            "me": true,
+            "me_burst": false,
+        },
+        {
+            "emoji": {"id": null, "name": "🔥"},
+            "count": 2,
+            "count_details": {"normal": 2, "burst": 0},
+            "me": true,
+            "me_burst": false,
+        }
+    ]);
+    finish(&mut state, ask, &[wire], false);
+
+    // 👍 must keep discord = false from the replayed REMOVE_EMOJI, so a refused PUT rolls back.
+    assert!(state.reaction_answered(
+        thumb_wish.channel,
+        thumb_wish.message,
+        &thumb_wish.emoji,
+        false,
+    ));
+    state.settle_reaction(
+        thumb_wish.channel,
+        thumb_wish.message,
+        &thumb_wish.emoji,
+        &mut events,
+    );
+
+    // 🔥 had no gateway replay, so it synced discord = true from wire and stays on settle.
+    assert!(!state.reaction_answered(
+        fire_wish.channel,
+        fire_wish.message,
+        &fire_wish.emoji,
+        false,
+    ));
+    state.settle_reaction(
+        fire_wish.channel,
+        fire_wish.message,
+        &fire_wish.emoji,
+        &mut events,
+    );
+
+    let current = page(&state);
+    let reactions = current.items[0].message.reactions();
+    assert_eq!(reactions.len(), 1);
+    assert_eq!(reactions[0].emoji, fire);
+    assert!(reactions[0].me);
+    assert_eq!(reactions[0].normal, 2);
+}
+
+#[test]
+fn stale_pins_resets_waiting_so_post_ready_live_pin_does_not_steal_old_time() {
+    let mut state = ready_state();
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    load(&mut state, PinsLoad::First, &[pin(1, 1)], false);
+    // An unplaced pin arrives before reconnect, leaving one pending wait at minute 5.
+    last_pin(&mut state, 5);
+
+    let mut ready = ready_value();
+    for channel in ready["guilds"][0]["channels"].as_array_mut().unwrap() {
+        if channel["id"].as_str().and_then(|value| value.parse().ok()) == Some(GENERAL) {
+            channel["last_pin_timestamp"] = iso(at(5)).into();
+        }
+    }
+    apply(&mut state, "READY", ready);
+
+    let ask = begin(&mut state, PinsLoad::First).0.unwrap();
+    // A new live pin arrives during the post-READY reload before its own CHANNEL_PINS_UPDATE:
+    // it must not steal the pre-READY wait's timestamp (minute 5).
+    apply(&mut state, "MESSAGE_CREATE", message(11, GENERAL));
+    whole(&mut state, 11, true, "pinned");
+    last_pin(&mut state, 6);
+
+    finish(&mut state, ask, &[pin(5, 5), pin(1, 1)], false);
+
+    assert_eq!(listed(&state), [11, 5, 1]);
+    assert_eq!(pinned_at(&state, 11), at(6));
+    assert_eq!(page(&state).state, PinsState::Loaded);
+}
+
+#[test]
+fn stale_message_updates_never_roll_back_or_unpin_edited_pins() {
+    let mut state = ready_state();
+    state.view_channel(id(GENERAL), &mut Vec::new());
+
+    let mut edited_pin = pin(10, 2);
+    edited_pin["message"]["content"] = "v2".into();
+    edited_pin["message"]["edited_timestamp"] = iso(at(5)).into();
+    load(&mut state, PinsLoad::First, &[edited_pin], false);
+
+    // 1. Stale older edit and unedited snapshot must leave pin content and edited_timestamp intact.
+    let mut events = apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": "10",
+            "channel_id": GENERAL.to_string(),
+            "content": "v1",
+            "edited_timestamp": iso(at(3)),
+        }),
+    );
+    events.extend(apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": "10",
+            "channel_id": GENERAL.to_string(),
+            "content": "v0",
+            "edited_timestamp": null,
+        }),
+    ));
+    assert!(
+        !events.iter().any(|event| event.starts_with("PinsChanged")),
+        "stale edits must not emit PinsChanged: {events:?}"
+    );
+    let current = &page(&state).items[0].message;
+    assert_eq!(&*current.content, "v2");
+    assert_eq!(
+        current.edited_timestamp.map(|ts| ts.unix_millis()),
+        Some(at(5))
+    );
+
+    // 2. Stale pre-edit unpin must not remove the newer edited pin.
+    let unpin_events = apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": "10",
+            "channel_id": GENERAL.to_string(),
+            "pinned": false,
+            "content": "v1",
+            "edited_timestamp": iso(at(3)),
+        }),
+    );
+    assert!(
+        !unpin_events
+            .iter()
+            .any(|event| event.starts_with("PinsChanged")),
+        "stale unpin must not emit PinsChanged: {unpin_events:?}"
+    );
+    assert_eq!(listed(&state), [10]);
+
+    // 3. Stale pre-edit pin on a newer edited unpinned window message must not insert a rolled-back copy.
+    let mut newer_window = message(20, GENERAL);
+    newer_window["content"] = "window v2".into();
+    newer_window["edited_timestamp"] = iso(at(6)).into();
+    apply(&mut state, "MESSAGE_CREATE", newer_window);
+    let pin_events = apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": "20",
+            "channel_id": GENERAL.to_string(),
+            "pinned": true,
+            "content": "window v1",
+            "edited_timestamp": iso(at(4)),
+        }),
+    );
+    assert!(
+        !pin_events
+            .iter()
+            .any(|event| event.starts_with("PinsChanged")),
+        "stale pin must not insert rolled-back copy: {pin_events:?}"
+    );
+    assert_eq!(listed(&state), [10]);
+}
+
+#[test]
+fn repinned_unchecked_window_message_does_not_double_apply_missed_reactions() {
+    let mut state = ready_state();
+    state.view_channel(id(GENERAL), &mut Vec::new());
+    let mut initial = message(100, GENERAL);
+    initial["pinned"] = true.into();
+    apply(&mut state, "MESSAGE_CREATE", initial);
+    // READY marks the window unchecked while keeping message 100 in it.
+    apply(&mut state, "READY", ready_value());
+
+    let ask = begin(&mut state, PinsLoad::First).0.unwrap();
+    // Unpin, repin (inserts Pin { live: true, unchecked: true } from unchecked window), then react.
+    whole(&mut state, 100, false, "unpinned");
+    whole(&mut state, 100, true, "repinned");
+    apply(
+        &mut state,
+        "MESSAGE_REACTION_ADD",
+        json!({
+            "user_id": "999",
+            "channel_id": GENERAL.to_string(),
+            "message_id": "100",
+            "emoji": {"id": null, "name": "🎉"},
+            "burst": false,
+        }),
+    );
+
+    finish(&mut state, ask, &[pin(100, 1)], false);
+
+    let current = page(&state);
+    let reactions = current.items[0].message.reactions();
+    assert_eq!(reactions.len(), 1);
+    assert_eq!(reactions[0].normal, 1);
+}
+
+#[test]
+fn pin_reloads_unpins_and_deletions_loosen_unwindowed_and_cross_channel_reply_targets() {
+    use crate::state::ReplyTarget;
+
+    let reply_pin = |pin_id: u64, target_channel: u64, target_id: u64, minute: i64| {
+        json!({
+            "pinned_at": iso(at(minute)),
+            "message": {
+                "id": pin_id.to_string(),
+                "channel_id": GENERAL.to_string(),
+                "type": 19,
+                "content": format!("reply {pin_id}"),
+                "timestamp": iso(at(minute)),
+                "pinned": true,
+                "author": {"id": "7", "username": "user7", "avatar": null},
+                "message_reference": {
+                    "channel_id": target_channel.to_string(),
+                    "message_id": target_id.to_string(),
+                },
+                "referenced_message": {
+                    "id": target_id.to_string(),
+                    "channel_id": target_channel.to_string(),
+                    "type": 0,
+                    "content": format!("target {target_id}"),
+                    "timestamp": iso(at(1)),
+                    "author": {"id": "8", "username": "user8", "avatar": null},
+                }
+            }
+        })
+    };
+
+    // 1. Unwindowed same-channel and cross-channel targets prune to 0 on pins reload without them.
+    let other_ch = GENERAL + 50;
+    let mut state = ready_state();
+    load(
+        &mut state,
+        PinsLoad::First,
+        &[
+            reply_pin(200, GENERAL, 10, 2),
+            reply_pin(201, other_ch, 11, 3),
+        ],
+        false,
+    );
+    assert!(matches!(
+        state.reply_target(id(GENERAL), id(10)),
+        ReplyTarget::Loaded(_)
+    ));
+    assert!(matches!(
+        state.reply_target(id(other_ch), id(11)),
+        ReplyTarget::Loaded(_)
+    ));
+
+    // Reload pins empty (e.g. both unpinned offline): both unwindowed targets must prune to NotLoaded.
+    last_pin(&mut state, 4);
+    load(&mut state, PinsLoad::First, &[], false);
+    assert_eq!(
+        state.reply_target(id(GENERAL), id(10)),
+        ReplyTarget::NotLoaded
+    );
+    assert_eq!(
+        state.reply_target(id(other_ch), id(11)),
+        ReplyTarget::NotLoaded
+    );
+
+    // 2. Live unpin and live delete prune their unwindowed cross-channel reply targets.
+    last_pin(&mut state, 5);
+    load(
+        &mut state,
+        PinsLoad::First,
+        &[
+            reply_pin(202, other_ch, 12, 5),
+            reply_pin(203, other_ch, 13, 6),
+        ],
+        false,
+    );
+    assert!(matches!(
+        state.reply_target(id(other_ch), id(12)),
+        ReplyTarget::Loaded(_)
+    ));
+    assert!(matches!(
+        state.reply_target(id(other_ch), id(13)),
+        ReplyTarget::Loaded(_)
+    ));
+
+    whole(&mut state, 202, false, "unpinned");
+    assert_eq!(
+        state.reply_target(id(other_ch), id(12)),
+        ReplyTarget::NotLoaded
+    );
+    assert!(matches!(
+        state.reply_target(id(other_ch), id(13)),
+        ReplyTarget::Loaded(_)
+    ));
+
+    apply(
+        &mut state,
+        "MESSAGE_DELETE",
+        json!({"id": "203", "channel_id": GENERAL.to_string()}),
+    );
+    assert_eq!(
+        state.reply_target(id(other_ch), id(13)),
+        ReplyTarget::NotLoaded
+    );
+}
+
+#[test]
+fn unarchiving_a_thread_with_a_newer_pin_time_says_the_list_fell_behind() {
+    let (mut state, started) = a_threads_list_and_its_start_after_a_pin();
+
+    let events = apply(&mut state, "THREAD_UPDATE", started["thread"].clone());
+
+    assert_eq!(state.pins(id(TRIAGE)).state, PinsState::NotLoaded);
+    assert_eq!(
+        events.iter().filter(|e| *e == &changed(TRIAGE)).count(),
+        1,
+        "{events:?}"
+    );
+}
+
+#[test]
+fn overflowing_pins_missed_buffer_caps_memory_fails_cleanly_and_shrinks_on_end() {
+    let mut state = ready_state();
+    let ask = begin(&mut state, PinsLoad::First).0.unwrap();
+
+    let total = crate::state::windows::PINS_MAX_MISSED + 10;
+    let ids: Vec<String> = (0..total).map(|n| (100_000 + n).to_string()).collect();
+    apply(
+        &mut state,
+        "MESSAGE_DELETE_BULK",
+        json!({"ids": ids, "channel_id": GENERAL.to_string()}),
+    );
+    assert_eq!(state.windows.pins_missed_capacity(id(GENERAL)), 0);
+
+    // State::finish_pins rejects the overflowed page cleanly without applying pins or threads.
+    let mut page_pin = pin(10, 2);
+    page_pin["message"]["thread"] = json!({
+        "id": "99999",
+        "guild_id": G1.to_string(),
+        "parent_id": GENERAL.to_string(),
+        "type": 11,
+        "name": "overflow-thread",
+    });
+    finish(&mut state, ask, &[page_pin], false);
+    assert_eq!(page(&state).state, PinsState::Failed);
+    assert!(listed(&state).is_empty());
+    assert!(state.channel(id(99999)).is_none());
+
+    // Subsequent retry succeeds cleanly.
+    load(&mut state, PinsLoad::First, &[pin(10, 2)], false);
+    assert_eq!(page(&state).state, PinsState::Loaded);
+    assert_eq!(listed(&state), [10]);
+
+    // Failing or staling after a burst past MISSED_SHRINK_THRESHOLD shrinks backing capacity.
+    last_pin(&mut state, 3);
+    let ask = begin(&mut state, PinsLoad::First).0.unwrap();
+    let burst: Vec<String> = (0..2_000).map(|n| (200_000 + n).to_string()).collect();
+    apply(
+        &mut state,
+        "MESSAGE_DELETE_BULK",
+        json!({"ids": burst, "channel_id": GENERAL.to_string()}),
+    );
+    assert!(state.windows.pins_missed_capacity(id(GENERAL)) >= 2_000);
+    state.fail_pins(ask, &mut Vec::new());
+    assert!(state.windows.pins_missed_capacity(id(GENERAL)) <= 1024);
+
+    let _ask = begin(&mut state, PinsLoad::First).0.unwrap();
+    apply(
+        &mut state,
+        "MESSAGE_DELETE_BULK",
+        json!({"ids": burst, "channel_id": GENERAL.to_string()}),
+    );
+    assert!(state.windows.pins_missed_capacity(id(GENERAL)) >= 2_000);
+    apply(&mut state, "READY", ready_value());
+    assert!(state.windows.pins_missed_capacity(id(GENERAL)) <= 1024);
+}
+
+#[test]
+fn unformattable_pinned_at_cursor_stops_pagination_cleanly() {
+    let mut state = ready_state();
+    let mut bad = pin(10, 2);
+    bad["pinned_at"] = "9999-12-31T23:59:59.000-01:00".into();
+
+    load(&mut state, PinsLoad::First, &[bad], true);
+
+    assert_eq!(listed(&state), [10]);
+    assert!(!page(&state).has_more);
+}
+
+#[test]
+fn stale_missed_unpin_during_load_does_not_unpin_newer_edited_pin() {
+    let mut state = ready_state();
+    let ask = state
+        .begin_pins(id(GENERAL), PinsLoad::First, &mut Vec::new())
+        .unwrap();
+
+    // While the page is in flight, a stale MESSAGE_UPDATE with an older edited_timestamp
+    // and pinned: false arrives.
+    apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": "10",
+            "channel_id": GENERAL.to_string(),
+            "content": "v1",
+            "edited_timestamp": iso(at(3)),
+            "pinned": false,
+        }),
+    );
+
+    let mut newer_pin = pin(10, 2);
+    newer_pin["message"]["content"] = "v2".into();
+    newer_pin["message"]["edited_timestamp"] = iso(at(5)).into();
+    finish(&mut state, ask, &[newer_pin], false);
+
+    assert_eq!(listed(&state), vec![10]);
+    assert_eq!(&*page(&state).items[0].message.content, "v2");
+}
+
+#[test]
+fn stale_missed_repin_during_load_does_not_suppress_newer_unpin() {
+    let mut state = ready_state();
+    let ask = state
+        .begin_pins(id(GENERAL), PinsLoad::First, &mut Vec::new())
+        .unwrap();
+
+    // While the page is in flight: first a real unpin at t=5 arrives, then a stale
+    // older snapshot with pinned: true at t=3 arrives.
+    apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": "10",
+            "channel_id": GENERAL.to_string(),
+            "content": "v2",
+            "edited_timestamp": iso(at(5)),
+            "pinned": false,
+        }),
+    );
+    apply(
+        &mut state,
+        "MESSAGE_UPDATE",
+        json!({
+            "id": "10",
+            "channel_id": GENERAL.to_string(),
+            "content": "v1",
+            "edited_timestamp": iso(at(3)),
+            "pinned": true,
+        }),
+    );
+
+    let mut page_pin = pin(10, 2);
+    page_pin["message"]["content"] = "v2".into();
+    page_pin["message"]["edited_timestamp"] = iso(at(5)).into();
+    finish(&mut state, ask, &[page_pin], false);
+
+    assert!(listed(&state).is_empty());
+}
+
+#[test]
+fn state_reactions_prefers_confirmed_pin_over_unchecked_window_copy() {
+    let mut state = rows_from_before_the_session();
+    // Window has an unchecked copy of message 10 from the previous session (fires = 1).
+    let (ask, _) = begin(&mut state, PinsLoad::First);
+    // Fresh confirmed pins page brings updated counts (fires = 6) for message 10.
+    finish(&mut state, ask.unwrap(), &[counted_as(10, 3, 6)], false);
+
+    let reactions = state.reactions(id(GENERAL), id(10));
+    assert_eq!(reactions.len(), 1);
+    assert_eq!(reactions[0].normal, 6);
 }

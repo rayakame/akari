@@ -34,6 +34,10 @@ impl State {
         if !self.windows.pins_asked(&ask) {
             return;
         }
+        if self.windows.pins_missed_overflow(&ask) {
+            self.windows.fail_pins(ask, events);
+            return;
+        }
         // As a history page does: a pinned message that started a thread brings it.
         let threads: Vec<model::Channel> = page
             .items
@@ -44,6 +48,14 @@ impl State {
         for thread in threads {
             self.put_thread(thread, events);
         }
+        let channel = ask.channel;
+        let wire_reactions = self.snapshot_wire_reactions(
+            channel,
+            page.items
+                .iter()
+                .filter(|pin| pin.message.channel_id == channel)
+                .map(|pin| (pin.message.id, pin.message.reactions.as_slice())),
+        );
         let items = page
             .items
             .into_iter()
@@ -52,8 +64,12 @@ impl State {
                 (self.edits.admit(pin.message), pin.pinned_at)
             })
             .collect();
-        self.windows
-            .finish_pins(ask, items, page.has_more, &self.entities.users, events);
+        let kept =
+            self.windows
+                .finish_pins(ask, items, page.has_more, &self.entities.users, events);
+        if !wire_reactions.is_empty() {
+            self.reconcile_reacting_after_pins(channel, &wire_reactions, &kept, events);
+        }
         self.settle(self.now_millis(), events);
     }
 

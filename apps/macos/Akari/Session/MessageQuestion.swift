@@ -71,7 +71,7 @@ final class MessageQuestionView: NSView {
     private var row: MessageListModel.Row?
     private var words: MessageQuestionWords?
     private var maxHeight: CGFloat = .greatestFiniteMagnitude
-    private var measuredHeight: (row: MessageListModel.Row, showsTip: Bool, width: CGFloat, maxHeight: CGFloat, height: CGFloat)?
+    private var measuredHeight: (row: MessageListModel.Row, words: MessageQuestionWords, width: CGFloat, maxHeight: CGFloat, height: CGFloat)?
 
     override var isFlipped: Bool { true }
     override var wantsUpdateLayer: Bool { true }
@@ -110,7 +110,6 @@ final class MessageQuestionView: NSView {
         guard !same else {
             return
         }
-        tip.isHidden = !question.showsTip
         needsLayout = true
     }
 

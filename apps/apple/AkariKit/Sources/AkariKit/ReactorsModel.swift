@@ -347,6 +347,7 @@ public final class ReactorsModel: Identifiable {
         let touched =
             permissionsChanged || reacted || previewChanged || deleted
             || names(batch.updatedMessages) || batch.windowsChanged.contains(channelId)
+            || batch.pinsChanged.contains(channelId)
         guard touched else {
             return
         }
@@ -368,10 +369,13 @@ public final class ReactorsModel: Identifiable {
         }
         let returnedFromMissing = missingBefore && !wasMissing
         let reconnectedPresent = batch.everythingChanged && !wasMissing
+        let pinnedChanged =
+            batch.pinsChanged.contains(channelId)
+            && store.messages(channelId: channelId, ids: [messageId]).isEmpty && isPinned
         // Reaction events name no user: one who left and one who came leave every count.
         // A reconnect or reload bringing the message back may also have changed who reacted.
-        if now != chosen || ((reacted || previewChanged) && tabs == before) || returnedFromMissing
-            || reconnectedPresent
+        if now != chosen || ((reacted || previewChanged || pinnedChanged) && tabs == before)
+            || returnedFromMissing || reconnectedPresent
         {
             Task { [weak self] in await self?.refresh() }
         }
@@ -417,6 +421,10 @@ public final class ReactorsModel: Identifiable {
         return channelDenied || parentDenied
     }
 
+    private var isPinned: Bool {
+        store.pins(channelId: channelId).items.contains { $0.message.id == messageId }
+    }
+
     private func readTabs(deleted: Bool) {
         var read: [ReactionPill] = []
         if !deleted {
@@ -425,7 +433,7 @@ public final class ReactorsModel: Identifiable {
             let knownPreview =
                 messageId.rawValue == channelId.rawValue && store.postPreview(postId: channelId) != nil
             if reactions.isEmpty, store.messages(channelId: channelId, ids: [messageId]).isEmpty,
-                !knownPreview
+                !knownPreview, !isPinned
             {
                 wasMissing = true
                 return

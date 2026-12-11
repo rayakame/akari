@@ -40,6 +40,8 @@ pub(crate) const DEFAULT_LIMITS: WindowLimits = WindowLimits {
 
 mod pins;
 
+#[cfg(test)]
+pub(crate) use pins::MAX_MISSED as PINS_MAX_MISSED;
 pub(crate) use pins::{PINS_PAGE, PinsAsk, PinsLoad};
 pub use pins::{PinnedMessage, PinsPage, PinsState};
 
@@ -1888,6 +1890,7 @@ impl Windows {
         }
         for &id in &reconciled_deleted {
             self.starters_gone(channel_id, id, events);
+            self.delete_pin(channel_id, id, events);
         }
         self.announce_starter(channel_id, &starter, events);
         touched.insert(channel_id);
@@ -2018,7 +2021,13 @@ impl Windows {
         self.targets
             .update(update, &mut |user| intern(user, users, recent), events);
         let (channel, id) = (update.channel_id, update.id);
-        let known = self.known_copy(channel, id);
+        let known = (update.pinned == Some(true)
+            && self
+                .pins
+                .get(&channel)
+                .is_some_and(|list| list.position(id).is_none()))
+        .then(|| self.known_copy(channel, id))
+        .flatten();
         let starters = self.update_starters(update, users);
         self.update_pins(update, known, users, events);
         let Some(window) = self.windows.get_mut(&channel) else {
@@ -2094,6 +2103,7 @@ impl Windows {
         id: MessageId,
         changes: &[ReactionChange],
     ) {
+        self.note_missed_pins_reactions(channel_id, id, changes);
         let loading = self.windows.get(&channel_id).is_some_and(Window::loading);
         if loading && self.let_go() {
             for change in changes {

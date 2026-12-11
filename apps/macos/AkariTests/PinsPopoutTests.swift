@@ -59,13 +59,13 @@ struct PinsLayoutTests {
         let more = try pins(2, more: true)
         let cards = PinsLayout.listTop + more.rows.map { PinsLayout.cardHeight($0) + PinsLayout.cardGap }.reduce(0, +)
         #expect(more.offersMore)
-        #expect(PinsLayout.contentHeight(more, upTo: 2000) == cards + 32 + 16)
+        #expect(PinsLayout.contentHeight(more, upTo: 2000, scrollers: .overlay) == cards + 32 + 16)
 
         let loading = try pins(2, more: true, state: .loading)
         #expect(loading.loadingMore)
-        #expect(PinsLayout.contentHeight(loading, upTo: 2000) == cards + 32 + 32 + 24)
+        #expect(PinsLayout.contentHeight(loading, upTo: 2000, scrollers: .overlay) == cards + 32 + 32 + 24)
 
-        #expect(PinsLayout.contentHeight(try pins(2), upTo: 2000) == cards)
+        #expect(PinsLayout.contentHeight(try pins(2), upTo: 2000, scrollers: .overlay) == cards)
     }
 
     // Akari: a failed first page or reload with cards: the failed state's words 8 under the last
@@ -76,11 +76,11 @@ struct PinsLayoutTests {
         let cards = PinsLayout.listTop + failed.rows.map { PinsLayout.cardHeight($0) + PinsLayout.cardGap }.reduce(0, +)
         #expect(failed.offersRetry)
         #expect(PinsLayout.wordsHeight(PinsModel.failedText) == 20)
-        #expect(PinsLayout.contentHeight(failed, upTo: 2000) == cards + 20 + 16 + 32 + 16)
+        #expect(PinsLayout.contentHeight(failed, upTo: 2000, scrollers: .overlay) == cards + 20 + 16 + 32 + 16)
 
         let more = try pins(2, more: true, state: .failed)
         #expect(more.offersMore && !more.offersRetry)
-        #expect(PinsLayout.contentHeight(more, upTo: 2000) == cards + 32 + 16)
+        #expect(PinsLayout.contentHeight(more, upTo: 2000, scrollers: .overlay) == cards + 32 + 16)
     }
 
     // The first page's spinner 100 under the header and 120 above the bottom; Try Again 16 under
@@ -116,6 +116,57 @@ struct PinsLayoutTests {
         #expect(measured > 500)
         #expect(measured < 500 + PinsLayout.cardHeight(try #require(pins.rows.last)) + 200)
         #expect(PinsLayout.frame(of: pins, button: .zero, area: CGSize(width: 1100, height: 813)).height == 650)
+    }
+
+    @Test
+    func pinHeightCacheReusesMeasurementsInvalidatesEditsAndSeparatesWidths() throws {
+        var measurements = 0
+        let cache = PinHeightCache { shown, reply, width in
+            measurements += 1
+            return MessagePreview.height(of: shown, reply: reply, spaced: false, width: width)
+        }
+        let pins = try pins(2)
+        let first = try #require(pins.rows.first)
+        let second = try #require(pins.rows.last)
+
+        let h1 = PinsLayout.contentHeight(pins, upTo: 2000, heights: cache, scrollers: .overlay)
+        #expect(measurements == 2)
+        let h2 = PinsLayout.contentHeight(pins, upTo: 2000, heights: cache, scrollers: .overlay)
+        #expect(h2 == h1)
+        #expect(measurements == 2)
+        _ = PinsLayout.previewHeight(first, width: PinsLayout.previewWidth, heights: cache)
+        #expect(measurements == 2)
+
+        // Different width (e.g. legacy scrollbar width 387 vs popout frame width 402) caches separately without thrashing.
+        let narrowWidth = PinsLayout.previewWidth(for: PinsLayout.cardWidth(for: 405))
+        _ = PinsLayout.previewHeight(first, width: narrowWidth, heights: cache)
+        #expect(measurements == 3)
+        _ = PinsLayout.previewHeight(first, width: PinsLayout.previewWidth, heights: cache)
+        _ = PinsLayout.previewHeight(first, width: narrowWidth, heights: cache)
+        #expect(measurements == 3)
+
+        // Editing message content invalidates only the edited row.
+        let editedRow = row(
+            first.message.id.rawValue, at: first.message.timestamp,
+            content: "edited content with\nmultiple lines")
+        _ = PinsLayout.previewHeight(editedRow, width: PinsLayout.previewWidth, heights: cache)
+        #expect(measurements == 4)
+        _ = PinsLayout.previewHeight(second, width: PinsLayout.previewWidth, heights: cache)
+        #expect(measurements == 4)
+
+        // Reply line presence change invalidates the row.
+        let withReply = MessageListModel.Row(
+            id: editedRow.id, message: editedRow.message,
+            reply: ReplyLine(
+                channelId: editedRow.message.channelId, messageId: MessageId(rawValue: 999),
+                target: .notLoaded, mentionsAuthor: false, authorName: nil))
+        _ = PinsLayout.previewHeight(withReply, width: PinsLayout.previewWidth, heights: cache)
+        #expect(measurements == 5)
+
+        // clear() drops cached heights so the next pass remeasures.
+        cache.clear()
+        _ = PinsLayout.previewHeight(second, width: PinsLayout.previewWidth, heights: cache)
+        #expect(measurements == 6)
     }
 }
 
@@ -166,9 +217,14 @@ final class PinsPopoutTests {
     func card(_ index: Int, in view: ShownView) throws -> NSRect {
         let preview = try #require(previews(in: view).dropFirst(index).first)
         let frame = view.host.convert(preview.bounds, from: preview)
+        let width = frame.width + 2 - PinsLayout.messageShift + (24 - 16)
         return NSRect(
             x: frame.minX - 1 + PinsLayout.messageShift, y: frame.minY - 1 - PinsLayout.messageInset + PinsLayout.rowTop,
-            width: PinsLayout.cardWidth, height: frame.height + 2 * PinsLayout.messageInset + 2 - PinsLayout.rowTop)
+            width: width, height: frame.height + 2 * PinsLayout.messageInset + 2 - PinsLayout.rowTop)
+    }
+
+    private func pumpRunLoop() {
+        RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.002))
     }
 
     // SwiftUI takes a press and its release over a few run loop turns.
@@ -183,7 +239,10 @@ final class PinsPopoutTests {
                         timestamp: ProcessInfo.processInfo.systemUptime,
                         windowNumber: view.window.windowNumber, context: nil, eventNumber: 0,
                         clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)))
-            try await Task.sleep(for: .milliseconds(30))
+            for _ in 0..<3 {
+                pumpRunLoop()
+                await Task.yield()
+            }
         }
     }
 
@@ -536,6 +595,155 @@ final class PinsPopoutTests {
 
         #expect(pins.phase == .loading)
         #expect(all(view.host).contains { $0 is NSProgressIndicator })
+        close(session)
+    }
+
+    @Test
+    func aPinnedPreviewSkipsRedundantReconfigurationAndInvalidatesOnChange() throws {
+        let calendar = Calendar.current
+        let start = calendar.startOfDay(for: Date().addingTimeInterval(-3 * 86_400))
+        let past = start.addingTimeInterval(12 * 3_600)
+        let dayAfter = try #require(calendar.date(byAdding: .day, value: 1, to: past))
+        let sameDay = dayAfter.addingTimeInterval(3_600)
+        let later = try #require(calendar.date(byAdding: .day, value: 2, to: past))
+        let initial = row(1, at: past, content: "before")
+        let edited = row(1, at: past, content: "after")
+        let cache1 = ImageCache(source: FakeImageSource.failing())
+        let cache2 = ImageCache(source: FakeImageSource.failing())
+        let size = NSSize(width: PinsLayout.previewWidth, height: 120)
+
+        let expectedDayAfter = MessageFormat.groupTime(
+            past, now: dayAfter, calendar: .current, locale: .current)
+        let expectedLater = MessageFormat.groupTime(
+            past, now: later, calendar: .current, locale: .current)
+        let expectedToday = MessageFormat.groupTime(
+            past, now: Date(), calendar: .current, locale: .current)
+        #expect(expectedDayAfter != expectedLater)
+        #expect(expectedDayAfter != expectedToday)
+
+        let view = ShownView(
+            PinnedPreview(row: initial, now: dayAfter).environment(\.imageCache, cache1), size: size)
+        defer {
+            view.close()
+            windows.expectNoneLeft()
+        }
+
+        let preview = try #require(previews(in: view).first)
+        let visibleLabels: () -> [String] = {
+            self.all(preview.cell).compactMap { view in
+                guard let field = view as? NSTextField, !field.isHidden else { return nil }
+                return field.stringValue
+            }
+        }
+        #expect(visibleLabels().contains(expectedDayAfter))
+        #expect(preview.cell.message?.content == "before")
+        #expect(preview.cell.images === cache1)
+
+        // Same row, same cache, the same day: nothing to write again.
+        preview.cell.images = nil
+        view.host.rootView = AnyView(
+            PinnedPreview(row: initial, now: sameDay).environment(\.imageCache, cache1)
+                .frame(width: size.width, height: size.height))
+        view.host.layoutSubtreeIfNeeded()
+        #expect(try #require(previews(in: view).first) === preview)
+        #expect(preview.cell.images == nil)
+        #expect(visibleLabels().contains(expectedDayAfter))
+
+        // Without a time of its own, today's.
+        view.host.rootView = AnyView(
+            PinnedPreview(row: initial, now: nil).environment(\.imageCache, cache1)
+                .frame(width: size.width, height: size.height))
+        view.host.layoutSubtreeIfNeeded()
+        #expect(visibleLabels().contains(expectedToday))
+        #expect(preview.cell.images === cache1)
+
+        // Mutated row invalidates.
+        view.host.rootView = AnyView(
+            PinnedPreview(row: edited, now: nil).environment(\.imageCache, cache1)
+                .frame(width: size.width, height: size.height))
+        view.host.layoutSubtreeIfNeeded()
+        #expect(preview.cell.message?.content == "after")
+
+        // Replaced ImageCache invalidates.
+        view.host.rootView = AnyView(
+            PinnedPreview(row: edited, now: nil).environment(\.imageCache, cache2)
+                .frame(width: size.width, height: size.height))
+        view.host.layoutSubtreeIfNeeded()
+        #expect(preview.cell.images === cache2)
+
+        // Explicit new `now` invalidates.
+        view.host.rootView = AnyView(
+            PinnedPreview(row: edited, now: later).environment(\.imageCache, cache2)
+                .frame(width: size.width, height: size.height))
+        view.host.layoutSubtreeIfNeeded()
+        #expect(visibleLabels().contains(expectedLater))
+    }
+
+    @Test
+    func cardsAndUnpinButtonFitInsideLegacyScrollbars() async throws {
+        fake.pins = 8
+        let (session, pins) = try await opened()
+        let view = host(pins, hovered: pins.rows[0].id, height: 320)
+        let scroll = try #require(all(view.host).compactMap { $0 as? NSScrollView }.first)
+        scroll.scrollerStyle = .legacy
+        scroll.hasVerticalScroller = true
+        scroll.tile()
+        view.host.layoutSubtreeIfNeeded()
+
+        let clipMaxX = view.host.convert(scroll.contentView.bounds, from: scroll.contentView).maxX
+        #expect(clipMaxX < PinsLayout.width - 5, "legacy scroller should narrow the clip view: \(clipMaxX)")
+
+        try await waitUntil("card fits legacy scroller") {
+            guard let firstCard = try? self.card(0, in: view) else { return false }
+            return firstCard.maxX <= clipMaxX - PinsLayout.cardTrailing + 0.5
+        }
+        let firstCard = try card(0, in: view)
+        let cross = try #require(view.hands().max { $0.minX < $1.minX })
+        #expect(firstCard.maxX <= clipMaxX - PinsLayout.cardTrailing + 0.5, "\(firstCard) vs \(clipMaxX)")
+        #expect(cross.maxX <= clipMaxX, "\(cross) vs \(clipMaxX)")
+        close(session)
+    }
+
+    // Words that take a line more beside a legacy scroller than without one.
+    func wrappingBesideTheScroller(at narrow: CGFloat) throws -> String {
+        let texts = ["a", "pin", "pinned"].flatMap { word in
+            (1...120).map { Array(repeating: word, count: $0).joined(separator: " ") }
+        }
+        return try #require(
+            texts.first { text in
+                let shown = row(1, at: FakeBrowserStore.now, content: text)
+                return PinsLayout.previewHeight(shown, width: narrow)
+                    > PinsLayout.previewHeight(shown, width: PinsLayout.previewWidth)
+            })
+    }
+
+    // Shown always, a legacy scroller narrows the cards, and the popout is as tall as they are then.
+    @Test
+    func besideALegacyScrollerThePopoutIsMeasuredAtTheCardsWidth() async throws {
+        let beside = PinsLayout.width - NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+        #expect(PinsLayout.listWidth(.legacy) == beside)
+        let cardWidth = PinsLayout.cardWidth(for: beside)
+        fake.pins = 1
+        fake.pinText = try self.wrappingBesideTheScroller(at: PinsLayout.previewWidth(for: cardWidth))
+        let (session, pins) = try await opened()
+        let view = host(pins)
+        let scroll = try #require(all(view.host).compactMap { $0 as? NSScrollView }.first)
+        scroll.scrollerStyle = .legacy
+        scroll.autohidesScrollers = false
+        scroll.hasVerticalScroller = true
+        scroll.tile()
+        view.host.layoutSubtreeIfNeeded()
+
+        try await waitUntil("the card beside the scroller") {
+            (try? self.card(0, in: view).width) == cardWidth
+        }
+        let first = try self.card(0, in: view)
+        #expect(
+            PinsLayout.contentHeight(pins, upTo: 2000, scrollers: .legacy)
+                == PinsLayout.listTop + first.height + PinsLayout.cardGap)
+        #expect(
+            PinsLayout.contentHeight(pins, upTo: 2000, scrollers: .overlay)
+                < PinsLayout.listTop + first.height + PinsLayout.cardGap)
         close(session)
     }
 }

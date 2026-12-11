@@ -408,7 +408,7 @@ public final class MessageActionsModel {
         case .removeAllReactions:
             removeReactions(of: nil, on: row, shift: shift)
         case .pin, .unpin:
-            guard offer(for: row).has(action) else {
+            guard offer(for: row).offer.has(action) else {
                 return
             }
             Self.pin(
@@ -429,16 +429,28 @@ public final class MessageActionsModel {
         let name = isPrivate ? nil : channel?.name ?? ""
         let guild = channel?.guildId
         let question = PinQuestion(row: row, guildId: guild, pins: pins, channelName: name) { @MainActor in
-            _ = Task {
-                await request(
-                    row, pins: pins, channelName: name, account: account, confirm: confirm,
-                    failed: failed, busy: busy)
-            }
+            startRequest(
+                row, pins: pins, channelName: name, account: account, confirm: confirm,
+                failed: failed, busy: busy)
         }
         if shift {
             question.run()
         } else {
             ask(question)
+        }
+    }
+
+    @MainActor
+    private static func startRequest(
+        _ row: MessageListModel.Row, pins: Bool, channelName: String?, account: Account,
+        confirm: @escaping (Confirmation) -> Void, failed: @escaping (Failure) -> Void,
+        busy: @escaping @MainActor (Bool) -> Void
+    ) {
+        busy(true)
+        _ = Task {
+            await request(
+                row, pins: pins, channelName: channelName, account: account, confirm: confirm,
+                failed: failed, busy: busy)
         }
     }
 
@@ -449,7 +461,6 @@ public final class MessageActionsModel {
         busy: @escaping @MainActor (Bool) -> Void
     ) async {
         let own = row.message
-        busy(true)
         defer { busy(false) }
         do {
             if pins {
@@ -465,11 +476,9 @@ public final class MessageActionsModel {
                         message: "Discord failed to unpin that message for some reason. Sorry about that.",
                         confirm: "Try Again", cancel: "Cancel", destructive: false
                     ) { @MainActor in
-                        _ = Task {
-                            await request(
-                                row, pins: false, channelName: channelName, account: account,
-                                confirm: confirm, failed: failed, busy: busy)
-                        }
+                        startRequest(
+                            row, pins: false, channelName: channelName, account: account,
+                            confirm: confirm, failed: failed, busy: busy)
                     })
                 return
             }

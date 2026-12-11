@@ -29,9 +29,12 @@ impl Timestamp {
     }
 
     // As JavaScript's `Date.toISOString()`, which the official client's cursors are.
-    pub(crate) fn iso_millis(self) -> String {
-        let time = self.0.to_offset(time::UtcOffset::UTC);
-        format!(
+    pub(crate) fn iso_millis(self) -> Option<String> {
+        let time = self.0.checked_to_offset(time::UtcOffset::UTC)?;
+        if !(0..=9999).contains(&time.year()) {
+            return None;
+        }
+        Some(format!(
             "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
             time.year(),
             u8::from(time.month()),
@@ -40,7 +43,7 @@ impl Timestamp {
             time.minute(),
             time.second(),
             time.millisecond()
-        )
+        ))
     }
 
     fn from_unix_nanos_wide(unix_nanos: i128) -> Self {
@@ -113,8 +116,24 @@ mod tests {
             serde_json::from_str("\"2026-10-02T11:30:00.250999+02:00\"").unwrap();
         let whole: Timestamp = serde_json::from_str("\"2026-01-05T03:04:05+00:00\"").unwrap();
 
-        assert_eq!(pinned.iso_millis(), "2026-10-02T09:30:00.250Z");
-        assert_eq!(whole.iso_millis(), "2026-01-05T03:04:05.000Z");
+        assert_eq!(
+            pinned.iso_millis().as_deref(),
+            Some("2026-10-02T09:30:00.250Z")
+        );
+        assert_eq!(
+            whole.iso_millis().as_deref(),
+            Some("2026-01-05T03:04:05.000Z")
+        );
+    }
+
+    #[test]
+    fn extreme_offset_timestamps_do_not_panic_in_iso_millis() {
+        let overflow: Timestamp =
+            serde_json::from_str("\"9999-12-31T23:59:59.000-01:00\"").unwrap();
+        let negative: Timestamp =
+            serde_json::from_str("\"0000-01-01T00:00:00.000+01:00\"").unwrap();
+        assert_eq!(overflow.iso_millis(), None);
+        assert_eq!(negative.iso_millis(), None);
     }
 
     #[test]

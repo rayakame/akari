@@ -272,3 +272,82 @@ async fn acking_pins_takes_the_dot_and_says_so() {
     .await;
     pinning.account.close();
 }
+
+#[tokio::test]
+async fn reading_an_evicted_pin_logs_parsed_on_read() {
+    use akari_core::MessagePreparer;
+    use std::io::Write;
+    use tracing_subscriber::fmt::MakeWriter;
+
+    #[derive(Clone)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+    struct Guard(Arc<Mutex<Vec<u8>>>);
+    impl Write for Guard {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> MakeWriter<'a> for Buffer {
+        type Writer = Guard;
+        fn make_writer(&'a self) -> Self::Writer {
+            Guard(Arc::clone(&self.0))
+        }
+    }
+
+    let pinning = pinning().await;
+    let mut first = message_json();
+    first["id"] = "400000000000000001".into();
+    first["pinned"] = true.into();
+    first["content"] = "**first**".into();
+    let mut second = message_json();
+    second["id"] = "400000000000000002".into();
+    second["pinned"] = true.into();
+    second["content"] = "**second**".into();
+    pinning
+        .answer(
+            "GET",
+            "/pins$",
+            ResponseTemplate::new(200).set_body_json(json!({
+                "items": [
+                    {"pinned_at": PINNED_AT, "message": first},
+                    {"pinned_at": "2026-10-02T09:29:00.000000+00:00", "message": second},
+                ],
+                "has_more": false,
+            })),
+        )
+        .await;
+    pinning.account.load_pins(GENERAL).await.unwrap();
+
+    let core = pinning.account.store().core().clone();
+    let items: Vec<_> = core
+        .pins(GENERAL)
+        .items
+        .into_iter()
+        .map(|item| item.message)
+        .collect();
+    let small = crate::contents::Contents::with_capacity(1);
+    small.prepare(&items);
+    let store = crate::store::Store::new(core, small, crate::runtime::runtime().unwrap());
+
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .with_writer(Buffer(Arc::clone(&buf)))
+        .finish();
+    let _page = tracing::subscriber::with_default(subscriber, || store.pins(GENERAL));
+
+    assert!(store.content_stats().misses > 0);
+    let output = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert!(
+        output.contains("akari_ffi::content")
+            && output.contains("parsed on read")
+            && output.contains(&format!("channel_id={}", GENERAL.get())),
+        "expected parsed on read log, got: {output:?}"
+    );
+    pinning.account.close();
+}

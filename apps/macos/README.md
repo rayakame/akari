@@ -151,8 +151,8 @@ Voice, notifications and settings come later.
   the editor has it (`EditModel.editorFocused`). A saved edit is dimmed until Discord takes it, a
   delete until it answers. "(edited)" carries the edit's date as its tooltip after the text, under a
   code block and after the accessories. Delete in the Shift-held bar and the menu asks
-  `MessageQuestionView` (a key panel over the dimmed window, `MessageQuestion.swift`, which stays
-  while another app is active or another of Akari's windows has the key) unless Shift is held;
+  `MessageQuestionView` (a key panel over the dimmed window, `MessageQuestion.swift`, which, unlike
+  the other panels, stays while another of Akari's windows has the key) unless Shift is held;
   its message is a `MessagePreviewBox`, the non-interactive `MessagePreviewView` in the official
   box, which the thread form shows selectable. The view asks any `MessageQuestion`: Delete's,
   Pin's and Unpin's, each with its words, its tip and its confirm button's color (`PanelButton`:
@@ -160,8 +160,9 @@ Voice, notifications and settings come later.
 - **Pins** (`docs/ui/pins.md`): `PinsButton` in `ChannelHeader`, after Threads, is selected while
   the popout is open, carries the dot (`SessionModel.pinsUnread`) and is disabled behind the age
   gate; View > Show Pinned Messages (⌘P, in place of File > Print, `PinsCommands`; disabled while
-  one of the session's modals is up, and doing nothing under any sheet or modal window) and a
-  pin line's "pinned messages" (`akari://pins`) toggle it too. `SessionView` shows `PinsPanel` in a
+  one of the session's modals is up, the Threads browser's modal and the media viewer among them,
+  and doing nothing under any sheet or modal window) and a pin line's "pinned messages"
+  (`akari://pins`) toggle it too. `SessionView` shows `PinsPanel` in a
   key `ChildWindows` panel under the button over a clear shield, as the Threads popout, framed by
   `PinsLayout` from Discord's numbers; `PinsPopoutView` is the header and the list, the spinner,
   the empty state with `PinsFooter`'s protip, or Akari's failed state, whose words and Try Again

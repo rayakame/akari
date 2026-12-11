@@ -133,7 +133,11 @@ public final class SessionModel {
     }
     /// The open pins popout, under the header's pins button. Opening another channel or the
     /// Threads browser closes it.
-    public private(set) var pins: PinsModel?
+    public private(set) var pins: PinsModel? {
+        didSet {
+            oldValue?.retire()
+        }
+    }
     /// The dot on the header's pins button: the channel has pins the user hasn't seen.
     public private(set) var pinsUnread = false
     /// The channel list's "More Active Threads" popout's threads, following the store while
@@ -154,11 +158,14 @@ public final class SessionModel {
     /// What Pin and Unpin ask, with the message, until `answerPinQuestion(_:)`, the message's
     /// deletion, or a pin or unpin elsewhere that leaves nothing to ask.
     public private(set) var pinQuestion: MessageActionsModel.PinQuestion?
-    /// Something modal is up (a question about a message, an alert, the reactions window): ⌘P
-    /// neither opens nor closes the pins popout meanwhile, as in the official client.
+    /// Something modal is up (a question about a message, an alert, the reactions window, the
+    /// Threads browser's modal, the media viewer): ⌘P neither opens nor closes the pins popout
+    /// meanwhile, as in the official client.
     public var showsModal: Bool {
         deleteQuestion != nil || pinQuestion != nil || messageConfirmation != nil
             || messageActionFailure != nil || membershipError != nil || reactors != nil
+            || threadBrowser?.presentation == .modal
+            || messages?.mediaViewerOpen == true || split?.mediaViewerOpen == true
     }
     /// The open reactions window ("View Reactions"); it closes itself when its message has no
     /// reactions left.
@@ -669,6 +676,7 @@ public final class SessionModel {
         // A box click still fetching its thread is overtaken.
         clickedThread = nil
         threadBrowser = nil
+        closePins()
         if messages?.channelId != parent {
             go(to: parent)
         }
@@ -701,7 +709,7 @@ public final class SessionModel {
 
     /// ⌘⇧⌥N: the form of the open channel, or of the open thread's parent.
     public func openThreadFormHere() {
-        guard let parent = threadsButtonParent else {
+        guard !showsModal, let parent = threadsButtonParent else {
             return
         }
         openThreadForm(in: parent, location: .keyboardShortcut)
@@ -1412,6 +1420,7 @@ public final class SessionModel {
     public func close() {
         ended = true
         reactors = nil
+        pins?.retire()
         updateReading()
         tellOpenChannels()
         account.close()
@@ -1569,7 +1578,7 @@ public final class SessionModel {
             form.apply(batch)
         }
         threadBrowser?.apply(batch)
-        if let shown = pins, pinsShut(shown.channelId) {
+        if let shown = pins, pinsChannel != shown.channelId || pinsShut(shown.channelId) {
             closePins()
         }
         pins?.apply(batch)
@@ -1625,19 +1634,6 @@ public final class SessionModel {
         return allowed(store.messageActions(channelId: own.channelId, messageId: own.id))
             && ageGate(of: own.channelId) == .open
             && store.channel(id: own.channelId).map({ !canView($0) }) != true
-    }
-
-    private func stands(
-        _ row: MessageListModel.Row, guild: GuildId?, in batch: EventBatch,
-        allowed: (MessageActions) -> Bool
-    ) -> Bool {
-        let own = row.message
-        return !deleted(row, in: batch)
-            && guild.map(batch.removedGuilds.contains) != true
-            && allowed(store.messageActions(channelId: own.channelId, messageId: own.id))
-            && ![own.channelId, row.shown.channelId].contains(where: {
-                ageGate(of: $0) != .open || store.channel(id: $0).map { !canView($0) } == true
-            })
     }
 
     private func keepSplits(where keep: (ChannelId, AccountMemory.Split) -> Bool) {
@@ -2030,6 +2026,7 @@ public final class SessionModel {
         }
         ended = true
         reactors = nil
+        pins?.retire()
         connection = .closed(error: error)
         updateReading()
         onClosed(error)

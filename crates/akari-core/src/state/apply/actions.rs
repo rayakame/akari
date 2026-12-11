@@ -40,7 +40,6 @@ impl State {
         now_millis: i64,
     ) -> Option<Arc<Message>> {
         self.message(channel, target)
-            .or_else(|| self.windows.pinned(channel, target))
             .filter(|message| self.message_actions_of(message, now_millis).reply)
     }
 
@@ -57,10 +56,7 @@ impl State {
         target: MessageId,
         now_millis: i64,
     ) -> Option<(Arc<ReplyPreview>, Option<Timestamp>)> {
-        let known = self
-            .message(channel, target)
-            .or_else(|| self.windows.pinned(channel, target));
-        if let Some(message) = known {
+        if let Some(message) = self.message(channel, target) {
             return self
                 .message_actions_of(&message, now_millis)
                 .reply
@@ -253,7 +249,6 @@ impl State {
         self.message(channel, id)
             .or_else(|| self.windows.starter_of(channel, id))
             .or_else(|| self.windows.outbox_message(channel, id))
-            .or_else(|| self.windows.pinned(channel, id))
     }
 
     fn is_system_dm(&self, channel: &Channel) -> bool {

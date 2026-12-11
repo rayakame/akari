@@ -8,13 +8,14 @@ import Testing
 // The pins popout in windows of its own over the session's, as the Threads popout: a clear
 // shield and the popout's key panel; the unpin question over both.
 @MainActor
-@Suite(.releasesWhatItShows)
+@Suite(.serialized, .releasesWhatItShows)
 final class PinsWindowsTests {
     let fake = FakeBrowserStore()
     let session: SessionModel
     let window: ThreadBrowserWindowsTests.KeyWindow
     let host: NSHostingView<AnyView>
     var keyed: [NSWindow] = []
+    let notifications = NotificationCenter()
     let windows = ShownWindows()
 
     init() {
@@ -31,7 +32,8 @@ final class PinsWindowsTests {
         host = NSHostingView(rootView: AnyView(EmptyView()))
         // The key is where the test last put it, so another suite's window taking it closes nothing here.
         let focus = WindowFocus(
-            makeKey: { [weak self] in self?.keyed.append($0) }, keyWindow: { [weak self] in self?.keyed.last })
+            makeKey: { [weak self] in self?.keyed.append($0) }, keyWindow: { [weak self] in self?.keyed.last },
+            notifications: notifications)
         host.rootView = AnyView(
             SessionScreen(session: session, splitWidth: SplitWidth()).environment(\.windowFocus, focus))
         window.contentView = host
@@ -111,13 +113,20 @@ final class PinsWindowsTests {
         NSPoint(x: window.frame.minX + x, y: window.frame.maxY - y)
     }
 
-    func mouse(_ type: NSEvent.EventType, at point: NSPoint, in target: NSWindow) throws -> NSEvent {
-        try settleEvents(in: target)
+    func mouse(_ type: NSEvent.EventType, at point: NSPoint, in target: NSWindow, settle: Bool = true) throws -> NSEvent {
+        if settle {
+            try settleEvents(in: target)
+        }
         return try #require(
             NSEvent.mouseEvent(
                 with: type, location: target.convertPoint(fromScreen: point), modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber,
                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    func click(at point: NSPoint, in target: NSWindow) throws {
+        target.sendEvent(try mouse(.leftMouseDown, at: point, in: target))
+        target.sendEvent(try mouse(.leftMouseUp, at: point, in: target, settle: false))
     }
 
     func opened() async throws -> ContainerPanel {
@@ -148,10 +157,7 @@ final class PinsWindowsTests {
     func thePinsButtonOpensThePopoutAndAPressOutsideClosesIt() async throws {
         try await waitUntil("the header") { window.firstResponder is ComposerTextView }
         let button = screenPoint(fromTop: 1068, 56)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            window.sendEvent(try mouse(type, at: button, in: window))
-            try await Task.sleep(for: .milliseconds(30))
-        }
+        try click(at: button, in: window)
         try await waitUntil("opened") { session.pins != nil && pinsPanel?.isVisible == true }
         let cover = try #require(shields.first)
 
@@ -177,6 +183,30 @@ final class PinsWindowsTests {
         try await waitUntil("closed") { session.pins == nil && (window.childWindows ?? []).isEmpty }
         #expect(keyed.last === window)
         try await waitUntil("the composer's focus") { window.firstResponder is ComposerTextView }
+        close()
+    }
+
+    @Test
+    func escapeRestoresPriorViewFirstResponderInsteadOfStealingToMainComposer() async throws {
+        final class FocusableView: NSView {
+            override var acceptsFirstResponder: Bool { true }
+        }
+        let pins = try await opened()
+        let prior = FocusableView(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
+        window.contentView?.addSubview(prior)
+        defer { prior.removeFromSuperview() }
+        #expect(window.makeFirstResponder(prior))
+
+        pins.sendEvent(
+            try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: pins.windowNumber, context: nil, characters: "\u{1b}",
+                    charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
+
+        try await waitUntil("closed") { session.pins == nil && (window.childWindows ?? []).isEmpty }
+        #expect(keyed.last === window)
+        #expect(window.firstResponder === prior)
         close()
     }
 
@@ -308,7 +338,7 @@ final class PinsWindowsTests {
     // As the app's makeKey does: the window has the key and says so.
     func takeKey(_ window: NSWindow) {
         keyed.append(window)
-        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        notifications.post(name: NSWindow.didBecomeKeyNotification, object: window)
     }
 
     // The popout looks at the key a main queue turn after the notification.
@@ -318,8 +348,8 @@ final class PinsWindowsTests {
         }
     }
 
-    // Its question taking the key, and the popout taking it back, leave the popout open; another
-    // window taking the key closes it and keeps the key.
+    // Its question taking the key, the popout taking it back and another app coming forward leave
+    // the popout open; another window taking the key closes it and keeps the key.
     @Test
     func thePopoutStaysWhileItsQuestionHasTheKeyAndClosesWhenAnotherWindowTakesIt() async throws {
         let pins = try await opened()
@@ -334,8 +364,10 @@ final class PinsWindowsTests {
         try await waitUntil("the question's windows go") { panel("Unpin Message") == nil }
         #expect(keyed.last === pins)
         takeKey(pins)
+        notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
         await nextTurn()
-        #expect(session.pins != nil && pins.isVisible, "with the key back")
+        #expect(session.pins != nil && pins.isVisible, "with the key back, another app in front")
+        notifications.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
 
         let other = TestWindow.make(size: NSSize(width: 400, height: 300))
         takeKey(other)
@@ -354,6 +386,7 @@ final class PinsWindowsTests {
 struct PinQuestionWindowTests {
     let fake = FakeBrowserStore()
     let windows = ShownWindows()
+    let notifications = NotificationCenter()
     let session: SessionModel
     let view: ShownView
 
@@ -364,7 +397,9 @@ struct PinQuestionWindowTests {
         session.open(channel: FakeBrowserStore.parent)
         view = ShownView(
             SessionScreen(session: session, splitWidth: SplitWidth())
-                .environment(\.windowFocus, WindowFocus(makeKey: { _ in }, keyWindow: { nil })),
+                .environment(
+                    \.windowFocus,
+                    WindowFocus(makeKey: { _ in }, keyWindow: { nil }, notifications: notifications)),
             size: NSSize(width: 1100, height: 700))
     }
 
@@ -468,7 +503,7 @@ struct PinQuestionWindowTests {
         let (row, _) = try rows()
         let panel = try await ask(row)
 
-        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
 
         #expect(session.pinQuestion != nil)
         #expect(self.panel === panel && panel.isVisible)
@@ -526,7 +561,10 @@ struct PinLineWiringTests {
         session.open(channel: FakeBrowserStore.parent)
         let view = ShownView(
             SessionScreen(session: session, splitWidth: SplitWidth())
-                .environment(\.windowFocus, WindowFocus(makeKey: { _ in }, keyWindow: { nil })),
+                .environment(
+                    \.windowFocus,
+                    WindowFocus(
+                        makeKey: { _ in }, keyWindow: { nil }, notifications: NotificationCenter())),
             size: NSSize(width: 1100, height: 700))
         var line: MessageTextView?
         try await view.waitUntil("the pin's line") {
@@ -564,7 +602,10 @@ struct PinsButtonInTheHeaderTests {
         session.open(channel: FakeBrowserStore.parent)
         let view = ShownView(
             SessionScreen(session: session, splitWidth: SplitWidth())
-                .environment(\.windowFocus, WindowFocus(makeKey: { _ in }, keyWindow: { nil })),
+                .environment(
+                    \.windowFocus,
+                    WindowFocus(
+                        makeKey: { _ in }, keyWindow: { nil }, notifications: NotificationCenter())),
             size: NSSize(width: 1100, height: 700))
         view.window.appearance = NSAppearance(named: .darkAqua)
         return (session, view)
@@ -776,7 +817,7 @@ struct PinsShortcutUnderSheetsTests {
         private let menu: NSMenu
         private let own: NSMenuItem
         private let holder = NSMenuItem(title: "Pins", action: nil, keyEquivalent: "")
-        // Resigning closes every other suite's key panels, so an app that was active stays so.
+        // Resigning takes the key from other suites' windows, so an app that was active stays so.
         private let wasActive: Bool
 
         init(session: SessionModel) throws {
@@ -815,7 +856,9 @@ struct PinsShortcutUnderSheetsTests {
         // The app's key, which ⌘P goes to; another suite's window taking it closes no popout here.
         view = ShownView(
             SessionScreen(session: session, splitWidth: SplitWidth())
-                .environment(\.windowFocus, WindowFocus(keyWindow: { nil })),
+                .environment(
+                    \.windowFocus,
+                    WindowFocus(keyWindow: { nil }, notifications: NotificationCenter())),
             size: NSSize(width: 1100, height: 700))
     }
 
@@ -898,5 +941,253 @@ struct PinsShortcutUnderSheetsTests {
         try await view.waitUntil("the confirmation gone") { view.window.attachedSheet == nil }
         session.close()
         view.close()
+    }
+}
+
+@MainActor
+struct PinsCommandsTests {
+    @Test
+    func enabledRequiresASessionWithAnUnblockedPinsChannelAndNoModal() async throws {
+        #expect(!PinsCommands.enabled(nil))
+
+        var forumFakes = ForumFakes()
+        let forumSession = forumFakes.session()
+        forumSession.open(channel: ForumFakes.forum)
+        #expect(forumSession.pinsChannel == nil)
+        #expect(!PinsCommands.enabled(forumSession))
+
+        let fake = FakeBrowserStore()
+        fake.lines = true
+        fake.pins = 1
+        let session = fake.session()
+        defer { session.close() }
+
+        session.open(channel: FakeBrowserStore.parent)
+        #expect(session.pinsChannel == FakeBrowserStore.parent)
+        #expect(!session.pinsDisabled)
+        #expect(!session.showsModal)
+        #expect(PinsCommands.enabled(session))
+
+        session.togglePins()
+        let pins = try #require(session.pins)
+        await pins.open()
+        let first = try #require(pins.rows.first)
+        pins.unpin(first, shift: false)
+        #expect(session.showsModal)
+        #expect(!PinsCommands.enabled(session))
+        session.answerPinQuestion(false)
+        #expect(!session.showsModal)
+        #expect(PinsCommands.enabled(session))
+
+        let gatedFake = FakeBrowserStore()
+        gatedFake.ageGated = true
+        let gatedSession = gatedFake.session()
+        defer { gatedSession.close() }
+        gatedSession.open(channel: FakeBrowserStore.parent)
+        #expect(gatedSession.pinsChannel == FakeBrowserStore.parent)
+        #expect(gatedSession.pinsDisabled)
+        #expect(!PinsCommands.enabled(gatedSession))
+    }
+
+    @Test
+    func enabledAndToggleAreBlockedWhileMediaViewerIsOpen() throws {
+        let fake = FakeBrowserStore()
+        fake.lines = true
+        fake.pins = 1
+        let session = fake.session()
+        defer { session.close() }
+        session.open(channel: FakeBrowserStore.parent)
+        let list = try #require(session.messages)
+        #expect(PinsCommands.enabled(session))
+
+        let window = TestWindow.hide(
+            ViewerTests.KeyWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 640, height: 480), styleMask: [.titled],
+                backing: .buffered, defer: false))
+        window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
+        window.contentView = NSView()
+        let viewer = MediaViewer()
+        viewer.reducesMotion = { true }
+        viewer.focus = WindowFocus(makeKey: { _ in }, notifications: NotificationCenter())
+        viewer.onOpenChange = { open in list.setMediaViewerOpen(open) }
+        defer {
+            viewer.close()
+            window.close()
+        }
+        let item = ViewerModel.Item(
+            AkariFFI.Attachment(
+                id: AttachmentId(rawValue: 1), filename: "a.png", title: nil, description: nil,
+                contentType: nil, size: 100, kind: .image, width: 100, height: 100,
+                placeholder: nil, spoiler: false, animated: false,
+                key: .attachment(
+                    channelId: FakeBrowserStore.parent, messageId: MessageId(rawValue: 1),
+                    attachmentId: AttachmentId(rawValue: 1)),
+                display: .media, cover: nil))
+        let model = try #require(
+            ViewerModel(
+                items: [item], index: 0, author: author(2, "Ray"), authorName: "Ray",
+                timestamp: Date(), hidesDownloads: false, account: ViewerAccount()))
+
+        viewer.open(model, in: window, images: nil)
+        #expect(session.showsModal)
+        #expect(!PinsCommands.enabled(session))
+        PinsCommands.toggle(session)
+        #expect(session.pins == nil)
+
+        viewer.close()
+        #expect(!session.showsModal)
+        #expect(PinsCommands.enabled(session))
+    }
+
+    @Test
+    func tableControllerBridgeForwardsMediaViewerOpenAndBlocksPins() throws {
+        let fake = FakeBrowserStore()
+        fake.lines = true
+        fake.pins = 1
+        let session = fake.session()
+        defer { session.close() }
+        session.open(channel: FakeBrowserStore.parent)
+        let list = try #require(session.messages)
+
+        let controller = MessageTableController(onScreen: { _ in false })
+        let bridge = MessageListBridge(
+            messages: list, link: MessageTableLink(),
+            links: LinkFollower(trusted: session.trustedLinks()), go: { _ in },
+            markServerRead: {})
+        controller.actions = bridge
+
+        let window = TestWindow.hide(
+            ViewerTests.KeyWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 640, height: 480), styleMask: [.titled],
+                backing: .buffered, defer: false))
+        window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
+        window.contentView = NSView()
+        controller.viewer.reducesMotion = { true }
+        controller.viewer.focus = WindowFocus(makeKey: { _ in }, notifications: NotificationCenter())
+        defer {
+            controller.viewer.close()
+            window.close()
+        }
+        let item = ViewerModel.Item(
+            AkariFFI.Attachment(
+                id: AttachmentId(rawValue: 1), filename: "a.png", title: nil, description: nil,
+                contentType: nil, size: 100, kind: .image, width: 100, height: 100,
+                placeholder: nil, spoiler: false, animated: false,
+                key: .attachment(
+                    channelId: FakeBrowserStore.parent, messageId: MessageId(rawValue: 1),
+                    attachmentId: AttachmentId(rawValue: 1)),
+                display: .media, cover: nil))
+        let model = try #require(
+            ViewerModel(
+                items: [item], index: 0, author: author(2, "Ray"), authorName: "Ray",
+                timestamp: Date(), hidesDownloads: false, account: ViewerAccount()))
+
+        controller.viewer.open(model, in: window, images: nil)
+        #expect(list.mediaViewerOpen)
+        #expect(session.showsModal)
+        #expect(!PinsCommands.enabled(session))
+        PinsCommands.toggle(session)
+        #expect(session.pins == nil)
+
+        controller.viewer.close()
+        #expect(!list.mediaViewerOpen)
+        #expect(!session.showsModal)
+        #expect(PinsCommands.enabled(session))
+        withExtendedLifetime(bridge) {}
+    }
+
+    @Test
+    func toggleIgnoresViewerKeyWindowEvenWhenSessionFlagIsClear() throws {
+        let fake = FakeBrowserStore()
+        fake.lines = true
+        fake.pins = 1
+        let session = fake.session()
+        defer { session.close() }
+        session.open(channel: FakeBrowserStore.parent)
+        let list = try #require(session.messages)
+        #expect(!list.mediaViewerOpen)
+        #expect(!session.showsModal)
+
+        let item = ViewerModel.Item(
+            AkariFFI.Attachment(
+                id: AttachmentId(rawValue: 1), filename: "a.png", title: nil, description: nil,
+                contentType: nil, size: 100, kind: .image, width: 100, height: 100,
+                placeholder: nil, spoiler: false, animated: false,
+                key: .attachment(
+                    channelId: FakeBrowserStore.parent, messageId: MessageId(rawValue: 1),
+                    attachmentId: AttachmentId(rawValue: 1)),
+                display: .media, cover: nil))
+        let model = try #require(
+            ViewerModel(
+                items: [item], index: 0, author: author(2, "Ray"), authorName: "Ray",
+                timestamp: Date(), hidesDownloads: false, account: ViewerAccount()))
+        let viewerActions = ViewerActions(
+            model: model, pasteboard: .general, openURL: { _ in },
+            chooseSaveURL: { _ in nil }, onFailure: { _ in })
+        let viewerView = ViewerView(
+            model: model, images: nil, placeholders: nil, actions: viewerActions)
+        let viewerWindow = TestWindow.make(size: NSSize(width: 640, height: 480), style: [.borderless])
+        viewerWindow.contentView = viewerView
+        defer { viewerWindow.close() }
+
+        PinsCommands.toggle(session, keyWindow: { viewerWindow })
+        #expect(session.pins == nil)
+
+        PinsCommands.toggle(session, keyWindow: { nil })
+        #expect(session.pins != nil)
+    }
+
+    @Test
+    func threadCommandsRespectModalsSheetsAndViewerKeyWindow() throws {
+        #expect(!ThreadCommands.enabled(nil))
+
+        let fake = FakeBrowserStore()
+        fake.lines = true
+        fake.pins = 1
+        fake.creation = ThreadCreation(public: true, private: true)
+        let session = fake.session()
+        defer { session.close() }
+        session.open(channel: FakeBrowserStore.parent)
+        #expect(session.canCreateThreadHere)
+        #expect(!session.showsModal)
+        #expect(ThreadCommands.enabled(session))
+
+        session.openThreadBrowser(of: FakeBrowserStore.parent, as: .modal)
+        #expect(session.showsModal)
+        #expect(!ThreadCommands.enabled(session))
+        ThreadCommands.create(session, keyWindow: { nil })
+        #expect(session.threadForm == nil)
+        session.closeThreadBrowser()
+        #expect(ThreadCommands.enabled(session))
+
+        let item = ViewerModel.Item(
+            AkariFFI.Attachment(
+                id: AttachmentId(rawValue: 1), filename: "a.png", title: nil, description: nil,
+                contentType: nil, size: 100, kind: .image, width: 100, height: 100,
+                placeholder: nil, spoiler: false, animated: false,
+                key: .attachment(
+                    channelId: FakeBrowserStore.parent, messageId: MessageId(rawValue: 1),
+                    attachmentId: AttachmentId(rawValue: 1)),
+                display: .media, cover: nil))
+        let model = try #require(
+            ViewerModel(
+                items: [item], index: 0, author: author(2, "Ray"), authorName: "Ray",
+                timestamp: Date(), hidesDownloads: false, account: ViewerAccount()))
+        let viewerActions = ViewerActions(
+            model: model, pasteboard: .general, openURL: { _ in },
+            chooseSaveURL: { _ in nil }, onFailure: { _ in })
+        let viewerView = ViewerView(
+            model: model, images: nil, placeholders: nil, actions: viewerActions)
+        let viewerWindow = TestWindow.make(size: NSSize(width: 640, height: 480), style: [.borderless])
+        viewerWindow.contentView = viewerView
+        defer { viewerWindow.close() }
+
+        ThreadCommands.create(session, keyWindow: { viewerWindow })
+        #expect(session.threadForm == nil)
+
+        ThreadCommands.create(session, keyWindow: { nil })
+        #expect(session.threadForm?.parentId == FakeBrowserStore.parent)
     }
 }

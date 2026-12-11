@@ -385,6 +385,21 @@ final class SessionPinQuestionTests {
         session.close()
     }
 
+    @Test
+    func aQuestionWhoseMessageWasTrimmedFromTheWindowCloses() throws {
+        let list = try list()
+        session.messageActions(for: list) { _ in }.perform(.pin, on: try #require(list.rows.first))
+        #expect(session.pinQuestion != nil)
+
+        store.update { state in
+            state.windows[id(11)] = window([101])
+            state.allow(allowed(), message: 100, in: 11)
+        }
+        session.apply(EventBatch([.messagesTrimmed(channelId: id(11), first: id(101), last: id(101))]))
+        #expect(session.pinQuestion == nil)
+        session.close()
+    }
+
     // The question is modal: ⌘P waits for its answer, both ways.
     @Test
     func thePinsPopoutNeitherOpensNorClosesWhileAQuestionWaits() throws {

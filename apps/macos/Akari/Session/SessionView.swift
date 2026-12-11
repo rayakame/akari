@@ -14,6 +14,7 @@ struct SessionView<MessageArea: View>: View {
     @State var hover = ThreadsHover()
     @ViewBuilder let messageArea: (MessageListModel, ChannelName) -> MessageArea
     @State private var sidebarWidth = SidebarWidth.stored(in: .standard)
+    @State private var pinHeights = PinHeightCache()
     @Environment(\.refusalSound) private var refusalSound
 
     var body: some View {
@@ -55,12 +56,14 @@ struct SessionView<MessageArea: View>: View {
         .overlayPreferenceValue(PinsButtonBounds.self) { anchor in
             GeometryReader { proxy in
                 if let pins = session.pins, let anchor {
-                    let frame = PinsLayout.frame(of: pins, button: proxy[anchor], area: proxy.size)
+                    let frame = PinsLayout.frame(
+                        of: pins, button: proxy[anchor], area: proxy.size, heights: pinHeights)
                     ChildWindowsHost(
                         content: AnyView(
-                            PinsPanel(pins: pins, size: frame.size).imageEnvironment(session)),
+                            PinsPanel(pins: pins, size: frame.size, heights: pinHeights)
+                                .imageEnvironment(session)),
                         frame: frame, browser: true, label: PinsModel.title,
-                        onClose: session.closePins, refocus: session.refocusChannel
+                        restoresFocus: true, onClose: session.closePins, refocus: session.refocusChannel
                     )
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .id(ObjectIdentifier(pins))
@@ -146,6 +149,7 @@ struct SessionView<MessageArea: View>: View {
         }
         // Akari's stand-in for the official client's shake when Discord refuses a reaction.
         .onChange(of: session.refusedReactions) { refusalSound() }
+        .onChange(of: session.pins.map(ObjectIdentifier.init)) { _, _ in pinHeights.clear() }
     }
 
     private func ask(

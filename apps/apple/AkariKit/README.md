@@ -328,8 +328,9 @@ names the channel it shows for, `peekedThreads` follows the store.
 list's: a text or announcement channel, a thread, a DM or a group DM; not the system DM),
 `pinsUnread` its dot and `pinsDisabled` the age gate in front of it; `togglePins()` (the button, ⌘P)
 opens `pins`, its `PinsModel`, or closes it (neither while `showsModal`: a question about a
-message, an alert or the reactions window is up), `togglePins(of:)` (a pin line's "pinned
-messages") opens the line's channel first, and another channel or the Threads browser closes it.
+message, an alert, the reactions window, the Threads browser's modal or the media viewer is up),
+`togglePins(of:)` (a pin line's "pinned messages") opens the line's channel first, and another
+channel or the Threads browser closes it.
 `PinsModel.open()` acks the channel's pins and leaves the first page to the core
 (`Account.loadPins`, which asks Discord only when the list needs it); `phase` says what shows:
 the spinner, the `rows` (the pinned messages as `MessageListModel.Row`s, the newest pin first, a

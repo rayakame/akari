@@ -130,6 +130,23 @@ async fn an_answer_that_is_no_page_of_pins_is_unexpected() {
 }
 
 #[tokio::test]
+async fn listing_pins_with_an_unformattable_cursor_fails_without_panicking() {
+    let server = answering(ResponseTemplate::new(200)).await;
+    let overflow: Timestamp = serde_json::from_str("\"9999-12-31T23:59:59.000-01:00\"").unwrap();
+
+    let failed = rest(&server)
+        .await
+        .list_pins(channel(), Some(overflow), 25)
+        .await;
+
+    assert!(
+        matches!(failed, Err(RequestError::InvalidRequest)),
+        "{failed:?}"
+    );
+    assert!(requests(&server).await.is_empty());
+}
+
+#[tokio::test]
 async fn a_pin_puts_and_an_unpin_deletes_the_message_under_the_pins_without_a_body() {
     let server = answering(ResponseTemplate::new(204)).await;
     let rest = rest(&server).await;

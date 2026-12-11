@@ -123,7 +123,7 @@ struct DeleteMessageTests {
     @Test
     func aTallMessageRefitsToTheLegacyScrollbarsContentWidth() throws {
         let long = row(1, at: noon, content: String(repeating: "a long message that wraps ", count: 120))
-        let view = DeleteMessageView()
+        let view = MessageQuestionView()
         let question = question(long, tip: false)
         let height = view.height(for: question, width: 440, maxHeight: 400)
         view.show(question, images: nil, maxHeight: 400)
@@ -305,11 +305,11 @@ struct DeleteMessageTests {
             notifications: notifications)
         windows.closesOnDeactivate = false
         let question = question(row(1, at: noon, content: "goodbye"), tip: true)
-        let frame = DeleteLayout.frame(for: question, in: window.frame.size)
+        let frame = MessageQuestionLayout.frame(for: question, in: window.frame.size)
             .offsetBy(dx: window.frame.minX, dy: window.frame.minY)
         let showModal = {
             windows.show(
-                AnyView(DeleteMessagePanel(question: question, size: frame.size, maxHeight: 520) { _ in }),
+                AnyView(MessageQuestionPanel(question: question, size: frame.size, maxHeight: 520) { _ in }),
                 at: frame, in: window, dimmed: true)
             madeKey.removeAll()
         }
@@ -396,7 +396,7 @@ struct DeleteMessageTests {
         let first = row(1, at: noon, content: "hello")
         let q = question(first, tip: true)
         let cache = ImageCache(source: FakeImageSource.stalling())
-        let view = DeleteMessageView()
+        let view = MessageQuestionView()
         let initialHeight = view.height(for: q, width: 440, maxHeight: 600)
         view.show(q, images: cache, maxHeight: 600)
         let window = shown(view, height: initialHeight)
@@ -405,7 +405,7 @@ struct DeleteMessageTests {
         #expect(!view.box.needsLayout)
 
         view.show(q, images: cache, maxHeight: 600)
-        #expect(!view.needsLayout, "unchanged question should not dirty DeleteMessageView layout")
+        #expect(!view.needsLayout, "unchanged question should not dirty MessageQuestionView layout")
         #expect(!view.box.needsLayout, "unchanged row and images should not dirty MessagePreviewBox")
 
         let otherCache = ImageCache(source: FakeImageSource.stalling())

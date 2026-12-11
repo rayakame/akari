@@ -42,6 +42,8 @@ nonisolated final class FakeBrowserStore: @unchecked Sendable {
     var pinLine = false
     // The first pin answers Ray's "hello".
     var pinnedReply = false
+    /// Every pin's text in place of `pinTexts`.
+    var pinText: String?
     var holdsUnpins = false
     var ageGated = false
     private(set) var account: BrowserAccount?
@@ -53,7 +55,9 @@ nonisolated final class FakeBrowserStore: @unchecked Sendable {
             threadSlowmode: threadSlowmode, longFirstLine: longFirstLine,
             firstLineWraps: firstLineWraps, firstLineEmoji: firstLineEmoji,
             pins: PinsPage(
-                items: (0..<pins).map { Self.pinned($0, replying: pinnedReply && $0 == 0) },
+                items: (0..<pins).map {
+                    Self.pinned($0, replying: pinnedReply && $0 == 0, text: pinText)
+                },
                 hasMore: pinsMore, state: pinsState),
             pinsDot: pinsDot, pinsLines: pinsLines, unpinnable: unpinnable, pinLine: pinLine,
             ageGated: ageGated)
@@ -74,12 +78,14 @@ nonisolated final class FakeBrowserStore: @unchecked Sendable {
     ]
 
     // Each a day older than the one before; Ray's but the second.
-    nonisolated static func pinned(_ index: Int, replying: Bool = false) -> PinnedMessage {
+    nonisolated static func pinned(
+        _ index: Int, replying: Bool = false, text: String? = nil
+    ) -> PinnedMessage {
         let date = now - TimeInterval(86_400 * (index + 1))
         let id = MessageId(rawValue: snowflake(date))
         let author = index == 1 ? me : ray
         let name = author == me ? "rayakame" : "Ray"
-        let content = index < pinTexts.count ? pinTexts[index] : "Pinned message \(index + 1)"
+        let content = text ?? (index < pinTexts.count ? pinTexts[index] : "Pinned message \(index + 1)")
         var message = Message(
             id: id, channelId: parent, kind: .default,
             author: User(
@@ -295,6 +301,10 @@ nonisolated final class BrowserStore: Store, @unchecked Sendable {
     }
 
     override func replyTarget(channelId: ChannelId, targetId: MessageId) -> ReplyTarget { .notLoaded }
+
+    override func replyTargets(channelId: ChannelId, targetIds: [MessageId]) -> [ReplyTarget] {
+        targetIds.map { replyTarget(channelId: channelId, targetId: $0) }
+    }
 
     override func canStartThread(channelId: ChannelId, messageId: MessageId) -> Bool {
         creation.public && messageId == Self.lineIds[0]

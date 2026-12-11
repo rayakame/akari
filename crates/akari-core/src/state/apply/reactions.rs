@@ -382,7 +382,9 @@ pub(super) struct WireReactions {
 impl State {
     pub(crate) fn reactions(&self, channel: ChannelId, id: MessageId) -> Arc<[Reaction]> {
         let message = if !self.windows.is_checked(channel, id)
-            && let Some(fresh) = self.fresh_preview_message(channel, id)
+            && let Some(fresh) = self
+                .fresh_preview_message(channel, id)
+                .or_else(|| self.windows.current_pinned(channel, id).map(Some))
         {
             fresh
         } else {
@@ -656,39 +658,14 @@ impl State {
         took_reactions: &[(MessageId, Option<ReactionEmoji>)],
         events: &mut Vec<StoreEvent>,
     ) {
-        let mut reapply: Vec<(MessageId, Vec<ReactionChange>)> = Vec::new();
-        for own in &mut self.reacting {
-            if own.channel != channel || own.want.is_none() {
-                continue;
-            }
-            let Some(wire_entry) = wire_page.iter().find(|entry| entry.message == own.message)
-            else {
-                continue;
-            };
-            let Some(message) = self.windows.message(channel, own.message) else {
-                continue;
-            };
-            let wire_known = wire_entry
-                .entries
-                .iter()
-                .find(|(emoji, _)| emoji.same(&own.emoji));
-            let wire_name = wire_known.and_then(|(emoji, _)| emoji.name.as_deref());
-            let kept_live = took_reactions.iter().any(|(id, emoji)| {
-                *id == own.message && emoji.as_ref().is_none_or(|emoji| emoji.same(&own.emoji))
-            });
-            if kept_live {
-                own.fill_name(wire_name);
-            } else {
-                let wire_mine = wire_known.map_or(Mine::default(), |(_, mine)| *mine);
-                own.sync_discord(wire_name, wire_mine);
-            }
-            let mut changes = Vec::new();
-            own.push_wish_diff(&message, &mut changes);
-            if !changes.is_empty() {
-                OwnReaction::sort_changes(&mut changes);
-                reapply.push((own.message, changes));
-            }
-        }
+        let windows = &self.windows;
+        let reapply = collect_reacting_reapply(
+            &mut self.reacting,
+            channel,
+            wire_page,
+            took_reactions,
+            |id| windows.message(channel, id),
+        );
         for (message, changes) in reapply {
             self.apply_reactions(channel, message, &changes, events);
         }
@@ -765,6 +742,27 @@ impl State {
         if !changes.is_empty() {
             OwnReaction::sort_changes(&mut changes);
             reactions::react(message, &changes);
+        }
+    }
+
+    // As `reconcile_reacting_after_load`, on the pin copies alone.
+    pub(super) fn reconcile_reacting_after_pins(
+        &mut self,
+        channel: ChannelId,
+        wire_page: &[WireReactions],
+        took_reactions: &[(MessageId, Option<ReactionEmoji>)],
+        events: &mut Vec<StoreEvent>,
+    ) {
+        let windows = &self.windows;
+        let reapply = collect_reacting_reapply(
+            &mut self.reacting,
+            channel,
+            wire_page,
+            took_reactions,
+            |id| windows.pinned(channel, id),
+        );
+        for (message, changes) in reapply {
+            self.windows.react_pins(channel, message, &changes, events);
         }
     }
 
@@ -901,6 +899,48 @@ impl State {
         let row = self.windows.react(channel, id, changes, events);
         self.react_to_first_message(channel, id, changes, row, events);
     }
+}
+
+fn collect_reacting_reapply(
+    reacting: &mut [OwnReaction],
+    channel: ChannelId,
+    wire_page: &[WireReactions],
+    took_reactions: &[(MessageId, Option<ReactionEmoji>)],
+    lookup: impl Fn(MessageId) -> Option<Arc<Message>>,
+) -> Vec<(MessageId, Vec<ReactionChange>)> {
+    let mut reapply = Vec::new();
+    for own in reacting {
+        if own.channel != channel || own.want.is_none() {
+            continue;
+        }
+        let Some(wire_entry) = wire_page.iter().find(|entry| entry.message == own.message) else {
+            continue;
+        };
+        let Some(message) = lookup(own.message) else {
+            continue;
+        };
+        let wire_known = wire_entry
+            .entries
+            .iter()
+            .find(|(emoji, _)| emoji.same(&own.emoji));
+        let wire_name = wire_known.and_then(|(emoji, _)| emoji.name.as_deref());
+        let kept_live = took_reactions.iter().any(|(id, emoji)| {
+            *id == own.message && emoji.as_ref().is_none_or(|emoji| emoji.same(&own.emoji))
+        });
+        if kept_live {
+            own.fill_name(wire_name);
+        } else {
+            let wire_mine = wire_known.map_or(Mine::default(), |(_, mine)| *mine);
+            own.sync_discord(wire_name, wire_mine);
+        }
+        let mut changes = Vec::new();
+        own.push_wish_diff(&message, &mut changes);
+        if !changes.is_empty() {
+            OwnReaction::sort_changes(&mut changes);
+            reapply.push((own.message, changes));
+        }
+    }
+    reapply
 }
 
 #[cfg(test)]

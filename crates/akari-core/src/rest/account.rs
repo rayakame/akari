@@ -836,9 +836,13 @@ impl AccountRest {
         before: Option<Timestamp>,
         limit: u8,
     ) -> Result<model::MessagePins, RequestError> {
-        let before = before.map_or_else(String::new, |time| {
-            format!("&before={}", uri_component(&time.iso_millis()))
-        });
+        let before = match before {
+            Some(time) => {
+                let cursor = time.iso_millis().ok_or(RequestError::InvalidRequest)?;
+                format!("&before={}", uri_component(&cursor))
+            }
+            None => String::new(),
+        };
         let path = format!(
             "channels/{}/messages/pins?limit={limit}{before}",
             channel.get()

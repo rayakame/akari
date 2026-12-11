@@ -388,6 +388,16 @@ async fn each_refusal_of_a_pin_is_told_apart() {
             .expect_err("refused");
 
         assert!(expected(&err), "case {index}: {err:?}");
+        if matches!(err, PinError::Gone) {
+            assert!(
+                online
+                    .account
+                    .store()
+                    .message(general(), target())
+                    .is_none(),
+                "case {index}: gone message remained"
+            );
+        }
         assert_eq!(online.lines().await.len(), 1, "case {index}: asked once");
     }
 }
@@ -446,6 +456,18 @@ async fn unpinning_a_message_that_is_gone_is_done() {
     let unpinned = online.account.unpin(general(), target()).await;
 
     assert!(unpinned.is_ok(), "{unpinned:?}");
+    assert!(
+        online.account.store().pins(general()).items.is_empty(),
+        "gone message remained in pins"
+    );
+    assert!(
+        online
+            .account
+            .store()
+            .message(general(), target())
+            .is_none(),
+        "gone message remained in window"
+    );
 }
 
 #[tokio::test]
@@ -614,7 +636,9 @@ async fn acking_pins_takes_the_dot_at_once_and_posts_once() {
     })
     .await
     .expect("no ack");
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    timeout(WAIT, online.account.wait_pin_acks())
+        .await
+        .expect("pin ack did not settle");
     assert_eq!(online.lines().await, [format!("POST {ACK}")]);
 }
 
@@ -657,7 +681,9 @@ async fn acking_pins_posts_nothing_in_an_archived_thread_or_a_resource_channel()
     assert!(online.account.store().pins_unread(thread), "active again");
     online.account.ack_pins(thread);
     ack_requests(&online, 1).await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    timeout(WAIT, online.account.wait_pin_acks())
+        .await
+        .expect("pin ack did not settle");
     assert_eq!(
         online.lines().await,
         [format!("POST /api/v9/channels/{THREAD}/pins/ack")]
@@ -696,7 +722,9 @@ async fn a_pins_ack_that_failed_is_asked_again_up_to_three_times() {
     online.account.ack_pins(general());
 
     assert_eq!(ack_requests(&online, 2).await.len(), 2);
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    timeout(WAIT, online.account.wait_pin_acks())
+        .await
+        .expect("pin ack did not settle");
     assert_eq!(online.lines().await.len(), 2, "done after the second");
 
     let mut failing = pinning().await;
@@ -706,7 +734,9 @@ async fn a_pins_ack_that_failed_is_asked_again_up_to_three_times() {
     unread_pins(&mut failing).await;
     failing.account.ack_pins(general());
     assert_eq!(ack_requests(&failing, 3).await.len(), 3);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    timeout(WAIT, failing.account.wait_pin_acks())
+        .await
+        .expect("failing pin ack did not settle");
     assert_eq!(failing.lines().await.len(), 3, "never a fourth");
     assert!(
         !failing.account.store().pins_unread(general()),
@@ -725,7 +755,9 @@ async fn a_refused_pins_ack_is_not_asked_again() {
     online.account.ack_pins(general());
 
     assert_eq!(ack_requests(&online, 1).await.len(), 1);
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    timeout(WAIT, online.account.wait_pin_acks())
+        .await
+        .expect("refused pin ack did not settle");
     assert_eq!(online.lines().await.len(), 1);
 }
 
@@ -899,4 +931,202 @@ async fn a_pins_page_answered_401_ends_the_session() {
         online.account.store().connection(),
         ConnectionState::Closed { .. }
     ));
+}
+
+#[tokio::test]
+async fn closing_account_cancels_long_pin_ack_backoff_and_closed_account_ignores_ack_pins() {
+    let mut online = pinning().await;
+    let limited = ResponseTemplate::new(429).set_body_json(
+        json!({"message": "You are being rate limited.", "retry_after": 3600.0, "global": false}),
+    );
+    online.answer("POST", "/pins/ack$", limited).await;
+    unread_pins(&mut online).await;
+
+    let weak_shared = Arc::downgrade(&online.account.shared);
+    online.account.ack_pins(general());
+    timeout(WAIT, async {
+        while online.lines().await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("first pin ack never arrived");
+
+    // Calling close() and dropping Account must cancel the 3600s sleep and release Shared at once.
+    online.account.close();
+    // Closed account must ignore subsequent ack_pins calls.
+    online.account.ack_pins(general());
+    drop(online);
+    timeout(WAIT, async {
+        while weak_shared.strong_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("detached ack_pins retry task retained Shared after Account::close()");
+}
+
+#[tokio::test]
+async fn concurrent_pin_acks_for_same_channel_run_serially_with_one_followup() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    struct GatedAck {
+        in_flight: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+        entered: Arc<tokio::sync::Notify>,
+        release: Mutex<mpsc::Receiver<()>>,
+        count: Arc<AtomicUsize>,
+    }
+
+    impl Respond for GatedAck {
+        fn respond(&self, _: &Received) -> ResponseTemplate {
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(now, Ordering::SeqCst);
+            let n = self.count.fetch_add(1, Ordering::SeqCst) + 1;
+            self.entered.notify_one();
+            if n == 1 {
+                let _ = self.release.lock().unwrap().recv_timeout(WAIT);
+            }
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            ResponseTemplate::new(204)
+        }
+    }
+
+    let mut online = pinning().await;
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let (release_tx, release_rx) = mpsc::channel();
+    let count = Arc::new(AtomicUsize::new(0));
+    Mock::given(method("POST"))
+        .and(path_regex("/pins/ack$"))
+        .respond_with(GatedAck {
+            in_flight: in_flight.clone(),
+            peak: peak.clone(),
+            entered: entered.clone(),
+            release: Mutex::new(release_rx),
+            count: count.clone(),
+        })
+        .mount(&online.server)
+        .await;
+
+    unread_pins(&mut online).await;
+    online.account.ack_pins(general());
+    timeout(WAIT, entered.notified())
+        .await
+        .expect("first ack never entered");
+
+    // Fire 3 more CHANNEL_PINS_UPDATE + ack_pins while the first is still in flight.
+    for minute in 2..=4 {
+        online
+            .dispatch(
+                "CHANNEL_PINS_UPDATE",
+                json!({
+                    "channel_id": GENERAL.to_string(),
+                    "guild_id": G1.to_string(),
+                    "last_pin_timestamp": format!("2026-10-02T09:3{minute}:00+00:00"),
+                }),
+            )
+            .await;
+        let _ = online.events().await;
+        assert!(online.account.store().pins_unread(general()));
+        online.account.ack_pins(general());
+    }
+    timeout(WAIT, async {
+        while count.load(Ordering::SeqCst) < 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("first pin ack never reached responder");
+    tokio::task::yield_now().await;
+    assert_eq!(
+        peak.load(Ordering::SeqCst),
+        1,
+        "must not fan out concurrent pin acks"
+    );
+
+    let _ = release_tx.send(());
+    timeout(WAIT, online.account.wait_pin_acks())
+        .await
+        .expect("follow-up pin ack did not settle");
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        2,
+        "at most one follow-up ack should run"
+    );
+    assert_eq!(peak.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn retry_attempt_covers_ack_claimed_during_failed_first_attempt() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    struct GatedRetryAck {
+        entered: Arc<tokio::sync::Notify>,
+        release: Mutex<mpsc::Receiver<()>>,
+        count: Arc<AtomicUsize>,
+    }
+
+    impl Respond for GatedRetryAck {
+        fn respond(&self, _: &Received) -> ResponseTemplate {
+            let n = self.count.fetch_add(1, Ordering::SeqCst) + 1;
+            self.entered.notify_one();
+            if n == 1 {
+                let _ = self.release.lock().unwrap().recv_timeout(WAIT);
+                return ResponseTemplate::new(503);
+            }
+            ResponseTemplate::new(204)
+        }
+    }
+
+    let mut online = pinning().await;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let (release_tx, release_rx) = mpsc::channel();
+    let count = Arc::new(AtomicUsize::new(0));
+    Mock::given(method("POST"))
+        .and(path_regex("/pins/ack$"))
+        .respond_with(GatedRetryAck {
+            entered: entered.clone(),
+            release: Mutex::new(release_rx),
+            count: count.clone(),
+        })
+        .mount(&online.server)
+        .await;
+
+    unread_pins(&mut online).await;
+    online.account.ack_pins(general());
+    timeout(WAIT, entered.notified())
+        .await
+        .expect("first ack attempt never entered");
+
+    // A second ack_pins while attempt 1 is in flight marks repeat = true.
+    online
+        .dispatch(
+            "CHANNEL_PINS_UPDATE",
+            json!({
+                "channel_id": GENERAL.to_string(),
+                "guild_id": G1.to_string(),
+                "last_pin_timestamp": "2026-10-02T09:32:00+00:00",
+            }),
+        )
+        .await;
+    let _ = online.events().await;
+    assert!(online.account.store().pins_unread(general()));
+    online.account.ack_pins(general());
+
+    // Attempt 1 fails with 503; attempt 2 clears repeat via begin_attempt and covers both acks.
+    let _ = release_tx.send(());
+    timeout(WAIT, online.account.wait_pin_acks())
+        .await
+        .expect("retry attempt did not settle");
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        2,
+        "retry attempt should cover the ack claimed during failed attempt 1 without a third POST"
+    );
 }
