@@ -424,8 +424,31 @@ private struct Builder {
             if let marker = style.marker {
                 append(marker, style.attributes, source: NSRange(location: Int(block.start), length: 0))
             }
-            for span in block.spans {
-                append(span, in: block, style)
+            var spanIndex = 0
+            while spanIndex < block.spans.count {
+                let span = block.spans[spanIndex]
+                if !style.isCode, case .code(let start, let end) = span.kind {
+                    var combined = shown(start, end)
+                    var nextIndex = spanIndex + 1
+                    while nextIndex < block.spans.count {
+                        let next = block.spans[nextIndex]
+                        guard case .code(let nextStart, let nextEnd) = next.kind,
+                            next.start == span.start, next.end == span.end,
+                            next.bold == span.bold, next.italic == span.italic,
+                            next.underline == span.underline, next.strike == span.strike,
+                            next.spoiler == span.spoiler, next.link == span.link
+                        else {
+                            break
+                        }
+                        combined += shown(nextStart, nextEnd)
+                        nextIndex += 1
+                    }
+                    append(span, in: block, style, codeText: combined)
+                    spanIndex = nextIndex
+                } else {
+                    append(span, in: block, style)
+                    spanIndex += 1
+                }
             }
             previous = (block, style)
         }
@@ -535,7 +558,9 @@ private struct Builder {
         out.append(NSAttributedString(string: string, attributes: attributes))
     }
 
-    private mutating func append(_ span: TextSpan, in block: TextBlock, _ style: BlockStyle) {
+    private mutating func append(
+        _ span: TextSpan, in block: TextBlock, _ style: BlockStyle, codeText: String? = nil
+    ) {
         let range = NSRange(location: Int(span.start), length: Int(span.end - span.start))
         var attributes = style.attributes
         attributes[.akariSource] = range
@@ -584,7 +609,7 @@ private struct Builder {
                 append(shown(start, end), attributes)
             } else {
                 attributes[.font] = style.face.font(bold: span.bold, italic: span.italic, mono: true)
-                pill(shown(start, end), .code, attributes)
+                pill(codeText ?? shown(start, end), .code, attributes)
             }
         case .user(_, let name):
             if let text = MentionText.user(name) {

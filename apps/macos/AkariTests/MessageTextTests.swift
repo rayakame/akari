@@ -183,6 +183,99 @@ struct MessageTextTests {
     }
 
     @Test
+    func splitInlineCodeFromOneSourceIsOnePill() throws {
+        let source = "x ```ansi\n\u{1b}[31mred\u{1b}[0m green\n``` y"
+        let raw = source as NSString
+        let fence = raw.range(of: "```ansi\n\u{1b}[31mred\u{1b}[0m green\n```")
+        let red = raw.range(of: "red")
+        let green = raw.range(of: " green")
+        let spans = [
+            TextSpan(
+                kind: .text(start: 0, end: 2), bold: false, italic: false, underline: false,
+                strike: false, spoiler: nil, link: nil, start: 0, end: 2),
+            TextSpan(
+                kind: .code(start: UInt32(red.location), end: UInt32(NSMaxRange(red))),
+                bold: false, italic: false, underline: false, strike: false, spoiler: nil,
+                link: nil, start: UInt32(fence.location), end: UInt32(NSMaxRange(fence))),
+            TextSpan(
+                kind: .code(start: UInt32(green.location), end: UInt32(NSMaxRange(green))),
+                bold: false, italic: false, underline: false, strike: false, spoiler: nil,
+                link: nil, start: UInt32(fence.location), end: UInt32(NSMaxRange(fence))),
+            TextSpan(
+                kind: .text(
+                    start: UInt32(NSMaxRange(fence)), end: UInt32(raw.length)),
+                bold: false, italic: false, underline: false, strike: false, spoiler: nil,
+                link: nil, start: UInt32(NSMaxRange(fence)), end: UInt32(raw.length)),
+        ]
+        let formatted = FormattedText(
+            blocks: [
+                TextBlock(
+                    kind: .paragraph, containers: [], spoiler: nil, spans: spans,
+                    start: 0, end: UInt32(raw.length))
+            ],
+            links: [],
+            jumbo: false)
+        var msg = message(source)
+        msg.formatted = formatted
+        let text = MessageText.build(msg, revealed: [], now: now, times: times).text
+
+        #expect(text.string == "x red green y")
+        #expect(try attributes(text, of: "red")[.akariPill] as? MessageText.Pill == .code)
+        #expect(try attributes(text, of: " green")[.akariPill] as? MessageText.Pill == .code)
+        #expect(try attributes(text, of: "d")[.kern] == nil)
+        #expect(try attributes(text, of: "n")[.kern] as? CGFloat == 2)
+    }
+
+    @Test
+    func adjacentInlineCodeFromDistinctSourcesOrAttributesAreSeparatePills() throws {
+        let distinctSource = "`a``b`"
+        let distinctSpans = [
+            TextSpan(
+                kind: .code(start: 1, end: 2), bold: false, italic: false, underline: false,
+                strike: false, spoiler: nil, link: nil, start: 0, end: 3),
+            TextSpan(
+                kind: .code(start: 4, end: 5), bold: false, italic: false, underline: false,
+                strike: false, spoiler: nil, link: nil, start: 3, end: 6),
+        ]
+        var distinctMsg = message(distinctSource)
+        distinctMsg.formatted = FormattedText(
+            blocks: [
+                TextBlock(
+                    kind: .paragraph, containers: [], spoiler: nil, spans: distinctSpans,
+                    start: 0, end: UInt32(distinctSource.utf16.count))
+            ],
+            links: [], jumbo: false)
+        let distinctText = MessageText.build(distinctMsg, revealed: [], now: now, times: times).text
+        #expect(distinctText.string == "ab")
+        #expect(try attributes(distinctText, of: "a")[.kern] as? CGFloat == 4)
+        #expect(try attributes(distinctText, of: "b")[.kern] as? CGFloat == 2)
+
+        let spoilerSource = "ab"
+        let spoilerSpans = [
+            TextSpan(
+                kind: .code(start: 0, end: 1), bold: false, italic: false, underline: false,
+                strike: false, spoiler: 0, link: nil, start: 0, end: 2),
+            TextSpan(
+                kind: .code(start: 1, end: 2), bold: false, italic: false, underline: false,
+                strike: false, spoiler: 1, link: nil, start: 0, end: 2),
+        ]
+        var spoilerMsg = message(spoilerSource)
+        spoilerMsg.formatted = FormattedText(
+            blocks: [
+                TextBlock(
+                    kind: .paragraph, containers: [], spoiler: nil, spans: spoilerSpans,
+                    start: 0, end: UInt32(spoilerSource.utf16.count))
+            ],
+            links: [], jumbo: false)
+        let spoilerText = MessageText.build(
+            spoilerMsg, revealed: [0, 1], now: now, times: times
+        ).text
+        #expect(spoilerText.string == "ab")
+        #expect(try attributes(spoilerText, of: "a")[.kern] as? CGFloat == 4)
+        #expect(try attributes(spoilerText, of: "b")[.kern] as? CGFloat == 2)
+    }
+
+    @Test
     func codeBlocksAreMonospacedBoxesWithoutTheirLanguage() throws {
         let text = built("before\n```py\nprint(1)\n```").text
 

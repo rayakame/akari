@@ -377,6 +377,32 @@ final class AppModelTests {
     }
 
     @Test
+    func reconnectKeepsPendingReplies() async throws {
+        let (app, session, account) = try await restored()
+        account.fakeStore.update { state in
+            state.channels[id(5)] = dm(5, with: 50)
+            state.windows[id(5)] = window([100])
+            state.show(message(100, in: 5, by: user(50, name: "Ray")))
+            state.allow(replying(toggle: false), message: 100, in: 5)
+        }
+        let row = MessageListModel.Row(
+            id: id(100), message: message(100, in: 5, by: user(50, name: "Ray")))
+        session.messages?.composer.startReply(to: row, shift: false)
+        #expect(session.messages?.composer.reply?.messageId == id(100))
+
+        account.fakeStore.subscription.send(.connection(state: .closed(error: .Stopped)))
+        await account.fakeStore.subscription.batches.pulled(2)
+
+        app.reconnect()
+
+        let next = try #require(app.screen.session)
+        #expect(next.messages?.channelId == id(5))
+        #expect(next.drafts.replies[id(5)]?.messageId == id(100))
+        #expect(next.messages?.composer.reply?.messageId == id(100))
+        next.close()
+    }
+
+    @Test
     func aReconnectThatCantOpenTheAccountShowsLogin() async throws {
         let (app, _, account) = try await restored()
         account.fakeStore.subscription.send(.connection(state: .closed(error: .Stopped)))

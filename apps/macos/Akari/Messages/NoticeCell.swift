@@ -1,8 +1,16 @@
 import AkariKit
 import AppKit
 
-final class NoticeCell: NSTableCellView, MessageMenuRow {
+final class NoticeCell: NSTableCellView, MessageMenuRow, FlashableRow {
     static let identifier = NSUserInterfaceItemIdentifier("notice")
+
+    private let rowFlash = RowFlash()
+    var flashLayer: CALayer { rowFlash.layer }
+    var flashOverlay: CALayer { rowFlash.overlay }
+    var flashBar: CALayer { rowFlash.bar }
+    var flashAnimation: CAAnimation? { rowFlash.animation }
+    var flashOverlayAnimation: CAAnimation? { rowFlash.overlayAnimation }
+    var flashFrame: NSRect { rowFlash.frame }
 
     private let icon = RowIcon()
     private(set) var shownIcon: NoticeIcon?
@@ -14,6 +22,22 @@ final class NoticeCell: NSTableCellView, MessageMenuRow {
         didSet {
             threadBox?.images = images
             threadBox?.animatesEmoji = animatesEmoji
+        }
+    }
+    /// The list's say: the pointer is over this row.
+    var isHovered = false {
+        didSet {
+            if isHovered != oldValue, isReplyTarget {
+                needsDisplay = true
+            }
+        }
+    }
+    /// The pending reply answers this message: the official client's tint and bar.
+    var isReplyTarget = false {
+        didSet {
+            if isReplyTarget != oldValue {
+                needsDisplay = true
+            }
         }
     }
     /// The list's say: the box's line plays its custom emoji.
@@ -56,8 +80,9 @@ final class NoticeCell: NSTableCellView, MessageMenuRow {
         let iconHeight = icon.heightAnchor.constraint(equalToConstant: 16)
         self.iconWidth = iconWidth
         self.iconHeight = iconHeight
-        addSubview(icon)
-        addSubview(text)
+        for view in rowFlash.views + [icon, text] {
+            addSubview(view)
+        }
         let textTop = text.topAnchor.constraint(equalTo: topAnchor, constant: Self.top)
         self.textTop = textTop
         let textBottom = text.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Self.bottom)
@@ -179,7 +204,24 @@ final class NoticeCell: NSTableCellView, MessageMenuRow {
         return text
     }
 
+    override func layout() {
+        super.layout()
+        rowFlash.place(in: box)
+    }
+
+    func flash(elapsed: TimeInterval?, reducesMotion: Bool) {
+        rowFlash.flash(
+            elapsed: elapsed, reducesMotion: reducesMotion, in: box, appearance: effectiveAppearance)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
+        if isReplyTarget {
+            let box = self.box
+            (isHovered ? Palette.replyingBackgroundHover : Palette.replyingBackground).setFill()
+            box.fill(using: .sourceOver)
+            Palette.brand.setFill()
+            NSRect(x: box.minX, y: box.minY, width: 2, height: box.height).fill()
+        }
         guard let threadBox, !threadBox.isHidden else {
             return
         }

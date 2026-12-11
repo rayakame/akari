@@ -95,7 +95,27 @@ screen, so views render from them without calling into Rust.
   the slowmode from akari-core, and the problem shown under the composer in Akari's words.
   `submit()` sends the trimmed draft unless it is blank, too long or held back by slowmode,
   and clears it only once the core has queued the message;
-  `retry(_:)` and `discard(_:)` act on failed messages.
+  `retry(_:)` and `discard(_:)` act on failed messages. `reply` is the channel's pending reply
+  (`PendingReply`: the message, its author's name, `mention` and whether the bar shows the
+  switch), one per channel, kept with the draft while other channels are open:
+  `startReply(to:shift:)` starts it where `MessageActions.reply` allows (the ping on by
+  `replyPings`, off with Shift) and asks for the focus (`focusRequests`),
+  `toggleReplyMention()` is the bar's switch, `cancelReply()` its ✕. It ends when the send is
+  queued, when its message is deleted (a bulk delete too, or `ReplyTargetChanged` to deleted),
+  when its channel or server is removed (not for an outage), and when the core refuses the
+  reply before queueing it (`Problem.replyTargetGone`; the draft stays). `startReply` holds the
+  message first (`Account.holdReply`), so the reply can be sent after the message left the
+  loaded ones, and starts nothing when the core refuses the hold, leaving the pending reply and
+  its hold as they were; `reply`'s setter lets go on an end other than the send
+  (`releaseReply`; the core does that itself when it queues the reply or the channel goes). A
+  reply read back from the session's drafts on returning to a channel holds nothing again: the
+  core's hold lasts for the session. A server outage or a reconnect ends the hold but not the
+  reply: Reply on its message holds it again, else its send can end in
+  `Problem.replyTargetGone`. The bar's name is the list's: the message list renames it when
+  names change, from the row or, once the message left the list, from the held preview.
+  `replyWasRefused(_:)` says whether a failed message is a reply Discord refused for its
+  deleted message (`RequestError.ReplyTargetDeleted` on its send or retry, until the next retry
+  or its discard); the row has it as `replyRefused`.
 - `ViewerModel` is the media viewer's (`docs/ui/viewer.md`): `attachments(of:from:shows:)` and
   `embed(_:from:)` pick the items a click opens (a message's shown images and videos, an embed's
   gallery, its image or GIFV alone), and `messages.viewer(_:at:of:)` makes the model with the
@@ -157,8 +177,10 @@ tables in the model (`barOrder`, `shiftBarOrder`, `menuOrder`) that name every a
 those whose feature isn't built; one switch (`Offer.has`) says which show, from `Store.messageActions`, asked
 every time. A list's `actionsVersion` goes up with a batch that may change what its messages allow
 (the user, the guild, its members, roles or channels, a DM's channel), and the macOS bar asks
-again then. Today: Copy Text, Copy Message Link (the link is the core's, `Store.messageLink`),
-Mark Unread, Create Thread, View Thread, and Retry and Delete for a failed send. `markUnread(from:)` (the item, the button, an Option-click) puts the list's
+again then. Today: Reply (`ComposerModel.startReply`, Shift as it is at the click; a message the
+user can edit has it in the Shift row only), Copy Text, Copy Message Link (the link is the core's,
+`Store.messageLink`), Mark Unread, Create Thread, View Thread, and Retry and Delete for a failed
+send. `markUnread(from:)` (the item, the button, an Option-click) puts the list's
 new messages line over the message at once, asks `Account.markUnread`, and on a refusal puts the
 line back and leaves one `messageActionFailure` on the session, in Akari's words, until
 `dismissMessageActionFailure()`; a mark the core says was replaced (`MarkOutcome.replaced`: an
@@ -168,6 +190,23 @@ newest mark it took (`MarkOutcome.marked`), else the position from before the un
 a newer one a READY brought meanwhile, whatever order the answers come in.
 A thread's starter row has an empty bar and menu and marks nothing, as in the official client:
 the core offers nothing for it, and the model adds no Copy Text.
+A row's `reply` (`ReplyLine`, `nil` unless its shown message answers one) is what the line over
+a reply shows: the answered message's state (`ReplyTarget`), `author` for the small avatar,
+`name` with its "@" when the reply mentions them, `content` (the one-line `RichText` with
+`edited`, or the official client's words as a placeholder), `leadingSymbol` and
+`trailingSymbol` (SF Symbols), `jumps` (not once deleted, nor when the store no longer has the
+answered message's channel: a failed reply outlives it) and a label for VoiceOver.
+`MessageListModel.jumpToTarget(of:)` is the line's click: `jump(to:)` in the list, loading
+around a message that isn't loaded, or `SessionModel.jump(to:in:)` for a message of another
+channel (a starter row's original: the open list of that channel, else the channel opens and
+jumps in `open()`; if that jump doesn't land and the list has no rows, `open()` loads the
+newest messages). When the jump left the present, `replyReturn` names the reply and
+`returnToReply()` goes back and ends it once it landed (a failed load leaves it); any other
+jump ends it. `shownJump` is the last jump a view
+scrolled to, so a view made later doesn't repeat it. `replyingTo` is the message the pending
+reply answers. `SessionModel.escape(from:)` takes the pane the key was pressed in: a pending
+reply is cancelled first (that pane's before the other's), else an open New Thread form closes,
+and nothing else happens; `MessageListModel.escape()` cancels its own reply the same way.
 The session tells the core which lists the window shows (`Account.setOpenChannels`: the open
 channel or forum and the split thread), from the setters of `messages`, `forum` and `split`, so
 every way a list goes says so: a channel marked unread stays unread until its list goes, whatever
@@ -204,7 +243,7 @@ it follows that one (also while its thread is being created), and it keeps `name
 and `message` per channel, the name only for the same message. It follows its message's edits,
 and a deleted message leaves a form for a thread without one, both texts kept. A form whose
 channel no longer allows its thread closes, keeping what's typed. `escape()` closes it before anything
-else, keeping what's typed; `closeThreadForm()` does the same and `discardThreadForm()` forgets it
+else but a pending reply, keeping what's typed; `closeThreadForm()` does the same and `discardThreadForm()` forgets it
 (the X, once the user said so; `hasText` says whether to ask). `submitThreadForm()` checks the
 fields (`nameError`, "Thread Name is required" without a message; `messageError`, "Starter Message
 is required." or too long), creates the thread with the name typed, else the message's
@@ -218,7 +257,9 @@ form into that thread, its message the thread's draft. In a
 thread, a row's `starter` is set for
 its first message when it started from one in the channel: the row draws `shown`, the
 parent's message, once loaded; `notice` says it couldn't be loaded; while it's fetched the
-timeline leaves the row out. `MessageListModel.threadOwner` names who started the thread,
+timeline leaves the row out. `jumpToOriginal(of:)` is a loaded starter's Jump, its one control:
+`SessionModel.jump(to:in:)` with the original's channel and ID; other rows have none.
+`MessageListModel.threadOwner` names who started the thread,
 from the store or from a loaded message of theirs.
 `MessageListModel.jump(to:)` is the jump a pin's "a message" makes: it loads the messages
 around the message unless the loaded ones reach it and no other load is placing the list, then
@@ -253,7 +294,9 @@ read only those badges (`channelBadges`, `guildBadges`), and the DM list its `un
 The batch also keeps, apart from its messages, the messages whose reactions changed
 (`reactionsChanged`, per channel), the messages replies answer that changed
 (`replyTargetsChanged`, per the target's channel) and the channels whose pins dot changed
-(`pinsUnreadChanged`); no model reads them yet.
+(`pinsUnreadChanged`). A message list reads again only the rows whose reply answers a changed
+message, the composer ends a pending reply whose message was deleted, and the New Thread form
+rereads its source's line; no model reads the other two yet.
 
 Swift cancellation doesn't reach Rust, so the loop closes the subscription when its task is
 cancelled: by `close()`, or by releasing the session without calling it.

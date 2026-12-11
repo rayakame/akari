@@ -80,18 +80,19 @@ final class ComposerTextView: NSTextView {
         return became
     }
 
-    /// Becomes first responder unless the user is selecting message text that's still shown.
-    func takeFocus() {
+    /// Becomes first responder unless the user is selecting message text that's still shown;
+    /// `overSelection` when the user asked for the composer, as Reply does.
+    func takeFocus(overSelection: Bool = false) {
         guard let window, isEditable else {
             return
         }
-        if let editor = window.firstResponder as? NSTextView, editor !== self, editor.isFieldEditor,
-            (editor.delegate as? NSView)?.window === window
+        if !overSelection, let editor = window.firstResponder as? NSTextView, editor !== self,
+            editor.isFieldEditor, (editor.delegate as? NSView)?.window === window
         {
             return
         }
-        if let message = window.firstResponder as? MessageTextView, message.window === window,
-            message.selectedRange().length > 0
+        if !overSelection, let message = window.firstResponder as? MessageTextView,
+            message.window === window, message.selectedRange().length > 0
         {
             return
         }

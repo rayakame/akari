@@ -980,7 +980,7 @@ fn echo(id: u64, nonce: u64) -> model::Message {
 impl Harness {
     fn queue(&mut self, message: Arc<Message>) -> Vec<String> {
         let mut events = Vec::new();
-        self.windows.queue(channel(CH), message, &mut events);
+        self.windows.queue(channel(CH), message, None, &mut events);
         describe(&events)
     }
 
@@ -1152,6 +1152,174 @@ fn a_response_replaces_its_pending_message_and_the_echo_changes_nothing() {
     assert_eq!(harness.ids(), [20]);
 }
 
+// A send from a window away from the present jumps there while it is delivered.
+fn sending_detached() -> (Harness, LoadTicket) {
+    let mut harness = Harness::detached(LOADS, &[19, 20, 21]);
+    harness.queue(pending(500, "hi"));
+    let ticket = harness.begin(LoadKind::Latest).unwrap();
+    (harness, ticket)
+}
+
+#[test]
+fn a_sent_message_stays_whichever_of_its_answer_and_the_jumps_page_comes_first() {
+    let (mut page_first, ticket) = sending_detached();
+    page_first.finish(ticket, &[28, 31], 3);
+    let answer = page_first.confirm(500, echo(30, 500));
+
+    let (mut answer_first, ticket) = sending_detached();
+    let held = answer_first.confirm(500, echo(30, 500));
+    let page = answer_first.finish(ticket, &[28, 31], 3);
+
+    assert_eq!(answer, ["Replaced(500 -> 30)"]);
+    assert_eq!(page_first.ids(), [28, 30, 31]);
+    assert_eq!(held, ["Replaced(500 -> 30)"]);
+    assert_eq!(page, ["Cleared(1)", "Loaded(28..31)"]);
+    assert_eq!(answer_first.ids(), [28, 30, 31]);
+    assert!(answer_first.window().latest);
+    assert!(answer_first.outbox().is_empty());
+}
+
+// Messages 31 to 39 are missing: the next older page would ask before 30 and skip them.
+#[test]
+fn a_sent_message_older_than_a_full_page_that_lacks_it_is_left_to_older_pages() {
+    let (mut harness, ticket) = sending_detached();
+    harness.confirm(500, echo(30, 500));
+
+    harness.finish(ticket, &[40, 41, 42], 3);
+
+    assert_eq!(harness.ids(), [40, 41, 42]);
+    assert!(!harness.window().oldest);
+    assert!(harness.outbox().is_empty());
+}
+
+#[test]
+fn a_sent_message_older_than_the_whole_channels_page_joins_it() {
+    let (mut harness, ticket) = sending_detached();
+    harness.confirm(500, echo(30, 500));
+
+    harness.finish(ticket, &[40, 41], 3);
+
+    assert_eq!(harness.ids(), [30, 40, 41]);
+}
+
+#[test]
+fn a_sent_message_the_jumps_page_has_is_there_once() {
+    let (mut harness, ticket) = sending_detached();
+    harness.confirm(500, echo(30, 500));
+
+    let events = harness.finish(ticket, &[28, 30, 31], 5);
+
+    assert_eq!(events, ["Cleared(1)", "Loaded(28..31)"]);
+    assert_eq!(harness.ids(), [28, 30, 31]);
+}
+
+#[test]
+fn a_sent_message_deleted_before_the_jumps_page_stays_deleted() {
+    let (mut harness, ticket) = sending_detached();
+    harness.confirm(500, echo(30, 500));
+    harness.delete(30);
+
+    harness.finish(ticket, &[28, 31], 3);
+
+    assert_eq!(harness.ids(), [28, 31]);
+}
+
+#[test]
+fn a_sent_message_from_before_a_reconnect_is_left_to_the_page() {
+    let (mut harness, ticket) = sending_detached();
+    harness.confirm(500, echo(30, 500));
+    harness.windows.mark_stale(&mut Vec::new());
+
+    harness.finish(ticket, &[28, 31], 3);
+
+    assert_eq!(harness.ids(), [28, 31]);
+}
+
+#[test]
+fn a_sent_message_stays_when_a_refresh_that_lacks_it_has_a_newer_one() {
+    let mut harness = Harness::viewing(LOADS);
+    harness.live(wire(10));
+    harness.live(wire(11));
+    harness.windows.mark_stale(&mut Vec::new());
+    harness.queue(pending(500, "hi"));
+    let ticket = harness.begin(LoadKind::Refresh).unwrap();
+    harness.confirm(500, echo(12, 500));
+
+    let events = harness.finish(ticket, &[11, 13], 2);
+
+    assert_eq!(events, ["Loaded(13..13)", "Loaded(12..12)", "Refreshed(1)"]);
+    assert_eq!(harness.ids(), [10, 11, 12, 13]);
+    assert!(harness.windows.held(channel(CH)).is_empty());
+}
+
+#[test]
+fn a_refresh_with_a_sent_message_keeps_the_pages_newer_copy_of_it() {
+    let mut harness = Harness::viewing(LOADS);
+    harness.live(wire(10));
+    harness.live(wire(11));
+    harness.windows.mark_stale(&mut Vec::new());
+    harness.queue(pending(500, "hi"));
+    let ticket = harness.begin(LoadKind::Refresh).unwrap();
+    harness.confirm(500, echo(12, 500));
+
+    let page = vec![wire(11), edited_wire(12), wire(13)];
+    harness
+        .windows
+        .finish_load(ticket, page, &no_users(), false, &mut Vec::new());
+
+    assert_eq!(harness.ids(), [10, 11, 12, 13]);
+    assert_eq!(&*harness.window().messages[2].content, "edited 12");
+}
+
+// The first page shows the sent message while the second load still holds live ones.
+#[test]
+fn a_sent_message_deleted_between_two_refreshing_pages_stays_deleted() {
+    let mut harness = Harness::viewing(LOADS);
+    harness.live(wire(10));
+    harness.live(wire(11));
+    harness.windows.mark_stale(&mut Vec::new());
+    harness.queue(pending(500, "hi"));
+    let first = harness.begin(LoadKind::Latest).unwrap();
+    let second = harness.begin(LoadKind::Latest).unwrap();
+    harness.confirm(500, echo(12, 500));
+    harness.finish(first, &[11, 12, 13], 3);
+    assert_eq!(harness.ids(), [10, 11, 12, 13]);
+
+    harness.delete(12);
+    harness.finish(second, &[11, 13], 2);
+
+    assert_eq!(harness.ids(), [10, 11, 13]);
+}
+
+// A retry Discord answered with the message its lost first try made, from before the window.
+#[test]
+fn a_sent_message_older_than_the_refreshed_window_is_left_to_older_pages() {
+    let mut harness = Harness::viewing(LOADS);
+    for id in [20, 21, 22] {
+        harness.live(wire(id));
+    }
+    harness.windows.mark_stale(&mut Vec::new());
+    harness.queue(pending(500, "hi"));
+    let ticket = harness.begin(LoadKind::Refresh).unwrap();
+    harness.confirm(500, echo(12, 500));
+
+    harness.finish(ticket, &[21, 22, 23], 3);
+
+    assert_eq!(harness.ids(), [20, 21, 22, 23]);
+    assert!(harness.outbox().is_empty());
+}
+
+#[test]
+fn another_users_held_message_older_than_the_pages_newest_is_left_to_the_page() {
+    let mut harness = Harness::detached(LOADS, &[19, 20, 21]);
+    let ticket = harness.begin(LoadKind::Latest).unwrap();
+    harness.live(wire(30));
+
+    harness.finish(ticket, &[28, 31], 3);
+
+    assert_eq!(harness.ids(), [28, 31]);
+}
+
 #[test]
 fn a_failed_message_can_be_retried_or_discarded() {
     let mut harness = Harness::viewing(LIMITS);
@@ -1182,7 +1350,7 @@ fn a_failed_message_can_be_retried_or_discarded() {
         ]
     );
     assert_eq!(
-        retried.map(|message| message.delivery),
+        retried.map(|outgoing| outgoing.message.delivery),
         Some(Delivery::Pending)
     );
     assert!(discarded);
@@ -1529,6 +1697,30 @@ fn a_dropped_channel_keeps_its_unsent_messages() {
             .retry(channel(CH), Snowflake::new(500), &mut Vec::new())
             .is_some()
     );
+}
+
+#[test]
+fn the_viewed_channel_keeps_its_window_when_every_other_holds_unsent_messages() {
+    let mut harness = Harness::viewing(LIMITS);
+    harness.queue(pending(500, "unsent"));
+    harness.view(2);
+    let mut events = Vec::new();
+    harness
+        .windows
+        .queue(channel(2), pending(501, "unsent"), None, &mut events);
+
+    let viewed = harness.view(3);
+    let queued = harness
+        .windows
+        .queue(channel(3), pending(502, "hi"), None, &mut events);
+
+    assert!(viewed.is_empty(), "{viewed:?}");
+    assert!(queued);
+    assert_eq!(
+        harness.windows.snapshot(channel(3)).unwrap().pending.len(),
+        1
+    );
+    assert_eq!(harness.outbox(), [(500, Delivery::Pending)]);
 }
 
 #[test]
@@ -2163,4 +2355,72 @@ fn dropping_a_channel_with_pending_outbox_preserves_viewed_at_stale_epoch_and_pl
     let cached = harness.windows.cache_windows(10);
     assert_eq!(cached.len(), 1);
     assert_eq!(cached[0].1.viewed_at, expected_viewed_at);
+}
+
+#[test]
+fn a_reply_without_the_ping_stays_one_when_its_channel_goes() {
+    let mut harness = Harness::viewing(LOADS);
+    let target = stored(1);
+    let answered = |mention| {
+        Some(Answered {
+            target: target.id,
+            preview: Arc::new(ReplyPreview::of(&target)),
+            edited_timestamp: target.edited_timestamp,
+            mention,
+        })
+    };
+    let mut events = Vec::new();
+    harness.windows.queue(
+        channel(CH),
+        pending(500, "quiet"),
+        answered(false),
+        &mut events,
+    );
+    harness.windows.queue(
+        channel(CH),
+        pending(501, "loud"),
+        answered(true),
+        &mut events,
+    );
+
+    harness.windows.drop_channel(channel(CH));
+
+    let mention = |id| {
+        harness
+            .windows
+            .pending(channel(CH), Snowflake::new(id))
+            .map(|outgoing| outgoing.mention)
+    };
+    assert_eq!(mention(500), Some(false));
+    assert_eq!(mention(501), Some(true));
+}
+
+#[test]
+fn evicting_oldest_held_messages_prunes_evicted_ids_from_sent() {
+    let mut harness = Harness::viewing(WindowLimits {
+        channels: 4,
+        messages: 4,
+    });
+    let mut events = Vec::new();
+    harness.windows.mark_stale_windows(true, &mut events);
+    harness.queue(pending(500, "ours"));
+
+    harness
+        .windows
+        .live(echo(10, 500), &HashMap::new(), &mut events);
+    let window = &harness.windows.windows[&channel(CH)];
+    assert!(Window::position(&window.held, Snowflake::new(10)).is_ok());
+    assert_eq!(window.sent, vec![Snowflake::new(10)]);
+
+    for id in 11..=14 {
+        harness.windows.live(wire(id), &HashMap::new(), &mut events);
+    }
+
+    let window = &harness.windows.windows[&channel(CH)];
+    assert_eq!(window.held.len(), 4);
+    assert!(Window::position(&window.held, Snowflake::new(10)).is_err());
+    assert!(
+        window.sent.is_empty(),
+        "evicted held message ID must be removed from window.sent"
+    );
 }

@@ -17,7 +17,7 @@ use super::media::{AgeGate, ShownAttachment};
 use super::order;
 use super::reactions::Reaction;
 use super::read_states::{Ack, ReadState};
-use super::replies::ReplyTarget;
+use super::replies::{ReplyTarget, ReplyTo};
 use super::send::Slowmode;
 use super::settings::{DisplaySettings, GuildSettings, NotificationLevel, ServerListItem};
 use super::threads::ThreadIndex;
@@ -28,7 +28,8 @@ use super::types::{
 #[cfg(test)]
 use super::windows::DEFAULT_LIMITS;
 use super::windows::{
-    CachedMessages, CachedWindow, LoadKind, LoadTicket, MessageWindow, StarterFetch, WindowLimits,
+    CachedMessages, CachedWindow, LoadKind, LoadTicket, MessageWindow, Outgoing, StarterFetch,
+    WindowLimits,
 };
 use crate::backlog::Backlog;
 use crate::gateway::{DispatchEvent, GatewayGuild, Ready};
@@ -879,10 +880,49 @@ impl Store {
         self.read(|inner| inner.state.viewed_channels())
     }
 
-    pub(crate) fn queue_message(&self, channel: ChannelId, message: Arc<Message>) {
+    // False, with nothing queued, for a reply to a message that may not be answered there.
+    pub(crate) fn queue_message(
+        &self,
+        channel: ChannelId,
+        message: Message,
+        reply: Option<ReplyTo>,
+    ) -> bool {
         let now = self.now_millis();
+        let mut queued = false;
         self.write("send", |inner, events| {
-            inner.state.queue(channel, message, now, events)
+            queued = inner.state.queue(channel, message, reply, now, events);
+        });
+        queued
+    }
+
+    pub(crate) fn hold_reply(&self, channel: ChannelId, target: MessageId) -> bool {
+        let now = self.now_millis();
+        self.write("reply", |inner, events| {
+            inner.state.hold_reply(channel, target, now, events)
+        })
+    }
+
+    pub(crate) fn release_reply(&self, channel: ChannelId) {
+        self.write("reply", |inner, _| inner.state.release_reply(channel));
+    }
+
+    pub(crate) fn release_replies(&self) {
+        self.write("reply", |inner, _| inner.state.release_replies());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held_reply(&self, channel: ChannelId) -> Option<MessageId> {
+        self.read(|inner| inner.state.held_reply(channel))
+    }
+
+    pub(crate) fn answers(&self, channel: ChannelId, target: MessageId) -> bool {
+        let now = self.now_millis();
+        self.read(|inner| inner.state.answered(channel, target, now).is_some())
+    }
+
+    pub(crate) fn reply_target_gone(&self, channel: ChannelId, target: MessageId) {
+        self.write("send", |inner, events| {
+            inner.state.target_gone(channel, target, events);
         });
     }
 
@@ -903,11 +943,7 @@ impl Store {
         });
     }
 
-    pub(crate) fn retry_message(
-        &self,
-        channel: ChannelId,
-        pending: MessageId,
-    ) -> Option<Arc<Message>> {
+    pub(crate) fn retry_message(&self, channel: ChannelId, pending: MessageId) -> Option<Outgoing> {
         let mut message = None;
         let now = self.now_millis();
         self.write("send", |inner, events| {
@@ -916,11 +952,7 @@ impl Store {
         message
     }
 
-    pub(crate) fn pending_message(
-        &self,
-        channel: ChannelId,
-        id: MessageId,
-    ) -> Option<Arc<Message>> {
+    pub(crate) fn pending_message(&self, channel: ChannelId, id: MessageId) -> Option<Outgoing> {
         self.read(|inner| inner.state.pending(channel, id))
     }
 

@@ -192,6 +192,7 @@ public final class SessionModel {
     @ObservationIgnored private var sawReady = false
     @ObservationIgnored private(set) var splitFetch: Task<Void, Never>?
     @ObservationIgnored private(set) var escaping: Task<Void, Never>?
+    @ObservationIgnored private(set) var jumping: Task<Void, Never>?
     @ObservationIgnored private var spotToRestore: AccountMemory.Spot?
     @ObservationIgnored private var ended = false
     @ObservationIgnored private var appActive = false
@@ -552,13 +553,19 @@ public final class SessionModel {
     /// messages lines, and loads each present a list doesn't show; scrolling both to the bottom
     /// is the view's part. With nothing to mark or load in either, it ends both lines and closes
     /// the split instead, as the official client does, also with a list scrolled up, and returns
-    /// false: nothing to scroll.
-    @discardableResult public func escape() -> Bool {
+    /// false: nothing to scroll. Before any of that it cancels a pending reply and does nothing
+    /// else: the one of the pane Escape was pressed in (`pane`) first, else the open channel's.
+    @discardableResult public func escape(from pane: ChannelId? = nil) -> Bool {
+        let lists = [messages, split].compactMap { $0 }
+        let replying = lists.filter { $0.channelId == pane } + lists
+        if let composer = replying.lazy.map(\.composer).first(where: { $0.reply != nil }) {
+            composer.cancelReply()
+            return false
+        }
         if threadForm != nil {
             closeThreadForm()
             return false
         }
-        let lists = [messages, split].compactMap { $0 }
         if split != nil, !lists.contains(where: \.escapeHasWork) {
             for list in lists {
                 list.endNewMessagesLine()
@@ -574,6 +581,23 @@ public final class SessionModel {
             }
         }
         return true
+    }
+
+    /// Jumps to a message in another channel than the list asking: in the open list that shows
+    /// the channel, else the channel opens where it lives and jumps once its list is open.
+    public func jump(to message: MessageId, in channel: ChannelId) {
+        if let list = [messages, split].compactMap({ $0 }).first(where: { $0.channelId == channel }) {
+            if list.jumpOnOpen != nil {
+                list.jumpOnOpen = message
+            } else {
+                jumping = Task { await list.jump(to: message) }
+            }
+            return
+        }
+        go(to: channel)
+        if let list = messages, list.channelId == channel {
+            list.jumpOnOpen = message
+        }
     }
 
     /// Which threads the user may create in `channel`, for the Threads browser's buttons.
@@ -743,17 +767,30 @@ public final class SessionModel {
     // Each form follows its message's edits and lets go of it once deleted; a form whose
     // channel no longer allows its thread closes, keeping what's typed.
     private func followForms(_ batch: EventBatch) {
+        // The core names a line's mentions on each read.
+        let renamed =
+            batch.everythingChanged || batch.currentUserChanged || !batch.usersChanged.isEmpty
+            || !batch.guildsChanged.isEmpty || !batch.membersChanged.isEmpty
+            || !batch.channelsChanged.isEmpty
         for (channel, form) in formModels {
             guard let source = form.source?.id else {
                 continue
             }
+            let targetChanged =
+                form.sourceReply.map { batch.replyTargetsChanged[$0.channelId]?.contains($0.messageId) == true }
+                ?? false
+            var followed = false
             if batch.deletedMessages[channel]?.contains(source) == true {
                 form.dropSource()
             } else if batch.updatedMessages[channel]?.contains(source) == true
-                || batch.clearedWindows.contains(channel),
+                || batch.clearedWindows.contains(channel) || targetChanged,
                 let edited = store.messages(channelId: channel, ids: [source]).first
             {
                 form.follow(edited)
+                followed = true
+            }
+            if form.sourceReply != nil, !followed, renamed || targetChanged {
+                form.readSourceReply()
             }
         }
         let permissions =
@@ -945,6 +982,7 @@ public final class SessionModel {
             marking: { [weak list] channel, message in
                 list?.channelId == channel ? list?.markUnread(from: message) : nil
             },
+            reply: { [weak list] row, shift in list?.composer.startReply(to: row, shift: shift) },
             failed: { [weak self] in self?.messageActionFailure = $0 })
     }
 
@@ -1156,6 +1194,7 @@ public final class SessionModel {
             let lines = store.messages(channelId: channel, ids: pending).map(\.content)
             drafts.append(lines, to: channel)
         }
+        drafts.refusedReplies.removeAll()
     }
 
     /// Ends the session. Releasing the model without calling it ends the event loop too.
@@ -1221,8 +1260,9 @@ public final class SessionModel {
             shownForms = shownForms.filter { store.ageGate(channelId: $0) == .open }
         }
         // A list the session replaces on its own isn't one the user chose to read.
-        if case .guild(let id) = place, batch.ready || batch.guildListChanged,
-            store.guild(id: id) == nil
+        if case .guild(let id) = place,
+            ((batch.ready || batch.guildListChanged) && store.guild(id: id) == nil)
+                || batch.droppedGuilds.contains(id)
         {
             engaged = false
             enter(.home)
@@ -1251,6 +1291,9 @@ public final class SessionModel {
         let onItsOwn = sawReady && !batch.ready
         formModels = formModels.filter { !batch.removedChannels.contains($0.key) }
         shownForms.subtract(batch.removedChannels)
+        for channel in batch.removedChannels {
+            drafts.replies.removeValue(forKey: channel)
+        }
         followForms(batch)
         if !batch.channelsChanged.isEmpty || batch.everythingChanged {
             takeOverForms(onItsOwn: onItsOwn)
@@ -1575,6 +1618,9 @@ public final class SessionModel {
     private func list(of channel: ChannelId) -> MessageListModel {
         let list = MessageListModel(
             channelId: channel, userId: userId, account: account, store: store, drafts: drafts)
+        list.jumpElsewhere = { [weak self] channel, message in
+            self?.jump(to: message, in: channel)
+        }
         list.bottomChanged = { [weak self, weak list] scrolledAway in
             guard let self, let list, list === self.messages || list === self.split else {
                 return

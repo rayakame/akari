@@ -101,7 +101,7 @@ func row(
     stickerFormat: StickerFormatType = .png, delivery: Delivery = .sent, edited: Date? = nil, reference: MessageReference? = nil,
     hasThread: Bool = false, fields: [EmbedField] = [],
     context: Message.NoticeContext = .init(), authorName: String? = nil,
-    threadBox: ThreadBox? = nil
+    threadBox: ThreadBox? = nil, reply: ReplyLine? = nil
 ) -> MessageListModel.Row {
     let files =
         files
@@ -122,7 +122,7 @@ func row(
         applicationName: nil, embedFields: fields)
     return MessageListModel.Row(
         id: MessageId(rawValue: key ?? raw), message: message, noticeContext: context,
-        authorName: authorName, threadBox: threadBox)
+        authorName: authorName, threadBox: threadBox, reply: reply)
 }
 
 func keyDown(_ characters: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags = [])
@@ -316,9 +316,11 @@ extension View {
 }
 
 /// What an ordinary message of another user allows, for fake stores.
-nonisolated func testMessageActions(createThread: Bool = false, viewThread: Bool = false) -> MessageActions {
+nonisolated func testMessageActions(
+    createThread: Bool = false, viewThread: Bool = false, reply: Bool = false, edit: Bool = false
+) -> MessageActions {
     MessageActions(
-        reply: false, replyPings: false, mentionToggle: false, edit: false, delete: false,
+        reply: reply, replyPings: reply, mentionToggle: reply, edit: edit, delete: false,
         pin: false, unpin: false, react: false, toggleReaction: false, removeReactions: false,
         markUnread: true, copyLink: true, createThread: createThread, viewThread: viewThread)
 }

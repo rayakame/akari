@@ -12,6 +12,16 @@ use crate::model::{
 // The official client's ReferencedMessageStore keeps this many per channel.
 const LIMIT: usize = 100;
 
+/// What a message to send answers: see [`Account::send_message`](crate::Account::send_message).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplyTo {
+    /// A message of the channel the reply goes to.
+    pub message: MessageId,
+    /// Whether the reply pings the message's author; a reply to the user's own message never
+    /// does.
+    pub mention: bool,
+}
+
 /// The message a reply answers, as its preview line needs it: see
 /// [`Store::reply_target`](super::Store::reply_target).
 // Exhaustive, so a new case can't reach the apps as one of these unnoticed.
@@ -159,6 +169,13 @@ impl ReplyTargets {
             .map_or(ReplyTarget::NotLoaded, |slot| slot.target.clone())
     }
 
+    pub(crate) fn edited_timestamp(&self, channel: ChannelId, id: MessageId) -> Option<Timestamp> {
+        self.channels
+            .get(&channel)
+            .and_then(|targets| targets.get(&id))
+            .and_then(|slot| slot.edited_timestamp)
+    }
+
     fn has(&self, channel: ChannelId, id: MessageId) -> bool {
         self.channels
             .get(&channel)
@@ -192,6 +209,11 @@ impl ReplyTargets {
         edited_timestamp: Option<Timestamp>,
         events: &mut Vec<StoreEvent>,
     ) {
+        let known = self.get(channel, id);
+        // A deleted message never comes back; a page or reply read before its deletion still has it.
+        if known == ReplyTarget::Deleted {
+            return;
+        }
         if matches!(target, ReplyTarget::Loaded(_))
             && let Some(existing) = self
                 .channels
@@ -205,7 +227,7 @@ impl ReplyTargets {
             existing.fed = self.feeds;
             return;
         }
-        if self.get(channel, id) != target {
+        if known != target {
             events.push(StoreEvent::ReplyTargetChanged {
                 channel_id: channel,
                 target_id: id,
@@ -497,17 +519,25 @@ mod tests {
                             SetKind::Deleted => (ReplyTarget::Deleted, None),
                             SetKind::NotLoaded => (ReplyTarget::NotLoaded, None),
                         };
+                        let deleted = targets.get(ch, mid) == ReplyTarget::Deleted;
                         targets.set(ch, mid, target, edited, &mut events);
-                        feed_clock += 1;
-                        model_fed.insert((ch, mid), feed_clock);
+                        if deleted {
+                            prop_assert_eq!(targets.get(ch, mid), ReplyTarget::Deleted);
+                        } else {
+                            feed_clock += 1;
+                            model_fed.insert((ch, mid), feed_clock);
+                        }
                     }
                     Op::Arrived(c, i, t, e) => {
                         let ch = ChannelId::new(CHANNELS[usize::from(c)]);
                         let mid = MessageId::new(IDS[usize::from(i)]);
                         let had = targets.has(ch, mid);
+                        let deleted = targets.get(ch, mid) == ReplyTarget::Deleted;
                         targets.arrived(&message(ch, mid, t, e.map(ts)), &mut events);
                         prop_assert_eq!(targets.has(ch, mid), had);
-                        if had {
+                        if deleted {
+                            prop_assert_eq!(targets.get(ch, mid), ReplyTarget::Deleted);
+                        } else if had {
                             feed_clock += 1;
                             model_fed.insert((ch, mid), feed_clock);
                         }

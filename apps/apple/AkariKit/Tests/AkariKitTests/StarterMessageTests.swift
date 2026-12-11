@@ -143,6 +143,38 @@ struct StarterMessageTests {
         #expect(model.rows.first?.starter == .loaded(original))
     }
 
+    // The official client's one control on the row: the original where it lives, in the parent,
+    // which the session opens.
+    @Test
+    func aLoadedStartersJumpGoesToTheOriginalInItsChannel() {
+        starts(.loaded(message: original))
+        let model = makeModel()
+        var asked: [String] = []
+        model.jumpElsewhere = { asked.append("\($0.rawValue) \($1.rawValue)") }
+
+        model.jumpToOriginal(of: model.rows[0])
+        model.jumpToOriginal(of: model.rows[1])
+
+        #expect(asked == ["10 20"], "the thread's other messages have no Jump")
+        #expect(model.messageJump == nil)
+    }
+
+    @Test
+    func aStarterWhoseOriginalIsntLoadedJumpsNowhere() {
+        for starter in [StarterMessage.loading, .unavailable, nil] {
+            starts(starter)
+            let model = makeModel()
+            var asked: [String] = []
+            model.jumpElsewhere = { asked.append("\($0.rawValue) \($1.rawValue)") }
+
+            for row in model.rows {
+                model.jumpToOriginal(of: row)
+            }
+
+            #expect(asked.isEmpty, "\(String(describing: starter))")
+        }
+    }
+
     @Test
     func theThreadsOwnerIsNamedFromItsMessages() {
         starts(.loaded(message: original))

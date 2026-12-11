@@ -49,7 +49,7 @@ offers nothing: the client gives it no bar and no menu. For every other message:
 
 | Action | Offered when |
 |---|---|
-| `reply` | not the system DM; Send Messages and Read Message History (a private channel grants both); a replyable type. In a thread Send Messages already says whether the user may write there: an archived thread they could reopen takes a reply, a locked one only from a moderator (Manage Threads) |
+| `reply` | not the system DM; Send Messages and Read Message History (a private channel grants both); a replyable type. In a thread Send Messages already says whether the user may write there: an archived thread they could reopen takes a reply, a locked one only from a moderator (Manage Threads). Not a message Discord refused a reply to as deleted |
 | `reply_pings` | `reply`, and the message isn't the user's own: the reply starts with the ping on. Shift at the click turns it off (the UI's part) |
 | `mention_toggle` | `reply`, not the user's own message, not a private channel: the reply bar has the "@" switch. Webhooks and bots are no exception |
 | `edit` | not the system DM; the user's own; a user message other than type 68; not a sticker alone (a sticker with text is edited); not a voice message; not a forward; writable; Send Messages, which in a locked thread only a moderator has. A message of attachments or embeds alone is edited |
@@ -86,6 +86,9 @@ say:
   checks don't look at it, and Discord's server refuses the reaction without it.*
 - *The owner and administrators count as not silenced, as in the permission computation. The
   official client's reply and reaction checks read the member's timeout alone.*
+- *`reply` is false for a message Discord refused a reply to because it was deleted (the core
+  marks it deleted before the gateway's delete arrives). The official client doesn't remember
+  the refusal and offers Reply until its copy of the message goes.*
 - *`view_thread` doesn't wait for the message's "has a thread" flag: a thread the store knows
   under the message's ID is enough, so Create Thread and View Thread never both miss while the
   message's update is on its way.*
@@ -107,11 +110,24 @@ original is loaded, the official client draws that row as the original message (
 time and content) with a "Jump" button that opens the original where it lives, in the parent
 channel, and gives the row itself no hover bar, no menu, no click of its own, no reactions and
 no thread box (module 875282). A starter whose original isn't loaded is a header and a system
-line, with nothing to offer either. So the row offers only Jump, which comes with the list's
-jumps into another channel. Asked with the thread's ID and the row's, `Store::message_actions`
-answers nothing, `mark_unread` included (no Option-click either), and `Store::reactions` is
-empty, whether the original is loaded, loading, gone or failed; `Store::message_actions_of`
-answers nothing for a type-21 message too.
+line, with nothing to offer either. So the row offers only Jump. Asked with the thread's ID and
+the row's, `Store::message_actions` answers nothing, `mark_unread` included (no Option-click
+either), and `Store::reactions` is empty, whether the original is loaded, loading, gone or
+failed; `Store::message_actions_of` answers nothing for a type-21 message too.
+
+**Jump** is a small button at the row's top right, its right edge where the hover bar's is on
+other rows, on the name's line, shown while the pointer is on the row, with the pointing hand
+([cursors.md](cursors.md)). Its click opens the original in the parent channel: the parent's
+open list, usually the one beside the thread, jumps to it and flashes it as the list's other
+jumps do ([message-list.md](message-list.md#the-flash)); from a thread in full view the parent
+opens, with the thread beside it, and jumps once its list is open. Only a loaded starter has it.
+- *Akari: the official client's stylesheet for it isn't in the copy read (build 686755 lacks
+  the message sheet of chunk 524434; the component gives the button the `jump` class and the
+  body-xs/medium text, 12 on 16, and puts it before the row in a wrapper of its own). Where it
+  sits and that it shows only under the pointer follow the official client's Jump over the
+  inbox's messages, built the same way (module 713024, its sheet: 8 from the top and the right,
+  hidden until the message is hovered or focused), and the pins popout's. Its look is the hover
+  bar's: the bar's surface, border and shadow, lit under the pointer as the bar is.*
 
 `Store::shown_message(channel, row)` gives the channel and ID of the message a row shows: the
 original's for a starter row whose original is loaded, the row's own for every other. Requests
@@ -181,7 +197,7 @@ Each button shows only where `MessageActions` allows it. Without Shift:
 |---|---|---|---|
 | 1 | up to 3 quick reactions, then a separator | `react` | with reactions |
 | 2 | Add Reaction | `react` | with reactions |
-| 3 | Reply | `reply`, and not `edit` (others' messages, and the user's own that can't be edited) | with replies |
+| 3 | Reply | `reply`, and not `edit` (others' messages, and the user's own that can't be edited) | yes: starts a reply ([replies.md](replies.md)); Shift at the click starts it without the ping |
 | 4 | Edit | `edit` | with editing |
 | 5 | Forward | | left out |
 | 6 | Create Thread | `create_thread` | yes |
@@ -199,7 +215,7 @@ With **Shift held**, the bar changes at once, the pointer still, and back when S
 | 4 | Mark Unread | `mark_unread` | yes |
 | 5 | Bookmark Message | | left out |
 | 6 | Pin Message or Unpin Message | `pin`, `unpin`; no question asked | with pins |
-| 7 | Reply | `reply` and `edit`: the user's own editable message; the reply starts without the ping | with replies |
+| 7 | Reply | `reply` and `edit`: the user's own editable message; the reply starts without the ping | yes |
 | 8 | Add Reaction, Reply, Edit, Create Thread, View Thread | as without Shift; no quick reactions | as above |
 | 9 | Delete | `delete`; no question asked | with deleting |
 | 10 | More | only where Delete isn't | yes |
@@ -227,7 +243,7 @@ client's order, with what Akari has in bold:
 | Group | Items |
 |---|---|
 | Reactions | Add Reaction, View Reactions |
-| Writing | Edit Message, Reply, Forward, **Create Thread**, ***View Thread*** |
+| Writing | Edit Message, **Reply**, Forward, **Create Thread**, ***View Thread*** |
 | The message | **Copy Text** (a message with text), Pin Message or Unpin Message, **Resend message** (a failed send), **Mark Unread**, **Copy Message Link** |
 | Removing | Remove Reactions, Remove All Reactions, **Delete Message** (red; today a failed send's only) |
 | Developer | Copy Message ID (developer mode) |
@@ -258,17 +274,19 @@ keeps the channel unread while it stays open are in
 - An Option-click counts anywhere in the message's box: on its text, a link or an emoji too,
   which then aren't followed or opened, and no text is selected. From the code read: the
   official client's row handler takes every Alt+click and stops the click's default.
-- *Akari: not on the row's buttons (media, a thread's box, Retry and Delete, the hover bar),
-  which keep their click, and only with Option alone. Where the message can't be marked
-  (an archived, locked thread, a message still sending) the click isn't taken: it is an
-  ordinary click with Option held. A click that is taken takes its drag and its release too.*
+- *Akari: not on the row's buttons (media, a thread's box, Retry and Delete, the hover bar, the
+  text and the spine of a reply's line), which keep their click, and only with Option alone.
+  Where the message can't be marked (an archived, locked thread, a message still sending) the
+  click isn't taken: it is an ordinary click with Option held. A click that is taken takes its
+  drag and its release too.*
 - A thread's starter row has neither the item nor the Option-click: the official client gives it
   no menu and no click of its own ([A thread's starter row](#a-threads-starter-row)).
 - The open list's new messages line goes over the chosen message, the user's own too, and
   the channel isn't read again while it stays open: leaving it (another channel, the split
-  closed), marking it read (Escape) or writing there ends that. Scrolling, another window, the
-  Mac asleep or a lost connection don't: the channel is still open. Coming back to a channel
-  that was left reads it as always.
+  closed), marking it read (Escape) or writing there ends that. With a reply pending the first
+  Escape only cancels the reply ([replies.md](replies.md#escape)); the next one marks read.
+  Scrolling, another window, the Mac asleep or a lost connection don't: the channel is still
+  open. Coming back to a channel that was left reads it as always.
 - *Akari: the badge and the new messages line change at the click; the official client waits for
   Discord's answer. If Discord refuses, they go back and one alert says so ("Couldn't Mark as
   Unread"). A mark that something later replaced before it counted (Escape right after, a
