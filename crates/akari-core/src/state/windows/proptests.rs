@@ -297,8 +297,9 @@ proptest! {
                             .map(|w| (w.stale_epoch, w.latest));
                         let page: Vec<model::Message> =
                             ids.iter().map(|id| wire_msg(*id, None)).collect();
-                        let (outcome, _) =
-                            windows.finish_load(ticket, page, &users, reached_end, &mut events);
+                        let outcome = windows
+                            .finish_load(ticket, page, &users, reached_end, &mut events)
+                            .outcome;
                         if let Some((epoch, pre_latest)) = pre_window
                             && ticket.stale_epoch != epoch
                             && (ticket.kind == LoadKind::Refresh

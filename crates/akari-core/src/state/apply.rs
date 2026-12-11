@@ -416,6 +416,8 @@ pub(crate) struct State {
     fetched_threads: HashSet<ChannelId>,
     // Each thread's newest message, for its box; never cached.
     latest: HashMap<ChannelId, Arc<Message>>,
+    // The user's own reactions whose requests are on their way.
+    reacting: Vec<reactions::OwnReaction>,
     // Threads messages brought before their guild was known.
     unplaced_threads: HashMap<ChannelId, model::Channel>,
     // Unjoined threads kept across the last READY that neither the gateway nor a request has
@@ -481,6 +483,7 @@ impl State {
             unavailable_threads: HashSet::new(),
             fetched_threads: HashSet::new(),
             latest: HashMap::new(),
+            reacting: Vec::new(),
             unplaced_threads: HashMap::new(),
             unconfirmed: HashSet::new(),
             older: HashMap::new(),
@@ -659,6 +662,7 @@ impl State {
         // READY's cursors are fresh.
         self.stale_cursors.clear();
         self.forget_post_counts();
+        self.forget_echoes();
         self.follow_ready();
         self.follow_ready_threads();
         self.place_waiting_threads(events);
@@ -1735,10 +1739,28 @@ impl State {
             .iter()
             .any(|message| message.id.get() == ticket.channel.get())
             && !dropped_refresh;
+        let wire_reactions = self.snapshot_wire_reactions(
+            ticket.channel,
+            page.iter()
+                .map(|message| (message.id, message.reactions.as_slice())),
+        );
         self.put_threads_of(&page, events);
-        let (outcome, deleted) =
+        let finished =
             self.windows
                 .finish_load(ticket, page, &self.entities.users, reached_end, events);
+        let outcome = finished.outcome;
+        let deleted = finished.deleted;
+        if outcome == PageOutcome::Applied
+            && !finished.dropped_refresh
+            && !wire_reactions.is_empty()
+        {
+            self.reconcile_reacting_after_load(
+                ticket.channel,
+                &wire_reactions,
+                &finished.took_reactions,
+                events,
+            );
+        }
         for id in deleted {
             self.delete_first_message(ticket.channel, id, events);
         }
@@ -1774,9 +1796,10 @@ impl State {
     pub(crate) fn fill_from_cache(
         &mut self,
         ticket: LoadTicket,
-        cached: CachedMessages,
+        mut cached: CachedMessages,
         events: &mut Vec<StoreEvent>,
     ) {
+        self.show_reacting_in_cache(ticket.channel, &mut cached.messages);
         self.windows.fill_from_cache(ticket, cached, events);
     }
 
@@ -2379,6 +2402,7 @@ mod reading;
 
 pub(crate) use browser::{OLDER_PAGE, OlderPage};
 pub(crate) use forum::{ForumUnreadsAsk, PageKey};
+pub(crate) use reactions::{OwnChange, ReactionAsk, Wanted};
 pub(crate) use reading::{Unread, UnreadNeeds};
 
 #[cfg(test)]

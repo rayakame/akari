@@ -480,9 +480,10 @@ impl Harness {
     ) -> (PageOutcome, Vec<String>) {
         let mut events = Vec::new();
         let page = ids.iter().map(|id| wire(*id)).collect();
-        let (outcome, _) =
-            self.windows
-                .finish_load(ticket, page, &self.users, ids.len() < limit, &mut events);
+        let outcome = self
+            .windows
+            .finish_load(ticket, page, &self.users, ids.len() < limit, &mut events)
+            .outcome;
         (outcome, describe(&events))
     }
 

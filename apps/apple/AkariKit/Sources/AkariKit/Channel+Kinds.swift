@@ -51,3 +51,19 @@ extension ChannelType {
         opensMessageList || opensForum
     }
 }
+
+extension Store {
+    // Discord sends no THREAD_DELETE when the user loses a private thread or its channel.
+    func canView(_ channel: Channel) -> Bool {
+        guard let permissions = permissions(channelId: channel.id) else {
+            return true
+        }
+        guard permissions.contains(.viewChannel) else {
+            return false
+        }
+        guard let info = channel.thread, info.private, !info.joined else {
+            return true
+        }
+        return permissions.contains(.manageThreads)
+    }
+}

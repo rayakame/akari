@@ -249,4 +249,19 @@ final class PostBarTests {
         store.update { $0.channels[id(13)]?.kind = .guildMedia }
         #expect(list().postStart?.isMedia == true)
     }
+
+    @Test
+    func unrelatedEventsSkipRereadingPostBarWhileFirstMessageReactionsStillUpdateIt() {
+        world()
+        let model = list()
+        store.log.forget()
+
+        model.apply(EventBatch([.messageReactionsChanged(channelId: id(99), messageId: id(500))]))
+        #expect(store.reads.isEmpty)
+
+        store.update { $0.reactions[id(41)] = [reaction("👍", 2, me: true)] }
+        model.apply(EventBatch([.messageReactionsChanged(channelId: id(41), messageId: id(41))]))
+        #expect(model.postBar?.reactions.map(\.name) == ["👍"])
+        #expect(model.postBar?.reactions.first?.count == 2)
+    }
 }

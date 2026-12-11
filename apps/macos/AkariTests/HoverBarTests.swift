@@ -15,6 +15,8 @@ final class BarList {
     let window: NSWindow
     let noon = berlinTime(2026, 10, 10, 12, 0)
     var shift = false
+    // Synthesized presses don't hold the mouse's button: a test says when it is down.
+    var buttonDown = false
     var popped: [(titles: [String], view: NSView, point: NSPoint, moreSelected: Bool)] = []
     private(set) var rows: [MessageListModel.Row] = []
 
@@ -44,6 +46,7 @@ final class BarList {
         window.contentView = controller.scrollView
         controller.actions = actions
         controller.modifiers = { [unowned self] in shift ? .shift : [] }
+        controller.leftButtonDown = { [unowned self] in buttonDown }
         controller.popUp = { [unowned self] menu, point, view in
             notifications.post(name: NSMenu.didBeginTrackingNotification, object: menu)
             popped.append(
@@ -405,7 +408,7 @@ struct HoverBarTests {
     /// A press AppKit tracks: `during` runs inside its loop, then the release comes where the
     /// press was in the window.
     func pressing(
-        _ button: HoverBarButton, at point: NSPoint, in list: BarList, during: @escaping @MainActor () -> Void
+        _ button: NSButton, at point: NSPoint, in list: BarList, during: @escaping @MainActor () -> Void
     ) throws {
         let place = list.table.convert(point, to: nil)
         let number = list.window.windowNumber
@@ -564,6 +567,152 @@ struct HoverBarTests {
         #expect(!pressed.underPointer, "the button has left the pointer with its row")
         #expect(acted.isEmpty, "pressed on 39, acted on \(acted)")
         #expect(list.hovered == [40], "then the hover is the pointer's again")
+    }
+
+    // A quick reaction is a button of a class of its own, with a press of its own.
+    @Test
+    func aQuickReactionsPressReactsToNoOtherMessageWhenTheRowsMoveBeforeItsRelease() throws {
+        let list = BarList(height: 300)
+        for raw: UInt64 in 1...41 {
+            list.actions.quick[raw] = [QuickReaction(emoji: .unicode("💯"), mine: false)]
+        }
+        list.show(Self.oneLiners(40, from: list.noon))
+        try settleEvents(in: list.window)
+        try list.hover(39)
+        let button = try #require(list.bar.quickButtons.first)
+        let frame = list.table.convert(button.bounds, from: button)
+        // The part of the button that lies over its own row.
+        let point = NSPoint(x: frame.midX, y: try list.box(of: 39).minY + 3)
+        list.move(to: point)
+        #expect(frame.contains(point) && button.isHovered)
+        func reacted() -> [UInt64] {
+            list.actions.calls.filter { $0.hasPrefix("react ") }
+                .compactMap { call in call.split(separator: " ").compactMap { UInt64($0) }.first }
+        }
+
+        list.actions.calls = []
+        try self.pressing(button, at: point, in: list) {}
+        #expect(reacted() == [39], "a press and its release, nothing between")
+
+        list.actions.calls = []
+        let seen = Held()
+        try self.pressing(button, at: point, in: list) {
+            list.show(Self.oneLiners(41, from: list.noon))
+            seen.lit = list.hovered
+            seen.offset = (try? list.box(of: 39)).map { list.bar.frame.minY - $0.minY }
+        }
+        let acted = reacted()
+        #expect(acted.allSatisfy { $0 == 39 }, "pressed on 39, reacted to \(acted)")
+        #expect(seen.lit == [39], "the pressed row keeps its bar until the release")
+        #expect(abs((seen.offset ?? 0) + 25) <= 0.5, "\(String(describing: seen.offset))")
+        #expect(list.hovered == [40], "then the hover is the pointer's again")
+        #expect(try list.barOwner() == 40)
+    }
+
+    // Join lines, but message 39 and those after 100, each with a 💯 and a thread's box.
+    static func joinLines(_ count: UInt64, from start: Date) -> [MessageListModel.Row] {
+        (1...count).map { raw in
+            guard raw == 39 || raw > 100 else {
+                return row(raw, by: author(1), at: start + Double(raw), kind: .userJoin)
+            }
+            return row(
+                raw, by: author(1), at: start + Double(raw), content: "one line", hasThread: true,
+                threadBox: ThreadBox(
+                    threadId: ChannelId(rawValue: 1000 + raw), name: "t\(raw)", link: "1 Message ›",
+                    bottom: .noRecentMessages, time: nil)
+            ).reacting(reactions(pill("💯", 2)))
+        }
+    }
+
+    // Join lines push the held row out of the list, then message 101 lands: the pressed row's cell
+    // is the only message cell the table has to give it.
+    static func land(in list: BarList) -> Bool {
+        list.show(joinLines(100, from: list.noon))
+        list.show(joinLines(101, from: list.noon))
+        return list.table.view(atColumn: 0, row: list.index(of: 101), makeIfNecessary: false) != nil
+    }
+
+    @Test
+    func aPillsPressTogglesNoOtherMessageWhenItsCellIsWantedForAnotherRow() throws {
+        let list = BarList(height: 300)
+        list.show(Self.joinLines(40, from: list.noon))
+        try settleEvents(in: list.window)
+        let cell = try #require(try list.cell(of: 39) as? MessageCell)
+        let pills = try #require(cell.reactions)
+        pills.layoutSubtreeIfNeeded()
+        let button = try #require(pills.pills.first)
+        let frame = list.table.convert(button.bounds, from: button)
+        let point = NSPoint(x: frame.midX, y: frame.midY)
+        list.move(to: point)
+        func toggled() -> [UInt64] {
+            list.actions.calls.filter { $0.hasPrefix("toggle ") }
+                .compactMap { call in call.split(separator: " ").compactMap { UInt64($0) }.first }
+        }
+        list.actions.calls = []
+        try self.pressing(button, at: point, in: list) {}
+        #expect(toggled() == [39], "a press and its release, nothing between")
+
+        list.actions.calls = []
+        var landed = false
+        var taken = false
+        #expect(!list.controller.monitored(try list.mouse(.leftMouseDown, [], at: point)))
+        list.buttonDown = true
+        try self.pressing(button, at: point, in: list) {
+            landed = Self.land(in: list)
+            taken = list.table.view(atColumn: 0, row: list.index(of: 101), makeIfNecessary: false) === cell
+        }
+        list.buttonDown = false
+        let acted = toggled()
+        #expect(landed, "message 101 shows")
+        #expect(!taken, "the pressed row's cell went to message 101 while the pill was down")
+        #expect(acted.allSatisfy { $0 == 39 }, "pressed on 39, toggled \(acted)")
+    }
+
+    enum RowButton: CaseIterable {
+        case add, threadBox
+    }
+
+    // A test can't hold these buttons' presses; the rule goes by the press the list's monitor sees.
+    @Test(arguments: RowButton.allCases)
+    func aCellUnderAPressedButtonGoesToNoOtherRow(_ pressed: RowButton) throws {
+        let list = BarList(height: 300)
+        list.show(Self.joinLines(40, from: list.noon))
+        try settleEvents(in: list.window)
+        let cell = try #require(try list.cell(of: 39) as? MessageCell)
+        cell.reactions?.layoutSubtreeIfNeeded()
+        let button: NSView =
+            switch pressed {
+            case .add: try #require(cell.reactions?.add)
+            case .threadBox: try #require(ThreadBoxViewTests.boxView(in: cell))
+            }
+        let frame = list.table.convert(button.bounds, from: button)
+        let point = NSPoint(x: frame.midX, y: frame.midY)
+        list.move(to: point)
+
+        #expect(!list.controller.monitored(try list.mouse(.leftMouseDown, [], at: point)))
+        list.buttonDown = true
+        #expect(Self.land(in: list), "message 101 shows")
+        let taken = list.table.view(atColumn: 0, row: list.index(of: 101), makeIfNecessary: false) === cell
+        #expect(!taken, "\(pressed): the pressed row's cell went to message 101 while the button was down")
+    }
+
+    @Test
+    func aCellIsReusedOnceItsButtonIsReleased() throws {
+        let list = BarList(height: 300)
+        list.show(Self.joinLines(40, from: list.noon))
+        try settleEvents(in: list.window)
+        let cell = try #require(try list.cell(of: 39) as? MessageCell)
+        cell.reactions?.layoutSubtreeIfNeeded()
+        let button = try #require(cell.reactions?.add)
+        let frame = list.table.convert(button.bounds, from: button)
+        let point = NSPoint(x: frame.midX, y: frame.midY)
+        list.move(to: point)
+
+        #expect(!list.controller.monitored(try list.mouse(.leftMouseDown, [], at: point)))
+        list.buttonDown = false
+        #expect(Self.land(in: list), "message 101 shows")
+        let reused = list.table.view(atColumn: 0, row: list.index(of: 101), makeIfNecessary: false) === cell
+        #expect(reused, "a released button's cell should be returned for reuse")
     }
 
     @Test
@@ -2113,5 +2262,110 @@ struct MessageBridgeTests {
         #expect(bridge.messageBar(for: message, shift: true).isEmpty)
         #expect(bridge.messageMenu(for: message).isEmpty)
         session.close()
+    }
+
+    // MARK: Reactions
+
+    struct Reacting {
+        let account: FormattedAccount
+        let session: SessionModel
+        let bridge: MessageListBridge
+        let link = MessageTableLink()
+
+        // Every message has one 👍 the user may take back, and the user may remove reactions.
+        @MainActor
+        init() throws {
+            account = FormattedAccount(contents: ["test"], readUpTo: 5)
+            account.formattedStore.reactable.withLock { $0 = true }
+            account.formattedStore.shownReactions.withLock { $0 = [reaction("👍", 1)] }
+            session = SessionScreenTests().formattedSession(account)
+            let list = try #require(session.messages)
+            bridge = MessageListBridge(
+                messages: list, link: link, links: LinkFollower(trusted: session.trustedLinks()),
+                go: { _ in }, markServerRead: {}, messageActions: session.messageActions(for: list) { _ in })
+        }
+
+        var calls: [String] { account.reactionCalls.withLock { $0 } }
+    }
+
+    let message = row(2, by: author(2, "Ray"), at: berlinTime(2026, 10, 10, 12, 0), content: "hello")
+
+    @Test
+    func theBridgeReactsFromWhereTheClickWas() async throws {
+        let reacting = try Reacting()
+        let bridge = reacting.bridge
+
+        bridge.toggleReaction(.unicode("🎉"), of: message, from: .contextMenu)
+        try await eventually { reacting.calls == ["react 🎉 from contextMenu"] }
+        let quick = try #require(bridge.quickReactions(for: message, shift: false, from: .contextMenu).first)
+        bridge.react(quick, on: message, from: .contextMenu)
+
+        try await eventually { reacting.calls.count == 2 }
+        #expect(reacting.calls.last == "react 💯 from contextMenu")
+        reacting.session.close()
+    }
+
+    @Test
+    func shiftTakesTheQuickReactionsAwayAndSkipsTheRemovalsQuestion() async throws {
+        let reacting = try Reacting()
+        let bridge = reacting.bridge
+        #expect(
+            bridge.quickReactions(for: message, shift: false, from: .hoverBar).map(\.name) == ["💯", "😆", "💖"])
+        #expect(bridge.quickReactions(for: message, shift: true, from: .hoverBar).isEmpty)
+        let removable = bridge.removableReactions(for: message)
+        #expect(removable.map(\.name) == ["👍"])
+
+        bridge.removeReactions(of: removable[0], on: message, shift: false)
+        #expect(reacting.session.messageConfirmation?.title == "Remove Reactions for Emoji")
+        reacting.session.answerMessageConfirmation(false)
+        bridge.removeReactions(of: removable[0], on: message, shift: true)
+
+        #expect(reacting.session.messageConfirmation == nil)
+        try await eventually { reacting.calls == ["remove 👍 of 2"] }
+        reacting.session.close()
+    }
+
+    @Test
+    func viewReactionsOpensTheSessionsWindow() throws {
+        let reacting = try Reacting()
+
+        reacting.bridge.viewReactions(of: message)
+
+        #expect(reacting.session.reactors?.messageId == message.message.id)
+        reacting.session.close()
+    }
+
+    // The list's controller asks the bridge; the model's names come back through it.
+    @Test
+    func aPillsNamesComeFromTheModelOnceThePointerRestedOnIt() async throws {
+        let reacting = try Reacting()
+        let list = BarList()
+        reacting.link.controller = list.controller
+        list.controller.actions = reacting.bridge
+        list.show([message.reacting(reactions(pill("👍")))])
+        let thumbs = try #require(try list.cell(of: 2) as? MessageCell).reactions?.pills.first
+        #expect(thumbs?.toolTip == "👍 reacted by 1 person")
+
+        reacting.bridge.reactionHovered(pill("👍"), on: message)
+
+        try await eventually { thumbs?.toolTip == "👍 reacted by Ann" }
+        #expect(reacting.calls == ["reactors 👍"])
+        reacting.session.close()
+    }
+
+    // The other list's wait began after this one's: once it asked, this one would have too.
+    @Test
+    func thePointerLeavingAPillEndsItsWait() async throws {
+        let left = try Reacting()
+        let other = try Reacting()
+
+        left.bridge.reactionHovered(pill("👍"), on: message)
+        left.bridge.reactionHovered(nil, on: nil)
+        other.bridge.reactionHovered(pill("👍"), on: message)
+
+        try await eventually { other.calls == ["reactors 👍"] }
+        #expect(left.calls.isEmpty)
+        left.session.close()
+        other.session.close()
     }
 }

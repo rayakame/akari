@@ -14,6 +14,24 @@ pub struct ReactionEmoji {
 }
 
 impl ReactionEmoji {
+    /// A Unicode emoji, as the string itself.
+    pub fn unicode(emoji: &str) -> Self {
+        Self {
+            id: None,
+            name: Some(emoji.into()),
+            animated: false,
+        }
+    }
+
+    /// A custom emoji; a deleted one may have lost its name.
+    pub fn custom(id: EmojiId, name: Option<&str>, animated: bool) -> Self {
+        Self {
+            id: Some(id),
+            name: name.map(Into::into),
+            animated,
+        }
+    }
+
     /// Whether both stand for the same reaction, as Discord tells them apart: custom emoji by
     /// ID alone, Unicode emoji by the exact string.
     pub fn same(&self, other: &Self) -> bool {
@@ -24,15 +42,23 @@ impl ReactionEmoji {
         }
     }
 
+    /// Whether this emoji can name a reaction: a custom emoji by ID, or a non-empty Unicode
+    /// string that is not a path dot-segment (`"."` or `".."`).
+    pub fn is_valid(&self) -> bool {
+        self.id.is_some()
+            || self
+                .name
+                .as_deref()
+                .is_some_and(|name| !name.is_empty() && name != "." && name != "..")
+    }
+
     pub(crate) fn from_wire(emoji: model::PartialEmoji) -> Option<Self> {
-        if emoji.id.is_none() && emoji.name.as_deref().is_none_or(str::is_empty) {
-            return None;
-        }
-        Some(Self {
+        let emoji = Self {
             id: emoji.id,
             name: emoji.name.map(String::into_boxed_str),
             animated: emoji.animated,
-        })
+        };
+        emoji.is_valid().then_some(emoji)
     }
 }
 
@@ -100,9 +126,29 @@ pub(crate) enum ReactionChange {
     },
     RemoveEmoji(ReactionEmoji),
     RemoveAll,
+    // The emoji as a dispatch has it, which may know a name the message's reaction lacks.
+    Named(ReactionEmoji),
 }
 
 impl ReactionChange {
+    /// Which of the user's own reactions this change affects: `Some(Some(emoji))` for one emoji,
+    /// `Some(None)` for all emoji on the message, and `None` when it cannot change own state.
+    pub(crate) fn own_scope(&self) -> Option<Option<&ReactionEmoji>> {
+        match self {
+            Self::Add {
+                emoji, mine: true, ..
+            }
+            | Self::Remove {
+                emoji, mine: true, ..
+            }
+            | Self::RemoveEmoji(emoji) => Some(Some(emoji)),
+            Self::RemoveAll => Some(None),
+            Self::Add { mine: false, .. } | Self::Remove { mine: false, .. } | Self::Named(_) => {
+                None
+            }
+        }
+    }
+
     // `None`: nothing changes.
     fn apply(&self, reactions: &[Reaction]) -> Option<Vec<Reaction>> {
         let find = |emoji: &ReactionEmoji| {
@@ -134,18 +180,25 @@ impl ReactionChange {
                 } else {
                     (known.normal, known.me)
                 };
-                if (*mine && me) || (*only_once && !mine && count > u32::from(me)) {
+                let named = known.emoji.name.is_none() && emoji.name.is_some();
+                let counted = !((*mine && me) || (*only_once && !mine && count > u32::from(me)));
+                if !counted && !named {
                     return None;
                 }
                 let mut next = reactions.to_vec();
                 let reaction = &mut next[index];
-                let (count, me) = if *burst {
-                    (&mut reaction.burst, &mut reaction.me_burst)
-                } else {
-                    (&mut reaction.normal, &mut reaction.me)
-                };
-                *count = count.saturating_add(1);
-                *me |= mine;
+                if named {
+                    reaction.emoji.name.clone_from(&emoji.name);
+                }
+                if counted {
+                    let (count, me) = if *burst {
+                        (&mut reaction.burst, &mut reaction.me_burst)
+                    } else {
+                        (&mut reaction.normal, &mut reaction.me)
+                    };
+                    *count = count.saturating_add(1);
+                    *me |= mine;
+                }
                 Some(next)
             }
             Self::Remove { emoji, burst, mine } => {
@@ -179,6 +232,15 @@ impl ReactionChange {
                 Some(next)
             }
             Self::RemoveAll => (!reactions.is_empty()).then(Vec::new),
+            Self::Named(emoji) => {
+                let index = find(emoji)?;
+                if reactions[index].emoji.name.is_some() || emoji.name.is_none() {
+                    return None;
+                }
+                let mut next = reactions.to_vec();
+                next[index].emoji.name.clone_from(&emoji.name);
+                Some(next)
+            }
         }
     }
 }
@@ -485,6 +547,54 @@ mod tests {
     }
 
     #[test]
+    fn a_dispatch_names_an_emoji_the_message_has_without_a_name() {
+        let nameless = |normal, me| Reaction {
+            emoji: custom(7, None),
+            normal,
+            burst: 0,
+            me,
+            me_burst: false,
+        };
+        let named = |normal, me| Reaction {
+            emoji: custom(7, Some("wave")),
+            ..nameless(normal, me)
+        };
+        let add = |name, mine| ReactionChange::Add {
+            emoji: custom(7, name),
+            burst: false,
+            mine,
+            only_once: false,
+        };
+
+        assert_eq!(
+            add(Some("wave"), false).apply(&[nameless(1, true)]),
+            Some(vec![named(2, true)])
+        );
+        assert_eq!(
+            add(Some("wave"), true).apply(&[nameless(1, true)]),
+            Some(vec![named(1, true)]),
+            "the echo of the user's own counts nothing"
+        );
+        assert_eq!(add(None, true).apply(&[nameless(1, true)]), None);
+        assert_eq!(
+            ReactionChange::Named(custom(7, Some("wave"))).apply(&[nameless(1, true)]),
+            Some(vec![named(1, true)])
+        );
+        assert_eq!(
+            ReactionChange::Named(custom(7, Some("renamed"))).apply(&[named(1, true)]),
+            None
+        );
+        assert_eq!(
+            ReactionChange::Named(custom(7, None)).apply(&[nameless(1, true)]),
+            None
+        );
+        assert_eq!(
+            ReactionChange::Named(custom(8, Some("wave"))).apply(&[nameless(1, true)]),
+            None
+        );
+    }
+
+    #[test]
     fn a_batch_that_nets_to_nothing_changes_nothing() {
         let author: model::User = serde_json::from_value(serde_json::json!({
             "id": "1", "username": "mira", "discriminator": "0", "avatar": null
@@ -540,5 +650,54 @@ mod tests {
             ]
         );
         assert_eq!(reactions(Vec::new()), None);
+    }
+
+    #[test]
+    fn own_scope_identifies_every_variant_that_affects_own_reactions() {
+        let wave = ReactionEmoji::unicode("👋");
+        assert_eq!(
+            ReactionChange::Add {
+                emoji: wave.clone(),
+                burst: false,
+                mine: true,
+                only_once: false,
+            }
+            .own_scope(),
+            Some(Some(&wave))
+        );
+        assert_eq!(
+            ReactionChange::Add {
+                emoji: wave.clone(),
+                burst: true,
+                mine: false,
+                only_once: false,
+            }
+            .own_scope(),
+            None
+        );
+        assert_eq!(
+            ReactionChange::Remove {
+                emoji: wave.clone(),
+                burst: false,
+                mine: true,
+            }
+            .own_scope(),
+            Some(Some(&wave))
+        );
+        assert_eq!(
+            ReactionChange::Remove {
+                emoji: wave.clone(),
+                burst: true,
+                mine: false,
+            }
+            .own_scope(),
+            None
+        );
+        assert_eq!(
+            ReactionChange::RemoveEmoji(wave.clone()).own_scope(),
+            Some(Some(&wave))
+        );
+        assert_eq!(ReactionChange::RemoveAll.own_scope(), Some(None));
+        assert_eq!(ReactionChange::Named(wave).own_scope(), None);
     }
 }

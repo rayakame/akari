@@ -29,6 +29,8 @@ struct EventBatch {
     var previewsChanged: Set<ChannelId> = []
     // Forums whose posts' new-message counts changed.
     var postCountsChanged: Set<ChannelId> = []
+    // Added or recovered from a guild outage (GUILD_CREATE).
+    var addedGuilds: Set<GuildId> = []
     // Left or deleted, not down for an outage.
     var removedGuilds: Set<GuildId> = []
     // Down for an outage, even if recovered in the same batch: core dropped their windows and holds.
@@ -70,6 +72,7 @@ struct EventBatch {
             case .guildAdded(let guild):
                 guildsChanged.insert(guild)
                 guildListChanged = true
+                addedGuilds.insert(guild)
             case .guildUnavailable(let guild):
                 guildsChanged.insert(guild)
                 guildListChanged = true
