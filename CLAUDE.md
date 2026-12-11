@@ -318,6 +318,10 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
+# CI's run of the same tests: nextest (process per test, JUnit) with coverage. Needs cargo-nextest,
+# cargo-llvm-cov and `rustup component add llvm-tools`; .config/nextest.toml has the ci profile.
+NEXTEST_PROFILE=ci cargo llvm-cov nextest --workspace --lcov --output-path lcov.info
+
 # Cross-target checks (CI runs them; rust-toolchain.toml installs the targets).
 # Locally, the iOS check needs the iOS SDK (full Xcode) once crates compile C code.
 # cargo-ndk always needs an Android NDK: ANDROID_NDK_HOME or Android Studio's SDK.
