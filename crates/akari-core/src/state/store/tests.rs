@@ -1573,7 +1573,7 @@ const MODERATORS: u64 = 500_000_000_000_000_002;
 fn mentioning(edit: impl FnOnce(&mut model::Message)) -> Message {
     let mut wire = message_template();
     edit(&mut wire);
-    Message::from_wire(wire, &mut |user| Arc::new(User::from_wire(user)))
+    Message::from_wire(wire.into(), &mut |user| Arc::new(User::from_wire(user)))
 }
 
 fn mentioning_nobody(edit: impl FnOnce(&mut model::Message)) -> Message {

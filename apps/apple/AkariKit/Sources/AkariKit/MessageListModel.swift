@@ -65,6 +65,8 @@ public final class MessageListModel {
             case loaded(Message)
             /// Deleted, or the user can't read it.
             case unavailable
+            /// The fetch failed; the thread's next page asks again. Draws as `unavailable`.
+            case failed
         }
 
         public static let unavailableStarter =
@@ -120,13 +122,13 @@ public final class MessageListModel {
 
         /// What the row says when it draws as a system message.
         public var notice: String? {
-            starter == .unavailable
+            starter == .unavailable || starter == .failed
                 ? Self.unavailableStarter : shown.notice(in: noticeContext)
         }
 
         /// `notice` in parts; an unavailable thread isn't linked.
         public var noticeParts: [Message.NoticePart]? {
-            if starter == .unavailable {
+            if starter == .unavailable || starter == .failed {
                 return [.text(Self.unavailableStarter)]
             }
             return shown.noticeParts(in: noticeContext)?.map { part in
@@ -202,6 +204,8 @@ public final class MessageListModel {
     public let composer: ComposerModel
     /// What a click on a reaction does, and the names in a pill's tooltip.
     public let reactions: ReactionsModel
+    /// The user's edit of one of their messages here, in its row's place.
+    public let editor: EditModel
     /// The message the pending reply answers: its row is tinted meanwhile.
     public var replyingTo: MessageId? { composer.reply?.messageId }
     /// The last finished load; changes with the rows it brought.
@@ -333,6 +337,7 @@ public final class MessageListModel {
         composer = ComposerModel(
             channelId: channelId, account: account, store: store, drafts: drafts)
         reactions = ReactionsModel(store: store, account: account)
+        editor = EditModel(channelId: channelId, account: account, store: store, drafts: drafts)
         readStoredPosition()
         readOwner()
         readHiddenDownloads()
@@ -347,6 +352,13 @@ public final class MessageListModel {
         composer.onSend = { [weak self] in
             self?.endNewMessagesLine()
         }
+        editor.row = { [weak self] message in
+            self?.rows.first { $0.message.id == message }
+        }
+        editor.rows = { [weak self] in self?.rows ?? [] }
+        editor.lost = { [weak self] message in self?.lost(message) ?? false }
+        editor.ended = { [weak composer] in composer?.requestFocus() }
+        editor.opened()
         drafts.readRefusals(in: channelId) { [weak self] pending in
             if let pending {
                 self?.reread([pending])
@@ -398,14 +410,32 @@ public final class MessageListModel {
         await load(.latest)
     }
 
-    /// Escape: cancels a pending reply and does nothing else; without one it marks the channel
-    /// read, ends the new messages line, and loads the present when the list shows older
-    /// messages. Scrolling to the bottom is the view's part.
-    public func escape() async {
+    /// Ends an open edit, else cancels a pending reply; false when neither was open.
+    @discardableResult
+    public func cancelPendingInput(returnsFocus: Bool = true) -> Bool {
+        if editor.editing != nil {
+            editor.cancel(returnsFocus: returnsFocus)
+            return true
+        }
         if composer.reply != nil {
             composer.cancelReply()
-            return
+            return true
         }
+        return false
+    }
+
+    /// Escape: ends an open edit, else cancels a pending reply, and does nothing else; without
+    /// either it is `escapeToPresent()`.
+    public func escape() async {
+        if !cancelPendingInput() {
+            await escapeToPresent()
+        }
+    }
+
+    /// Escape once the key found no edit and no pending reply to end: marks the channel read,
+    /// ends the new messages line, and loads the present when the list shows older messages; an
+    /// edit that opens before this runs stays. Scrolling to the bottom is the view's part.
+    public func escapeToPresent() async {
         jumpOnOpen = nil
         account.markRead(channelId: channelId)
         endNewMessagesLine()
@@ -413,6 +443,41 @@ public final class MessageListModel {
         if !atPresent || store.window(channelId: channelId)?.latest == false {
             await load(.latest)
         }
+    }
+
+    // Deleted, also where nothing said so: a window evicted meanwhile, a delete while offline.
+    private func lost(_ message: MessageId) -> Bool {
+        // Stale rows, the disk's among them, may predate the message; their refresh tells.
+        guard !isStale else {
+            return false
+        }
+        let sent = rows.filter { $0.message.delivery == .sent }
+        guard let first = sent.first?.message.id, let last = sent.last?.message.id else {
+            return reachedOldest && atPresent
+        }
+        return (reachedOldest || first <= message) && (atPresent || message <= last)
+            && !rows.contains { $0.message.id == message }
+    }
+
+    /// Up arrow in an empty composer: edits the newest loaded message the user may edit, wherever
+    /// the list is; `false` when there is none.
+    @discardableResult public func editNewest() -> Bool {
+        guard let newest = store.newestEditableMessage(channelId: channelId) else {
+            return false
+        }
+        // The core may have a newer message than the rows until its batch arrives.
+        guard
+            let row = rows.last(where: { $0.starter == nil && $0.message.id == newest })
+                ?? rows.last(where: {
+                    $0.starter == nil && $0.message.delivery == .sent
+                        && $0.message.author.id == userId
+                        && store.messageActions(channelId: channelId, messageId: $0.message.id).edit
+                })
+        else {
+            return false
+        }
+        editor.start(row)
+        return editor.editing?.messageId == row.message.id
     }
 
     /// The unread bar and Shift+Page Up, when there is a line: loads the messages around the read
@@ -843,6 +908,7 @@ public final class MessageListModel {
         }
         let composerState = (composer.canSend, composer.locked)
         composer.apply(batch)
+        editor.apply(batch)
         if let target = composer.reply?.messageId,
             everyRow || updated.contains(target)
                 || batch.replyTargetsChanged[channelId]?.contains(target) == true
@@ -1003,6 +1069,11 @@ public final class MessageListModel {
             // An around page replaces the window and names none of the rows it brings again.
             let replaced = [.around, .aroundMessage].contains(kind) && report?.outcome == .applied
             reload(rereading: replaced ? Set(rows.map(\.message.id)) : [])
+            // A page that changed nothing in the core's window comes with no batch at all; a list
+            // the user left has no say over the channel's edit, which a newer list may hold.
+            if !retired {
+                editor.loaded()
+            }
             let read = reading.duration(to: .now)
             // A live message that arrived meanwhile is new too, but below an older page.
             let page = rows.map(\.id).filter { id in
@@ -1323,6 +1394,7 @@ public final class MessageListModel {
         case .loaded(let original)?: .loaded(original)
         case .loading?: .loading
         case .unavailable?, nil: .unavailable
+        case .failed?: .failed
         }
     }
 

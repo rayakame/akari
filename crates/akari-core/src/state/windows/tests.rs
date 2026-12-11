@@ -38,7 +38,7 @@ fn wire(id: u64) -> model::Message {
 }
 
 fn stored(id: u64) -> Arc<Message> {
-    Arc::new(Message::from_wire(wire(id), &mut |user| {
+    Arc::new(Message::from_wire(wire(id).into(), &mut |user| {
         Arc::new(User::from_wire(user))
     }))
 }
@@ -131,7 +131,7 @@ impl Harness {
 
     fn live(&mut self, message: model::Message) -> Vec<String> {
         let mut events = Vec::new();
-        self.windows.live(message, &self.users, &mut events);
+        self.windows.live(message.into(), &self.users, &mut events);
         describe(&events)
     }
 
@@ -479,7 +479,7 @@ impl Harness {
         limit: usize,
     ) -> (PageOutcome, Vec<String>) {
         let mut events = Vec::new();
-        let page = ids.iter().map(|id| wire(*id)).collect();
+        let page = ids.iter().map(|id| wire(*id).into()).collect();
         let outcome = self
             .windows
             .finish_load(ticket, page, &self.users, ids.len() < limit, &mut events)
@@ -487,8 +487,8 @@ impl Harness {
         (outcome, describe(&events))
     }
 
-    fn loading(&self) -> u32 {
-        self.windows.windows[&channel(CH)].loading
+    fn loading(&self) -> usize {
+        self.windows.windows[&channel(CH)].reading.len()
     }
 
     fn edited_finish(
@@ -499,6 +499,7 @@ impl Harness {
     ) -> Vec<String> {
         let mut events = Vec::new();
         let reached_end = page.len() < limit;
+        let page = page.into_iter().map(Into::into).collect();
         self.windows
             .finish_load(ticket, page, &self.users, reached_end, &mut events);
         describe(&events)
@@ -990,7 +991,7 @@ impl Harness {
         self.windows.confirm(
             channel(CH),
             Snowflake::new(pending_id),
-            message,
+            message.into(),
             &self.users,
             &mut events,
         );
@@ -1263,7 +1264,7 @@ fn a_refresh_with_a_sent_message_keeps_the_pages_newer_copy_of_it() {
     let ticket = harness.begin(LoadKind::Refresh).unwrap();
     harness.confirm(500, echo(12, 500));
 
-    let page = vec![wire(11), edited_wire(12), wire(13)];
+    let page = vec![wire(11).into(), edited_wire(12).into(), wire(13).into()];
     harness
         .windows
         .finish_load(ticket, page, &no_users(), false, &mut Vec::new());
@@ -2225,7 +2226,7 @@ fn stale_updates_never_revert_an_edited_message_in_window_held_or_page_replay() 
     );
     harness.windows.finish_load(
         ticket,
-        vec![edited_wire(1, "fresh", later)],
+        vec![edited_wire(1, "fresh", later).into()],
         &no_users(),
         true,
         &mut events,
@@ -2273,7 +2274,7 @@ fn stale_updates_never_revert_an_edited_message_in_window_held_or_page_replay() 
     );
     harness.windows.finish_load(
         refresh,
-        vec![edited_wire(1, "fresh", later)],
+        vec![edited_wire(1, "fresh", later).into()],
         &no_users(),
         true,
         &mut events,
@@ -2408,13 +2409,15 @@ fn evicting_oldest_held_messages_prunes_evicted_ids_from_sent() {
 
     harness
         .windows
-        .live(echo(10, 500), &HashMap::new(), &mut events);
+        .live(echo(10, 500).into(), &HashMap::new(), &mut events);
     let window = &harness.windows.windows[&channel(CH)];
     assert!(Window::position(&window.held, Snowflake::new(10)).is_ok());
     assert_eq!(window.sent, vec![Snowflake::new(10)]);
 
     for id in 11..=14 {
-        harness.windows.live(wire(id), &HashMap::new(), &mut events);
+        harness
+            .windows
+            .live(wire(id).into(), &HashMap::new(), &mut events);
     }
 
     let window = &harness.windows.windows[&channel(CH)];

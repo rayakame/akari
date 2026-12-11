@@ -106,6 +106,11 @@ impl Store {
             });
         Message {
             replied_to,
+            edit: self
+                .core
+                .message_edit(message.channel_id, message.id)
+                .map(Into::into),
+            deleting: self.core.deleting(message.channel_id, message.id),
             ..Message::new(
                 message,
                 formatted,
@@ -464,6 +469,12 @@ impl Store {
         self.core.message_actions(channel_id, message_id).into()
     }
 
+    /// The message Up arrow in an empty composer edits: the newest loaded one whose
+    /// `MessageActions.edit` is true, wherever the list is. `None` when there is none.
+    pub fn newest_editable_message(&self, channel_id: ChannelId) -> Option<MessageId> {
+        self.core.newest_editable_message(channel_id)
+    }
+
     /// What Copy Message Link copies for a row: `https://discord.com/channels/{guild}/{channel}/
     /// {message}`, `@me` outside a guild.
     pub fn message_link(&self, channel_id: ChannelId, message_id: MessageId) -> String {
@@ -592,6 +603,7 @@ impl Store {
             }
             state::StarterMessage::Loading => StarterMessage::Loading,
             state::StarterMessage::Unavailable => StarterMessage::Unavailable,
+            state::StarterMessage::Failed => StarterMessage::Failed,
         })
     }
 

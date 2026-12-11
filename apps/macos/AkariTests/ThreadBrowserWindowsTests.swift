@@ -462,6 +462,35 @@ final class ThreadBrowserWindowsTests {
         #expect(otherPanel.isVisible)
     }
 
+    // Set up as SessionView hosts the delete question, which stays through a lost key.
+    @Test
+    func aDeleteQuestionOverTheBrowserKeepsItOpenUntilTheKeyGoesElsewhere() async throws {
+        try await opened(.modal)
+        let browser = try #require(self.panel)
+        let question = ChildWindows(keyable: true)
+        question.closesOnDeactivate = false
+        question.restoresFocus = true
+        question.focus = WindowFocus(
+            makeKey: { [weak self] in self?.keyed.append($0) }, keyWindow: { [weak self] in self?.keyed.last })
+        question.show(
+            AnyView(Color.clear),
+            at: NSRect(x: window.frame.midX - 100, y: window.frame.midY - 50, width: 200, height: 100),
+            in: window, dimmed: true)
+        let asked = try #require(question.panel)
+        takeKey(asked)
+        await nextTurn()
+        #expect(session.threadBrowser != nil, "the question is the browser's own")
+        #expect(self.panel === browser && browser.isVisible)
+
+        question.tearDown(refocus: true)
+        let key = try #require(keyed.last)
+        takeKey(key)
+        await nextTurn()
+
+        #expect(key !== asked)
+        #expect((session.threadBrowser != nil) == (key === browser), "open only with the key")
+    }
+
     // However the browser closes, its windows go with it.
     @Test(arguments: Closing.allCases)
     func everyWayOfClosingLeavesNoWindowBehind(_ closing: Closing) async throws {

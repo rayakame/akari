@@ -19,7 +19,7 @@ fn cross_for(id: u64) -> Option<u64> {
     id.is_multiple_of(3).then_some(100 + (id % 5))
 }
 
-fn wire_msg(id: u64, edited_sec: Option<u8>) -> model::Message {
+fn wire_msg_with_nonce(id: u64, edited_sec: Option<u8>, nonce: Option<u64>) -> model::Message {
     let cross_target = cross_for(id);
     let mut value = json!({
         "id": id.to_string(),
@@ -32,6 +32,9 @@ fn wire_msg(id: u64, edited_sec: Option<u8>) -> model::Message {
         "embeds": [],
         "mentions": [],
     });
+    if let Some(nonce) = nonce {
+        value["nonce"] = nonce.to_string().into();
+    }
     if let Some(sec) = edited_sec {
         value["edited_timestamp"] = format!("2026-01-01T00:00:{sec:02}+00:00").into();
         value["content"] = format!("m{id}-e{sec}").into();
@@ -57,6 +60,22 @@ fn wire_msg(id: u64, edited_sec: Option<u8>) -> model::Message {
     serde_json::from_str(&value.to_string()).expect("wire message fixture")
 }
 
+fn wire_msg(id: u64, edited_sec: Option<u8>) -> model::Message {
+    wire_msg_with_nonce(id, edited_sec, None)
+}
+
+fn pending_msg(nonce: u64) -> Arc<Message> {
+    let author: model::User =
+        serde_json::from_str(r#"{"id":"10","username":"alice","discriminator":"0"}"#).unwrap();
+    Arc::new(Message::pending(
+        MessageId::new(nonce),
+        ch(CH),
+        Arc::new(User::from_wire(author)),
+        format!("p{nonce}"),
+        0,
+    ))
+}
+
 fn wire_update(id: u64, edited_sec: Option<u8>) -> MessageUpdate {
     let mut value = json!({
         "id": id.to_string(),
@@ -73,7 +92,7 @@ fn wire_update(id: u64, edited_sec: Option<u8>) -> MessageUpdate {
 fn stored_msg(id: u64) -> Arc<Message> {
     let mut wire = wire_msg(id, None);
     wire.referenced_message.take();
-    Arc::new(Message::from_wire(wire, &mut |u| {
+    Arc::new(Message::from_wire(wire.into(), &mut |u| {
         Arc::new(User::from_wire(u))
     }))
 }
@@ -96,6 +115,11 @@ enum Op {
     },
     Live {
         id: u64,
+    },
+    QueueOutbox,
+    DeliverSent {
+        id: u64,
+        nonce_idx: usize,
     },
     Update {
         id: u64,
@@ -143,6 +167,9 @@ fn op_strategy() -> impl Strategy<Value = Op> {
             ids,
         }),
         4 => (1u64..=16).prop_map(|id| Op::Live { id }),
+        2 => Just(Op::QueueOutbox),
+        2 => (1u64..=16, any::<usize>())
+            .prop_map(|(id, nonce_idx)| Op::DeliverSent { id, nonce_idx }),
         2 => (1u64..=16, prop::option::of(1u8..=59))
             .prop_map(|(id, edited_sec)| Op::Update { id, edited_sec }),
         3 => (1u64..=16).prop_map(Op::Delete),
@@ -170,34 +197,57 @@ fn assert_invariants(windows: &Windows, in_flight: &[LoadTicket], prev_epoch: &m
             assert!(pair[0].id < pair[1].id, "window.held not strictly sorted");
         }
 
-        // Held buffer invariant.
+        // Held buffer and sent-while-holding invariants.
         if !window.holds_live() {
             assert!(
                 window.held.is_empty(),
                 "non-holding window must not retain held messages"
             );
+            assert!(
+                window.sent.is_empty(),
+                "non-holding window must not retain sent IDs"
+            );
             assert!(window.held_deleted.is_none());
             assert!(window.held_dropped.is_none());
         }
+        assert!(
+            window
+                .sent
+                .iter()
+                .all(|id| Window::position(&window.held, *id).is_ok()),
+            "window.sent must only reference messages currently in window.held"
+        );
 
         // Missed buffer and load counters match in-flight tickets of the current generation.
-        if window.loading == 0 {
+        if windows.oldest_read().is_none() {
             assert!(
-                window.missed.is_empty(),
-                "idle window must not retain missed events"
+                windows.missed.is_empty(),
+                "idle windows must not retain missed events"
             );
         }
-        assert!(window.holding <= window.loading);
+        for &(number, ..) in &windows.missed {
+            assert!(number <= windows.misses);
+        }
+        assert!(window.holding as usize <= window.reading.len());
         let expected_loading = in_flight
             .iter()
             .filter(|t| t.generation == window.generation)
-            .count() as u32;
+            .count();
         let expected_holding = in_flight
             .iter()
             .filter(|t| t.generation == window.generation && t.holds)
             .count() as u32;
-        assert_eq!(window.loading, expected_loading);
+        assert_eq!(window.reading.len(), expected_loading);
         assert_eq!(window.holding, expected_holding);
+        for ticket in in_flight
+            .iter()
+            .filter(|t| t.generation == window.generation)
+        {
+            assert!(
+                window.reading.contains(&ticket.missed),
+                "in-flight ticket's missed cursor missing from window.reading"
+            );
+        }
 
         // Fresh windows must clear from_disk, and existing windows keep viewed_at > 0.
         if !window.stale {
@@ -241,7 +291,7 @@ fn assert_invariants(windows: &Windows, in_flight: &[LoadTicket], prev_epoch: &m
     // Cacheable windows must always satisfy freshness, loaded, and timestamp invariants.
     for (cached_ch, cached) in windows.cache_windows(LIMIT) {
         let w = &windows.windows[&cached_ch];
-        assert!(w.filled && w.loading == 0 && w.latest && !w.stale);
+        assert!(w.filled && !w.loading() && w.latest && !w.stale);
         assert!(cached.viewed_at > 0);
     }
 }
@@ -261,6 +311,8 @@ proptest! {
         });
         let users: HashMap<UserId, Arc<User>> = HashMap::new();
         let mut in_flight: Vec<LoadTicket> = Vec::new();
+        let mut nonces: Vec<u64> = Vec::new();
+        let mut next_nonce: u64 = 10_000;
         let mut placing: u64 = 0;
         let mut prev_epoch: Option<u64> = None;
 
@@ -295,8 +347,8 @@ proptest! {
                             .get(&ch(CH))
                             .filter(|w| w.generation == ticket.generation)
                             .map(|w| (w.stale_epoch, w.latest));
-                        let page: Vec<model::Message> =
-                            ids.iter().map(|id| wire_msg(*id, None)).collect();
+                        let page: Vec<Admitted> =
+                            ids.iter().map(|id| wire_msg(*id, None).into()).collect();
                         let outcome = windows
                             .finish_load(ticket, page, &users, reached_end, &mut events)
                             .outcome;
@@ -329,7 +381,24 @@ proptest! {
                     }
                 }
                 Op::Live { id } => {
-                    windows.live(wire_msg(id, None), &users, &mut events);
+                    windows.live(wire_msg(id, None).into(), &users, &mut events);
+                }
+                Op::QueueOutbox => {
+                    next_nonce += 1;
+                    let nonce = next_nonce;
+                    if windows.queue(ch(CH), pending_msg(nonce), None, &mut events) {
+                        nonces.push(nonce);
+                    }
+                }
+                Op::DeliverSent { id, nonce_idx } => {
+                    if !nonces.is_empty() {
+                        let nonce = nonces.remove(nonce_idx % nonces.len());
+                        windows.live(
+                            wire_msg_with_nonce(id, None, Some(nonce)).into(),
+                            &users,
+                            &mut events,
+                        );
+                    }
                 }
                 Op::Update { id, edited_sec } => {
                     windows.update(&wire_update(id, edited_sec), &users, &mut events);
@@ -355,7 +424,9 @@ proptest! {
                 }
                 Op::DropChannel => {
                     windows.drop_channel(ch(CH));
-                    prev_epoch = None;
+                    if !windows.windows.contains_key(&ch(CH)) {
+                        prev_epoch = None;
+                    }
                 }
             }
             assert_invariants(&windows, &in_flight, &mut prev_epoch);

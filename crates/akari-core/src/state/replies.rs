@@ -2,12 +2,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::convert::Intern;
+use super::edits::Admitted;
 use super::events::StoreEvent;
 use super::types::{Message, User};
 use crate::gateway::MessageUpdate;
-use crate::model::{
-    self, ChannelId, MessageId, MessageReferenceType, MessageType, Timestamp, UserId,
-};
+use crate::model::{ChannelId, MessageId, MessageReferenceType, MessageType, Timestamp, UserId};
 
 // The official client's ReferencedMessageStore keeps this many per channel.
 const LIMIT: usize = 100;
@@ -76,7 +75,8 @@ impl ReplyPreview {
         }
     }
 
-    pub(crate) fn from_wire(message: model::Message, intern: Intern<'_>) -> Self {
+    pub(crate) fn from_wire(message: Admitted, intern: Intern<'_>) -> Self {
+        let message = message.into_inner();
         Self {
             kind: message.kind,
             author: intern(message.author),
@@ -93,7 +93,7 @@ impl ReplyPreview {
         }
     }
 
-    fn patch(&self, update: &MessageUpdate, intern: Intern<'_>) -> Self {
+    pub(crate) fn patch(&self, update: &MessageUpdate, intern: Intern<'_>) -> Self {
         let mut next = self.clone();
         next.kind = update.kind.unwrap_or(next.kind);
         if let Some(author) = &update.author {

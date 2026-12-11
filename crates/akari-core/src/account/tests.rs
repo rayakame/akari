@@ -2867,7 +2867,7 @@ mod cache {
             .map(|id| {
                 let wire: crate::model::Message =
                     serde_json::from_str(&message(0, id)["d"].to_string()).unwrap();
-                Arc::new(Message::from_wire(wire, &mut |user| {
+                Arc::new(Message::from_wire(wire.into(), &mut |user| {
                     Arc::new(crate::state::User::from_wire(user))
                 }))
             })
@@ -3972,7 +3972,7 @@ mod cache {
 
     // READY's thread under #general, which started from #general's message of the same ID.
     #[tokio::test]
-    async fn a_cached_starter_is_unavailable_when_its_page_fails() {
+    async fn a_cached_starter_whose_page_fails_reads_failed() {
         use wiremock::matchers::path;
 
         const THREAD: u64 = 300_000_000_000_000_020;
@@ -3989,7 +3989,7 @@ mod cache {
             "guild_id": "200000000000000001",
         });
         let wire: crate::model::Message = serde_json::from_str(&wire.to_string()).unwrap();
-        let starter = Arc::new(Message::from_wire(wire, &mut |user| {
+        let starter = Arc::new(Message::from_wire(wire.into(), &mut |user| {
             Arc::new(crate::state::User::from_wire(user))
         }));
         CacheThread::start(dir.file(OWNER), UserId::new(OWNER))
@@ -4022,7 +4022,7 @@ mod cache {
         assert!(loaded.is_err());
         assert!(matches!(
             account.store().starter_message(thread),
-            Some(crate::state::StarterMessage::Unavailable)
+            Some(crate::state::StarterMessage::Failed)
         ));
         let requests = server.received_requests().await.unwrap();
         assert!(
@@ -4311,6 +4311,7 @@ mod preparer {
     }
 }
 
+mod edits;
 mod expressions;
 mod forum_posts;
 mod forum_unreads;

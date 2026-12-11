@@ -33,6 +33,9 @@ final class MessageActionsTests {
     var threadsViewed: [String] = []
     var failures: [MessageActionsModel.Failure] = []
     var marks: [String] = []
+    var edited: [MessageId] = []
+    var deleteQuestions: [MessageActionsModel.DeleteQuestion] = []
+    var discarded: [MessageId] = []
 
     init() {
         account = FakeAccount(store: store)
@@ -47,7 +50,7 @@ final class MessageActionsTests {
         MessageActionsModel(
             store: store, account: account,
             copy: { [unowned self] in copied.append($0) },
-            retry: { _ in }, discard: { _ in },
+            retry: { _ in }, discard: { [unowned self] in discarded.append($0) },
             createThread: { [unowned self] in threadsCreated.append("\($0.rawValue) \($1.rawValue)") },
             viewThread: { [unowned self] in threadsViewed.append("\($0.rawValue) \($1.rawValue)") },
             marking: { [unowned self] channel, message in
@@ -58,6 +61,8 @@ final class MessageActionsTests {
                     }
                 }
             },
+            edit: { [unowned self] in edited.append($0.message.id) },
+            askDelete: { [unowned self] in deleteQuestions.append($0) },
             failed: { [unowned self] in failures.append($0) })
     }
 
@@ -134,13 +139,135 @@ final class MessageActionsTests {
         #expect(menu(kept) == [[.copyText, .retry]])
     }
 
-    // Deleting a sent message isn't built yet: only a failed send has it.
     @Test
-    func aSentMessageHasNoDeleteYet() {
+    func aDeletableMessageHasDeleteInTheShiftBarInMoresPlaceAndInTheMenu() {
         let sent = row(100, allowed(delete: true), content: "x")
 
-        #expect(bar(sent, shift: true) == [.copyLink, .markUnread, .more])
-        #expect(menu(sent) == [[.copyText, .markUnread, .copyLink]])
+        #expect(bar(sent) == [.more])
+        #expect(bar(sent, shift: true) == [.copyLink, .markUnread, .delete])
+        #expect(menu(sent) == [[.copyText, .markUnread, .copyLink], [.delete]])
+        let bar = model().bar(for: sent, shift: true)
+        #expect(bar.last?.title == "Delete")
+        #expect(bar.last?.destructive == true)
+        #expect(model().menu(for: sent).last?.first?.title == "Delete Message")
+    }
+
+    @Test
+    func anEditableMessageHasEditAndReplyMovesIntoTheShiftBar() {
+        let own = row(101, allowed(reply: true, edit: true), content: "x")
+
+        #expect(bar(own) == [.edit, .more])
+        #expect(bar(own, shift: true) == [.copyLink, .markUnread, .reply, .edit, .more])
+        #expect(menu(own) == [[.edit, .reply], [.copyText, .markUnread, .copyLink]])
+        #expect(model().bar(for: own, shift: false).first?.title == "Edit")
+        #expect(model().bar(for: own, shift: false).first?.symbol == "pencil")
+        #expect(model().menu(for: own).first?.first?.title == "Edit Message")
+    }
+
+    @Test
+    func aFailedSendHasNoEdit() {
+        let failed = row(100, allowed(edit: true, delete: true), content: "x", delivery: .failed)
+
+        #expect(!menu(failed).joined().contains(.edit))
+        #expect(bar(failed) == [.retry, .delete])
+    }
+
+    @Test
+    func editOpensTheRowsEditor() {
+        model().perform(.edit, on: row(101, allowed(edit: true)))
+
+        #expect(edited == [id(101)])
+    }
+
+    @Test
+    func deleteFromTheMenuAsksWithTheTipAndFromTheBarWithout() throws {
+        let sent = row(100, allowed(delete: true))
+        let model = model()
+
+        model.perform(.delete, on: sent, shift: false, from: .menu)
+        model.perform(.delete, on: sent, shift: false, from: .bar)
+
+        #expect(deleteQuestions.map(\.row.message.id) == [id(100), id(100)])
+        #expect(deleteQuestions.map(\.showsTip) == [true, false])
+        #expect(!store.log.calls.contains(.delete(id(11), id(100))), "nothing before the answer")
+        try #require(deleteQuestions.first).run()
+        #expect(MessageActionsModel.DeleteQuestion.title == "Delete Message")
+        #expect(
+            MessageActionsModel.DeleteQuestion.message == "Are you sure you want to delete this message?")
+        #expect(MessageActionsModel.DeleteQuestion.protip == "Protip:")
+        #expect(
+            MessageActionsModel.DeleteQuestion.tip
+                == "You can hold down shift when clicking delete message to bypass this "
+                + "confirmation entirely.")
+    }
+
+    @Test(arguments: [MessageActionsModel.Surface.bar, .menu])
+    func shiftDeletesAtOnce(from surface: MessageActionsModel.Surface) async throws {
+        model().perform(.delete, on: row(100, allowed(delete: true)), shift: true, from: surface)
+
+        try await eventually { self.store.log.calls.contains(.delete(id(11), id(100))) }
+        #expect(deleteQuestions.isEmpty)
+    }
+
+    // Asked as itself, a starter row has no delete, though the user may delete its message.
+    @Test
+    func aStarterRowDeletesNothing() async throws {
+        store.update { state in
+            state.channels[id(31)] = thread(31, in: 11)
+            state.allow(allowed(delete: true), message: 7, in: 11)
+        }
+        let starter = MessageListModel.Row(
+            id: id(31), message: message(31, in: 31, kind: .threadStarterMessage),
+            starter: .loaded(message(7, in: 11)))
+
+        model().perform(.delete, on: starter, from: .menu)
+        model().perform(.delete, on: starter, shift: true, from: .bar)
+
+        #expect(deleteQuestions.isEmpty)
+        // A delete asked after them has gone once theirs would have.
+        model().perform(.delete, on: row(101, allowed(delete: true)), shift: true, from: .menu)
+        try await eventually { self.store.log.calls.contains(.delete(id(11), id(101))) }
+        #expect(!store.log.calls.contains(.delete(id(31), id(31))))
+        #expect(!store.log.calls.contains(.delete(id(11), id(7))))
+    }
+
+    @Test
+    func aFailedSendGoesWithoutAQuestionOrARequest() async throws {
+        let failed = row(100, allowed(delete: true), delivery: .failed)
+
+        model().perform(.delete, on: failed, from: .menu)
+        model().perform(.delete, on: failed, from: .bar)
+        model().perform(.delete, on: failed, shift: true, from: .menu)
+
+        #expect(discarded == [id(100), id(100), id(100)])
+        #expect(deleteQuestions.isEmpty)
+        // A delete asked after them has gone once theirs would have.
+        model().perform(.delete, on: row(101, allowed(delete: true)), shift: true, from: .menu)
+        try await eventually { self.store.log.calls.contains(.delete(id(11), id(101))) }
+        #expect(!store.log.calls.contains(.delete(id(11), id(100))))
+    }
+
+    @Test
+    func aMessageThatMayNotBeDeletedIsNotAsked() {
+        model().perform(.delete, on: row(100, allowed()), from: .menu)
+
+        #expect(deleteQuestions.isEmpty)
+        #expect(!store.log.calls.contains(.delete(id(11), id(100))))
+    }
+
+    // The question may be answered after the host let the model go.
+    @Test
+    func aRefusedDeleteSaysSoOnce() async throws {
+        account.deleteError.withLock { $0 = .Discord(status: 403, code: 50013, message: "Missing Permissions") }
+        model().perform(.delete, on: row(100, allowed(delete: true)))
+        let question = try #require(deleteQuestions.first)
+
+        question.run()
+
+        try await eventually { !self.failures.isEmpty }
+        #expect(
+            failures
+                == [.init(title: "Couldn't Delete Message", message: "You don't have permission to do that here.")])
     }
 
     @Test
@@ -496,6 +623,7 @@ final class SessionMessageActionsTests {
         let list = try #require(session.messages)
         let model = session.messageActions(for: list) { _ in }
         let failed = MessageListModel.Row(id: id(100), message: message(100, in: 11, delivery: .failed))
+        store.update { $0.allow(allowed(delete: true), message: 100, in: 11) }
 
         model.perform(.delete, on: MessageListModel.Row(id: id(101), message: message(101, in: 11)))
         #expect(!store.log.calls.contains(.discard(id(11), id(101))), "a sent message stays")
@@ -504,6 +632,374 @@ final class SessionMessageActionsTests {
         try await eventually { self.store.log.calls.contains(.retry(id(11), id(100))) }
 
         #expect(store.log.calls.contains(.discard(id(11), id(100))))
+        session.close()
+    }
+
+    func ownMessages() throws -> MessageListModel {
+        store.update { state in
+            state.show(message(100, in: 11, content: "first"), message(101, in: 11, content: "second"))
+            state.windows[id(11)] = window([100, 101])
+            state.allow(allowed(edit: true, delete: true), message: 100, in: 11)
+            state.allow(allowed(edit: true, delete: true), message: 101, in: 11)
+        }
+        let list = try #require(session.messages)
+        list.apply(EventBatch([.messagesLoaded(channelId: id(11), first: id(100), last: id(101))]))
+        return list
+    }
+
+    @Test
+    func deleteAsksTheSessionAndOnlyItsYesDeletes() async throws {
+        let list = try ownMessages()
+        let model = session.messageActions(for: list) { _ in }
+        let row = try #require(list.rows.first)
+
+        model.perform(.delete, on: row, from: .menu)
+        #expect(session.deleteQuestion?.row.message.id == id(100))
+        #expect(session.deleteQuestion?.showsTip == true)
+        session.answerDeleteQuestion(false)
+        #expect(session.deleteQuestion == nil)
+
+        model.perform(.delete, on: row, from: .bar)
+        session.answerDeleteQuestion(true)
+        try await eventually { self.store.log.calls.contains(.delete(id(11), id(100))) }
+        #expect(store.log.calls.filter { $0 == .delete(id(11), id(100)) }.count == 1)
+        session.close()
+    }
+
+    @Test
+    func aQuestionWhoseMessageGoesMeanwhileCloses() throws {
+        let list = try ownMessages()
+        session.messageActions(for: list) { _ in }.perform(.delete, on: try #require(list.rows.first))
+        #expect(session.deleteQuestion != nil)
+
+        session.apply(EventBatch([.messageDeleted(channelId: id(11), messageId: id(101))]))
+        #expect(session.deleteQuestion != nil, "another message's delete leaves it")
+        session.apply(EventBatch([.messageDeleted(channelId: id(11), messageId: id(100))]))
+
+        #expect(session.deleteQuestion == nil)
+        #expect(!store.log.calls.contains(.delete(id(11), id(100))))
+        session.close()
+    }
+
+    // A deleted channel takes its messages along without a delete of each.
+    @Test
+    func aQuestionWhoseChannelIsDeletedMeanwhileCloses() throws {
+        let list = try ownMessages()
+        session.messageActions(for: list) { _ in }.perform(.delete, on: try #require(list.rows.first))
+        #expect(session.deleteQuestion != nil)
+
+        session.apply(EventBatch([.channelRemoved(channelId: id(12), guildId: id(1))]))
+        #expect(session.deleteQuestion != nil, "another channel's removal leaves it")
+        session.apply(EventBatch([.channelRemoved(channelId: id(11), guildId: id(1))]))
+
+        #expect(session.deleteQuestion == nil)
+        session.close()
+    }
+
+    // A channel overwrite took the user's View Channel: the message may no longer be deleted.
+    @Test
+    func aQuestionWhoseMessageMayNoLongerBeDeletedCloses() throws {
+        let list = try ownMessages()
+        session.messageActions(for: list) { _ in }.perform(.delete, on: try #require(list.rows.first))
+        store.update { $0.allow(allowed(edit: true, delete: true), message: 101, in: 11) }
+        session.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+        #expect(session.deleteQuestion != nil, "still open")
+
+        store.update { $0.allow(allowed(), message: 100, in: 11) }
+        session.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+
+        #expect(session.deleteQuestion == nil)
+        session.close()
+    }
+
+    // Removed from a private thread without Manage Threads: Discord sends no delete of it.
+    @Test
+    func aQuestionInAPrivateThreadTheUserLeftCloses() throws {
+        store.update { state in
+            var secret = thread(31, in: 11)
+            secret.thread?.private = true
+            state.channels[id(31)] = secret
+            state.permissions[id(31)] = [.viewChannel, .sendMessages, .manageMessages]
+            state.show(message(40, in: 31, content: "mine"))
+            state.windows[id(31)] = window([40], oldest: true)
+            state.allow(allowed(edit: true, delete: true), message: 40, in: 31)
+        }
+        session.open(channel: id(31))
+        let list = try #require(session.messages)
+        session.messageActions(for: list) { _ in }.perform(.delete, on: try #require(list.rows.first))
+        #expect(session.deleteQuestion != nil)
+
+        store.update { $0.channels[id(31)]?.thread?.joined = false }
+        session.apply(EventBatch([.channelUpdated(channelId: id(31), guildId: id(1))]))
+
+        #expect(session.deleteQuestion == nil)
+        session.close()
+    }
+
+    // A left server takes its channels along without an event for each.
+    @Test
+    func aQuestionWhoseServerIsLeftCloses() throws {
+        let list = try ownMessages()
+        session.messageActions(for: list) { _ in }.perform(.delete, on: try #require(list.rows.first))
+        #expect(session.deleteQuestion != nil)
+
+        session.apply(EventBatch([.guildRemoved(guildId: id(2))]))
+        #expect(session.deleteQuestion != nil, "another server's leaves it")
+        session.apply(EventBatch([.guildRemoved(guildId: id(1))]))
+
+        #expect(session.deleteQuestion == nil)
+        session.close()
+    }
+
+    @Test
+    func aDeleteQuestionClosesWhenItsChannelGoesBehindTheAgeGate() throws {
+        let list = try ownMessages()
+        session.messageActions(for: list) { _ in }.perform(.delete, on: try #require(list.rows.first))
+        session.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+        #expect(session.deleteQuestion != nil, "still open")
+
+        store.update { $0.ageGates[id(11)] = .ask(server: false) }
+        session.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+
+        #expect(session.deleteQuestion == nil)
+        session.close()
+    }
+
+    // Asked as itself, a thread's starter row has no delete, so it asks no question.
+    @Test
+    func aStarterRowAsksNoDeleteQuestion() throws {
+        store.update { state in
+            state.channels[id(31)] = thread(31, in: 11)
+            state.show(message(31, in: 31, kind: .threadStarterMessage))
+            state.windows[id(31)] = window([31], oldest: true)
+            state.starters[id(31)] = .loaded(message: message(7, in: 11, content: "the start"))
+            state.allow(allowed(edit: true, delete: true), message: 7, in: 11)
+        }
+        session.open(channel: id(31))
+        let list = try #require(session.messages)
+
+        session.messageActions(for: list) { _ in }.perform(.delete, on: try #require(list.rows.first))
+
+        #expect(session.deleteQuestion == nil)
+        session.close()
+    }
+
+    @Test
+    func aDeleteInAChannelThatIsntOpenEndsItsKeptEdit() throws {
+        store.update { $0.list([channel(11), channel(12)], in: 1) }
+        let list = try ownMessages()
+        list.editor.start(try #require(list.rows.first))
+        list.editor.text = "half typed"
+        session.open(channel: id(12))
+
+        store.update { state in
+            state.messages[id(100)] = nil
+            state.windows[id(11)] = window([101])
+        }
+        session.apply(EventBatch([.messageDeleted(channelId: id(11), messageId: id(100))]))
+        session.open(channel: id(11))
+
+        #expect(session.messages?.editor.editing == nil)
+        session.close()
+    }
+
+    // The thread was locked while the editor was open: emptying the text asks nothing then.
+    @Test
+    func anEmptiedEditOfAMessageThatMayNoLongerBeDeletedAsksNothing() throws {
+        let list = try ownMessages()
+        list.editor.start(try #require(list.rows.last))
+        store.update { $0.allow(allowed(edit: true, delete: false), message: 101, in: 11) }
+        list.editor.text = ""
+
+        list.editor.save()
+
+        #expect(session.deleteQuestion == nil)
+        #expect(list.editor.editing == nil)
+        session.close()
+    }
+
+    @Test
+    func anEmptiedEditsRefusedDeleteAlerts() async throws {
+        let list = try ownMessages()
+        account.deleteError.withLock { $0 = .Network(kind: .connect) }
+        list.editor.start(try #require(list.rows.last))
+        list.editor.text = ""
+        list.editor.save()
+
+        session.answerDeleteQuestion(true)
+
+        try await eventually { self.session.messageActionFailure != nil }
+        #expect(session.messageActionFailure?.title == "Couldn't Delete Message")
+        session.close()
+    }
+
+    // The channel's list was made again meanwhile: the refusal reaches the new one's editor.
+    @Test
+    func aRefusalBeforeAskingThatComesAfterAChannelSwitchOpensInTheChannelsNewList() async throws {
+        store.update { $0.list([channel(11), channel(12)], in: 1) }
+        let list = try ownMessages()
+        list.editor.start(try #require(list.rows.last))
+        list.editor.text = "changed"
+        account.editRefusedEarly.withLock { $0 = .Request(error: .Closed) }
+        account.holdEdits.withLock { $0 = true }
+        list.editor.save()
+        let saving = list.editor.saving
+        await account.editReplies.pulled(1)
+        weak var first = list
+        session.open(channel: id(12))
+        session.open(channel: id(11))
+        try #require(session.messages !== first)
+        #expect(session.messages?.editor.editing == nil)
+
+        account.editReplies.send(())
+        await finished(saving)
+
+        #expect(session.messages?.editor.editing?.messageId == id(101))
+        #expect(session.messages?.editor.text == "changed")
+        session.close()
+    }
+
+    @Test
+    func aDeleteDiscordRefusesAlerts() async throws {
+        let list = try ownMessages()
+        account.deleteError.withLock { $0 = .Network(kind: .connect) }
+
+        session.messageActions(for: list) { _ in }.perform(
+            .delete, on: try #require(list.rows.first), shift: true)
+
+        try await eventually { self.session.messageActionFailure != nil }
+        #expect(session.messageActionFailure?.title == "Couldn't Delete Message")
+        session.close()
+    }
+
+    @Test
+    func rapidShiftDeleteAndOpenQuestionSendOnlyOneDelete() async throws {
+        let list = try ownMessages()
+        let target = try #require(list.rows.first)
+        let actions = session.messageActions(for: list) { _ in }
+
+        // Open delete question, then Shift-delete twice before the first delete task starts.
+        actions.perform(.delete, on: target, shift: false)
+        #expect(session.deleteQuestion?.row.message.id == target.message.id)
+        actions.perform(.delete, on: target, shift: true)
+        actions.perform(.delete, on: target, shift: true)
+        session.answerDeleteQuestion(true)
+
+        try await eventually {
+            self.store.log.calls.contains(.delete(id(11), target.message.id))
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        let deletes = store.log.calls.filter { $0 == .delete(id(11), target.message.id) }
+        #expect(deletes.count == 1)
+        #expect(session.deleteQuestion == nil)
+        session.close()
+    }
+
+    @Test
+    func theDeleteQuestionGoesWithThePermissionWhicheverBatchComes() throws {
+        let list = try ownMessages()
+        let target = try #require(list.rows.first)
+        session.messageActions(for: list) { _ in }.perform(.delete, on: target)
+        #expect(session.deleteQuestion != nil)
+
+        session.apply(EventBatch([.messageInserted(channelId: id(12), messageId: id(999))]))
+        #expect(session.deleteQuestion != nil)
+
+        store.update { state in
+            state.allow(replying(), message: target.message.id.rawValue, in: 11)
+        }
+        session.apply(EventBatch([.messageInserted(channelId: id(12), messageId: id(999))]))
+
+        #expect(session.deleteQuestion == nil)
+        session.close()
+    }
+
+    @Test
+    func editStartsTheListsEditor() throws {
+        let list = try ownMessages()
+
+        session.messageActions(for: list) { _ in }.perform(.edit, on: try #require(list.rows.last))
+
+        #expect(list.editor.editing?.messageId == id(101))
+        session.close()
+    }
+
+    @Test
+    func anEmptiedEditAsksToDeleteWithoutTheTip() throws {
+        let list = try ownMessages()
+        list.editor.start(try #require(list.rows.last))
+        list.editor.text = ""
+
+        list.editor.save()
+
+        #expect(session.deleteQuestion?.row.message.id == id(101))
+        #expect(session.deleteQuestion?.showsTip == false)
+        session.close()
+    }
+
+    @Test
+    func escapeEndsAnEditBeforeAPendingReply() async throws {
+        let list = try ownMessages()
+        store.update { $0.allow(replying(edit: true), message: 100, in: 11) }
+        list.composer.startReply(to: try #require(list.rows.first), shift: false)
+        list.editor.start(try #require(list.rows.last))
+
+        #expect(!session.escape(from: id(11)))
+        #expect(list.editor.editing == nil)
+        #expect(list.composer.reply != nil)
+        #expect(!session.escape(from: id(11)))
+        #expect(list.composer.reply == nil)
+        session.close()
+    }
+
+    @Test
+    func escapeFromSplitPaneOrThreadFormCancelsUnfocusedEditWithoutFocusingItsComposer() async throws {
+        store.update { state in
+            state.channels[id(31)] = thread(31, in: 11)
+            state.permissions[id(31)] = [.viewChannel, .sendMessages]
+            state.windows[id(31)] = window([], oldest: true)
+            state.threadCreations[id(11)] = ThreadCreation(public: true, private: false)
+        }
+        let list = try ownMessages()
+        await session.openBeside(thread: id(31), from: id(11))
+        let split = try #require(session.split)
+
+        // Unfocused edit in main pane, Escape pressed from split pane.
+        list.editor.start(try #require(list.rows.last))
+        list.editor.editorFocused = false
+        let focusBefore = list.composer.focusRequests
+        #expect(!session.escape(from: split.channelId))
+        #expect(list.editor.editing == nil)
+        #expect(list.composer.focusRequests == focusBefore)
+
+        // Unfocused edit in main pane, Escape pressed while ThreadForm is open.
+        session.openThreadForm(in: id(11), from: nil, location: .message)
+        list.editor.start(try #require(list.rows.last))
+        list.editor.editorFocused = false
+        let focusBeforeForm = list.composer.focusRequests
+        #expect(!session.escape())
+        #expect(list.editor.editing == nil)
+        #expect(list.composer.focusRequests == focusBeforeForm)
+        session.close()
+    }
+
+    // The key found nothing open: a refusal's editor that opens before the lists' turn isn't
+    // its to end.
+    @Test
+    func anEscapeThatFoundNothingOpenLeavesAnEditThatOpensBeforeItsTurn() async throws {
+        let list = try ownMessages()
+
+        #expect(session.escape(from: id(11)))
+        store.update { state in
+            state.messages[id(101)]?.edit = .failed(content: "saved", error: .Forbidden)
+        }
+        list.apply(EventBatch([.messageUpdated(channelId: id(11), messageId: id(101))]))
+        #expect(list.editor.editing?.messageId == id(101))
+        await finished(session.escaping)
+
+        #expect(list.editor.editing?.messageId == id(101))
+        #expect(list.editor.text == "saved")
+        #expect(account.markedRead.current == [id(11)])
         session.close()
     }
 

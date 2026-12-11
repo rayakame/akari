@@ -467,6 +467,42 @@ final class EmbedTests {
         #expect(texts.contains { $0.string.contains("edited") })
     }
 
+    // While the inline editor is open on a hidden-link message, the trailing "(edited)" tag
+    // disappears from accessories and height, while an empty-content edited message keeps it.
+    @Test
+    func editingAHiddenLinkMessageHidesItsTrailingEditedMark() {
+        let image = embed(
+            kind: .image, inline: true, title: nil, description: nil, media: [embedImage(640, 480)])
+        let hiddenEdited = row(
+            1, at: list.noon, content: "https://example.com/a.png",
+            embeds: [image], hidesContent: true, edited: list.noon + 60).message
+        let hiddenUnedited = row(
+            2, at: list.noon, content: "https://example.com/a.png",
+            embeds: [image], hidesContent: true).message
+        let emptyEdited = row(
+            3, at: list.noon, content: "", embeds: [image], edited: list.noon + 60).message
+        let editor = MessageEditorView()
+        let cell = MessageCell()
+        cell.configure(
+            hiddenEdited, body: NSAttributedString(), startsGroup: true,
+            groupTime: "12:00", shortTime: "12:00", fullDate: "", editor: editor)
+
+        let visibleTexts = cell.subviews(of: MessageTextView.self).filter { !$0.isHidden }
+        #expect(!visibleTexts.contains { $0.string.contains("edited") })
+
+        let editedHeight = MessageCell.height(
+            hiddenEdited, body: NSAttributedString(), startsGroup: true, editor: 60, width: 500)
+        let uneditedHeight = MessageCell.height(
+            hiddenUnedited, body: NSAttributedString(), startsGroup: true, editor: 60, width: 500)
+        #expect(editedHeight == uneditedHeight)
+
+        cell.configure(
+            emptyEdited, body: NSAttributedString(), startsGroup: true,
+            groupTime: "12:00", shortTime: "12:00", fullDate: "", editor: editor)
+        let emptyTexts = cell.subviews(of: MessageTextView.self).filter { !$0.isHidden }
+        #expect(emptyTexts.contains { $0.string.contains("edited") })
+    }
+
     // Review: VoiceOver reads a video's poster as a video and a covered card as an embed.
     @Test
     func labelsSayWhatTheyAre() throws {

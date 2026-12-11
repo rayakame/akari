@@ -817,13 +817,9 @@ fn a_shown_starters_target_is_never_trimmed() {
     let fetched = |state: &mut State| {
         apply(state, "MESSAGE_CREATE", starter_row(None));
         let thread = Snowflake::new(THREAD);
-        assert!(state.starter_to_fetch(thread).is_some());
+        let ask = state.starter_to_fetch(thread).unwrap();
         let found = page(&[answering()]).remove(0);
-        state.settle_starter(
-            thread,
-            StarterFetch::Found(Box::new(found)),
-            &mut Vec::new(),
-        );
+        state.settle_starter(ask, StarterFetch::Found(Box::new(found)), &mut Vec::new());
     };
     type Bring<'a> = &'a dyn Fn(&mut State);
     let cases: [(&str, Bring); 2] = [("sent along", &sent_along), ("fetched", &fetched)];
@@ -972,12 +968,12 @@ fn a_fetched_starter_that_is_a_reply_brings_its_target() {
     });
     apply(&mut state, "MESSAGE_CREATE", starter);
     let thread = Snowflake::new(THREAD);
-    assert!(state.starter_to_fetch(thread).is_some());
+    let ask = state.starter_to_fetch(thread).unwrap();
 
     let origin = reply_to(19, GENERAL, TARGET, Some(original(GENERAL, "answered")));
     let found = page(&[origin]).remove(0);
     let mut events = Vec::new();
-    state.settle_starter(thread, StarterFetch::Found(Box::new(found)), &mut events);
+    state.settle_starter(ask, StarterFetch::Found(Box::new(found)), &mut events);
 
     assert_eq!(target(&state, GENERAL, TARGET), "answered");
 }
@@ -1011,7 +1007,7 @@ fn a_cached_window_brings_its_targets() {
     let general = Snowflake::new(GENERAL);
     let convert = |value: Value| {
         let wire = page(&[value]).remove(0);
-        Arc::new(Message::from_wire(wire, &mut |user| {
+        Arc::new(Message::from_wire(wire.into(), &mut |user| {
             Arc::new(crate::state::User::from_wire(user))
         }))
     };
@@ -1099,7 +1095,7 @@ fn starter_row(origin: Option<Value>) -> Value {
 
 fn stored(value: Value) -> Arc<Message> {
     let wire = page(&[value]).remove(0);
-    Arc::new(Message::from_wire(wire, &mut |user| {
+    Arc::new(Message::from_wire(wire.into(), &mut |user| {
         Arc::new(crate::state::User::from_wire(user))
     }))
 }
@@ -1539,7 +1535,7 @@ fn cached_unreferenced_cross_channel_targets_are_pruned() {
     let other = Snowflake::new(999);
     let convert = |value: Value| {
         let wire = page(&[value]).remove(0);
-        Arc::new(Message::from_wire(wire, &mut |user| {
+        Arc::new(Message::from_wire(wire.into(), &mut |user| {
             Arc::new(crate::state::User::from_wire(user))
         }))
     };
@@ -1892,6 +1888,50 @@ fn a_pending_replys_target_and_ping_choice_outlast_its_window() {
     );
     assert_eq!(state.windows.targets_len(general), 100);
     assert_eq!(target(&state, GENERAL, TARGET), "not loaded");
+}
+
+#[test]
+fn stale_refresh_deleting_origin_marks_thread_starter_unavailable() {
+    let mut state = viewing(GENERAL);
+    state.view_channel(Snowflake::new(THREAD), &mut Vec::new());
+
+    load(
+        &mut state,
+        GENERAL,
+        LoadKind::Latest,
+        &[
+            message(100, GENERAL),
+            message(101, GENERAL),
+            message(102, GENERAL),
+        ],
+    );
+
+    let mut starter = message(21, THREAD);
+    starter["type"] = 21.into();
+    starter["message_reference"] = json!({
+        "message_id": "101", "channel_id": GENERAL.to_string(),
+    });
+    starter["referenced_message"] = message(101, GENERAL);
+    apply(&mut state, "MESSAGE_CREATE", starter);
+    assert!(matches!(
+        state.starter_message(Snowflake::new(THREAD)),
+        Some(StarterMessage::Loaded(_))
+    ));
+
+    let mut events = Vec::new();
+    state.windows.mark_stale(&mut events);
+
+    load(
+        &mut state,
+        GENERAL,
+        LoadKind::Refresh,
+        &[message(100, GENERAL), message(102, GENERAL)],
+    );
+
+    assert_eq!(
+        state.starter_message(Snowflake::new(THREAD)),
+        Some(StarterMessage::Unavailable)
+    );
 }
 
 mod holds;

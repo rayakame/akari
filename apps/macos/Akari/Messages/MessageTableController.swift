@@ -27,6 +27,9 @@ struct MessageTableState: Equatable {
     var actionsVersion = 0
     /// The message the pending reply answers: its row is tinted.
     var replyingTo: MessageId?
+    var editing: EditModel.Editing?
+    /// The account's message length limit, which the editor's counter counts down from.
+    var editLimit = 2000
     // Kept clear above the start's icon for what covers the list's top.
     var startRoom: CGFloat = 0
     /// Where the rows' images come from; `nil` shows placeholders only.
@@ -134,6 +137,8 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
     // A page that lands while the list is bounced past its top waits for the bounce to end:
     // moving the clip under AppKit's rubber band would fight it.
     private var heldState: MessageTableState?
+    // An opening whose row wasn't there yet: it is revealed and focused once the row comes.
+    private var revealOwed: Int?
     // A request since the last state, so scrolling doesn't ask twice before the model answers.
     private var requested = false
     private var anchor: (id: MessageTimeline.ItemId, offset: CGFloat)?
@@ -156,6 +161,8 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
     private weak var hoveredReply: MessageCell?
     /// The hovered message's buttons: one bar for the list, over the rows.
     let hoverBar = MessageHoverBar()
+    let editor = MessageEditorView()
+    private weak var hoveredEditorLink: EditorLink?
     private weak var hoveredBarButton: HoverBarButton?
     private weak var hoveredQuick: QuickReactionButton?
     private weak var hoveredPill: ReactionPillButton?
@@ -328,6 +335,20 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             noteApply(started, inserting: changes.inserted, of: next, held: held)
         }
         reload(revealedNow)
+        if previous.editing != state.editing {
+            editingChanged(from: previous.editing)
+        }
+        // Also when the same update asked the editor's focus, which leaves its counter as it was.
+        if previous.editLimit != state.editLimit, state.editing != nil {
+            editor.limitChanged()
+            editorResized()
+        }
+        // Whatever else the update changed of the edit, its row may have come with it.
+        if let owed = revealOwed, state.editing?.opening == owed, let index = editedIndex {
+            revealOwed = nil
+            revealRow(index)
+            editor.takeFocus()
+        }
         if previous.showsReactions != state.showsReactions {
             barStale = true
             // The bar takes its new width first: the pointer's row is decided from the bar's frame.
@@ -531,7 +552,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
                 }
             }
             if !held.isEmpty {
-                tableView.reloadData(forRowIndexes: held, columnIndexes: [0])
+                reloadRows(held)
             }
             noteHeights(of: IndexSet(integersIn: 0..<tableView.numberOfRows))
         }
@@ -577,7 +598,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         altText = nil
         barStale = true
         keepingPlace {
-            tableView.reloadData(forRowIndexes: rows, columnIndexes: [0])
+            reloadRows(rows)
             noteHeights(of: rows)
         }
         // The reloaded rows' views are new: the hover goes to them.
@@ -771,6 +792,8 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         }
         let y = clipView.bounds.minY
         let fills = placeholderPlaces()
+        let typing = editorFocused
+        defer { refocusEditor(if: typing) }
         ownChanges += 1
         defer { ownChanges -= 1 }
         CATransaction.begin()
@@ -806,7 +829,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             }
             tableView.endUpdates()
             if !changes.reloaded.isEmpty {
-                tableView.reloadData(forRowIndexes: changes.reloaded, columnIndexes: [0])
+                reloadRows(changes.reloaded)
                 noteHeights(of: changes.reloaded)
             }
             showReactions(of: changes.reacted, notingHeights: reactionHeightChanged)
@@ -1227,7 +1250,8 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             return MessageCell.height(
                 message, body: body(row), startsGroup: startsGroup, followsDay: followsDay,
                 followsLine: followsLine, hasBox: hasBox, embeds: embeds(row),
-                hasReply: row.reply != nil, reactions: row.reactions, width: width)
+                hasReply: row.reply != nil, reactions: row.reactions,
+                editor: edits(row) ? editorHeight(cell: width) : nil, width: width)
         }
     }
 
@@ -1385,9 +1409,13 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
                 followsDay: followsDay, followsLine: followsLine, groupTime: groupTime,
                 shortTime: MessageFormat.shortTime(
                     message.timestamp, calendar: calendar, locale: locale),
-                fullDate: fullDate, threadBox: boxParts(row), media: mediaState(of: row.id),
+                fullDate: fullDate,
+                editedDate: message.editedTimestamp.map {
+                    MessageFormat.fullDate($0, calendar: calendar, locale: locale)
+                },
+                threadBox: boxParts(row), media: mediaState(of: row.id),
                 embeds: embeds(row), reply: replyParts(row), replyRefused: row.replyRefused,
-                reactions: row.reactions)
+                reactions: row.reactions, editor: edits(row) ? editor : nil)
             cell.reactions?.add.isSelected = item.id == pickerAdd
             cell.flash(elapsed: flashElapsed(item.id), reducesMotion: reducesMotion())
             updateMedia(of: cell, at: index, visible: visible)
@@ -1558,8 +1586,8 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
 
     // Asked when the menu opens; a click reaches the actions and the row of that moment.
     private func menuItems(for row: MessageListModel.Row) -> [NSMenuItem] {
-        // The official client gives a thread's starter row no menu.
-        guard row.starter == nil, let actions else {
+        // The official client opens no menu on a thread's starter row or on the row being edited.
+        guard row.starter == nil, let actions, !edits(row) else {
             return []
         }
         let id = MessageTimeline.ItemId.message(row.id)
@@ -1608,7 +1636,8 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             openPicker(for: row, from: .picker, beside: button)
             return
         }
-        actions?.perform(action, on: row, shift: modifiers().contains(.shift))
+        actions?.perform(
+            action, on: row, shift: modifiers().contains(.shift), from: button == nil ? .menu : .bar)
     }
 
     // A click on a pill: the row as it is now says whether the reaction is the user's.
@@ -1756,6 +1785,146 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         }
         selected = nil
         updatePointer()
+    }
+
+    private func edits(_ row: MessageListModel.Row) -> Bool {
+        state.editing?.messageId == row.message.id
+    }
+
+    private func editorHeight(cell width: CGFloat) -> CGFloat {
+        editor.columnWidth = MessageCell.textWidth(cell: width)
+        return editor.height(width: editor.columnWidth)
+    }
+
+    private var editedIndex: Int? {
+        guard let editing = state.editing else {
+            return nil
+        }
+        return timeline.items.firstIndex { item in
+            if case .message(let row, _) = item { row.message.id == editing.messageId } else { false }
+        }
+    }
+
+    private var editorFocused: Bool {
+        editor.window != nil && editor.window?.firstResponder === editor.textView
+    }
+
+    // Moving the editor to another cell takes its focus away.
+    private func refocusEditor(if typing: Bool) {
+        guard typing, !editorFocused, let window = editor.window else {
+            return
+        }
+        window.makeFirstResponder(editor.textView)
+    }
+
+    // Rows reload only through here: a reload moves the editor into the edited row's new cell.
+    private func reloadRows(_ rows: IndexSet) {
+        let typing = editorFocused
+        tableView.reloadData(forRowIndexes: rows, columnIndexes: [0])
+        refocusEditor(if: typing)
+    }
+
+    private func editingChanged(from old: EditModel.Editing?) {
+        let new = state.editing
+        let opened = new != nil && (old?.messageId != new?.messageId || old?.opening != new?.opening)
+        if opened || new == nil {
+            revealOwed = nil
+        }
+        if new == nil {
+            editor.forgetFocus()
+        }
+        if opened, let actions {
+            editor.load(actions.editText())
+        }
+        editor.show(problem: new?.problem?.text)
+        if !opened, let new, new.messageId == old?.messageId, new.focus != old?.focus, let index = editedIndex {
+            if new.problem != old?.problem {
+                editorResized()
+            }
+            revealRow(index)
+            editor.takeFocus()
+            return
+        }
+        guard old?.messageId != new?.messageId || opened else {
+            editorResized()
+            return
+        }
+        let messages = Set([old?.messageId, new?.messageId].compactMap { $0 })
+        let rows = Set(
+            timeline.items.compactMap { item -> MessageId? in
+                if case .message(let row, _) = item, messages.contains(row.message.id) { row.id } else { nil }
+            })
+        reload(rows)
+        if opened, let index = editedIndex {
+            revealRow(index)
+            editor.takeFocus()
+        } else if opened {
+            revealOwed = new?.opening
+        }
+    }
+
+    private func editorResized() {
+        guard let index = editedIndex, case .message(let row, let startsGroup) = timeline.items[index],
+            let width = tableView.tableColumns.first?.width, width > 0
+        else {
+            return
+        }
+        let id = timeline.items[index].id
+        let height = height(
+            of: .message(row, startsGroup: startsGroup), followsDay: followsDay(index),
+            followsLine: followsLine(index), width: width)
+        if rowHeights[id] != height {
+            rowHeights[id] = height
+            keepingPlace { noteHeights(of: [index]) }
+            tableView.layoutSubtreeIfNeeded()
+        }
+        revealCaret()
+    }
+
+    // The official client scrolls the edited row into view with 64 around it.
+    private func revealRow(_ index: Int) {
+        let rect = tableView.rect(ofRow: index)
+        let top = clipView.bounds.minY + state.startRoom
+        let shown = clipView.bounds.height - state.startRoom - scrollView.contentInsets.bottom
+        // The whole row before the room around it; a row taller than the list shows its top.
+        let padding = min(MessageEditorView.revealPadding, max(0, (shown - rect.height) / 2))
+        var y = clipView.bounds.minY
+        if rect.minY - padding < top {
+            y = rect.minY - padding - state.startRoom
+        } else if rect.maxY + padding > top + shown {
+            y = min(rect.maxY + padding - shown, rect.minY - padding) - state.startRoom
+        }
+        scrollClip(to: y)
+    }
+
+    private func revealCaret() {
+        guard editorFocused else {
+            return
+        }
+        let caret = editor.convert(editor.caretRect, to: tableView)
+            .insetBy(dx: 0, dy: -MessageEditorView.caretMargin)
+        let top = clipView.bounds.minY + state.startRoom
+        let bottom = clipView.bounds.maxY - scrollView.contentInsets.bottom
+        if caret.minY < top {
+            scrollClip(to: clipView.bounds.minY - (top - caret.minY))
+        } else if caret.maxY > bottom {
+            scrollClip(to: clipView.bounds.minY + (caret.maxY - bottom))
+        }
+    }
+
+    private func scrollClip(to wanted: CGFloat) {
+        let range = clipView.originRange
+        let y = min(max(wanted, range.lowerBound), range.upperBound)
+        guard abs(y - clipView.bounds.minY) > 0.5 else {
+            return
+        }
+        ownChanges += 1
+        defer { ownChanges -= 1 }
+        clipView.scroll(to: NSPoint(x: clipView.bounds.minX, y: y))
+        scrollView.reflectScrolledClipView(clipView)
+        sticksToBottom = isPinnedToBottom
+        anchor = sticksToBottom ? nil : visibleAnchor(skipping: [])
+        askForMore()
     }
 
     // The box's newest message is built once per change, like the body; its time each time.
@@ -1925,7 +2094,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
                     }
                 }
                 if !held.isEmpty {
-                    tableView.reloadData(forRowIndexes: held, columnIndexes: [0])
+                    reloadRows(held)
                 }
                 noteHeights(of: remeasured)
             }
@@ -2009,6 +2178,30 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             perform(action, on: row, from: button)
         }
         emojiPicker.onClose = { [weak self] in self?.pickerClosed() }
+        editor.onText = { [weak self] text in
+            guard let self, let shown = state.editing else {
+                return
+            }
+            actions?.editChanged(text, in: shown)
+        }
+        editor.onResize = { [weak self] in self?.editorResized() }
+        editor.onFocus = { [weak self] focused in self?.actions?.editFocused(focused) }
+        editor.onSave = { [weak self] in
+            guard let self, let shown = state.editing else {
+                return
+            }
+            actions?.saveEdit(shown)
+        }
+        editor.onCancel = { [weak self] in
+            guard let self, let shown = state.editing else {
+                return
+            }
+            actions?.cancelEdit(shown)
+        }
+        editor.onCaret = { [weak self] in self?.revealCaret() }
+        editor.remaining = { [weak self] in self?.actions?.editRemaining() }
+        editor.textView.onShiftEscape = { [weak self] in self?.actions?.markServerRead() }
+        editor.textView.onShiftPageUp = { [weak self] in self?.actions?.jumpToUnread() }
         hoverBar.onQuick = { [weak self] quick in
             guard let self, let id = barShown?.row, let row = row(id) else {
                 return
@@ -2277,6 +2470,12 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         }
         reply?.replyHovered = true
         hoveredReply = reply
+        let link = target?.view as? EditorLink
+        if hoveredEditorLink !== link {
+            hoveredEditorLink?.isHovered = false
+        }
+        link?.isHovered = true
+        hoveredEditorLink = link
         let barButton = target?.view as? HoverBarButton
         if hoveredBarButton !== barButton {
             hoveredBarButton?.isHovered = false
@@ -2448,6 +2647,9 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             if let text = current as? MessageTextView {
                 return (text, text.cursor(at: text.convert(location, from: nil)))
             }
+            if current === editor.textView {
+                return (current, .iBeam)
+            }
             // A reaction that only shows: the official client's not-allowed cursor.
             if let pill = current as? ReactionPillButton, !pill.isEnabled {
                 return (pill, .operationNotAllowed)
@@ -2551,6 +2753,11 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         guard let hovered, let actions, let index = timelineIndex(of: hovered),
             case .message(let row, _) = timeline.items[index]
         else {
+            hideBar()
+            return
+        }
+        // As in the official client, the message being edited has no bar; its row stays lit.
+        if edits(row) {
             hideBar()
             return
         }
@@ -2662,7 +2869,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         }
         var view: NSView? = hit
         while let current = view, current !== tableView {
-            if current is NSButton || current === hoverBar {
+            if current is NSButton || current === hoverBar || current === editor {
                 return false
             }
             view = current.superview

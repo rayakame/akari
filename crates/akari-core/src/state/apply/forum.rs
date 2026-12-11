@@ -12,6 +12,7 @@ use crate::gateway::{FORUM_UNREADS_LIMIT, ForumUnreads, MessageUpdate};
 use crate::model::{
     self, ChannelId, GuildId, MessageId, Permissions, PostData, TagId, ThreadSearchResults, UserId,
 };
+use crate::state::edits::Admitted;
 use crate::state::reactions::{self, ReactionChange};
 use crate::state::{
     Channel, ForumPosts, ForumSort, ForumView, Message, OlderThreads, PostNewCount, PostPreview,
@@ -817,8 +818,9 @@ impl State {
                     continue;
                 }
             }
+            let first = entry.first_message.map(|first| self.edits.admit(first));
             let users = &self.entities.users;
-            let mut message = entry.first_message.map(|message| {
+            let mut message = first.map(|message| {
                 Arc::new(Message::from_wire(message, &mut |user| {
                     known_user(user, users)
                 }))
@@ -938,7 +940,7 @@ impl State {
     // else's; a search's copy has them.
     pub(super) fn note_first_message(
         &mut self,
-        message: &model::Message,
+        message: &Admitted,
         live: bool,
         events: &mut Vec<StoreEvent>,
     ) {

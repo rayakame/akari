@@ -141,6 +141,9 @@ public final class SessionModel {
     /// What a message action asks before it removes reactions, until
     /// `answerMessageConfirmation(_:)`.
     public private(set) var messageConfirmation: MessageActionsModel.Confirmation?
+    /// What Delete asks, with the message, until `answerDeleteQuestion(_:)` or the message's
+    /// deletion.
+    public private(set) var deleteQuestion: MessageActionsModel.DeleteQuestion?
     /// The open reactions window ("View Reactions"); it closes itself when its message has no
     /// reactions left.
     public private(set) var reactors: ReactorsModel? {
@@ -262,6 +265,11 @@ public final class SessionModel {
         servers = ServerListModel(store: store, account: userId, memory: memory)
         directMessages = DirectMessageListModel(store: store)
         collapsed = memory.collapsedCategories()
+        drafts.refusalWaits = { [weak self] channel in
+            for list in [self?.messages, self?.split].compactMap({ $0 }) where list.channelId == channel {
+                list.editor.reopenRefused()
+            }
+        }
     }
 
     deinit {
@@ -569,14 +577,16 @@ public final class SessionModel {
     /// messages lines, and loads each present a list doesn't show; scrolling both to the bottom
     /// is the view's part. With nothing to mark or load in either, it ends both lines and closes
     /// the split instead, as the official client does, also with a list scrolled up, and returns
-    /// false: nothing to scroll. Before any of that it cancels a pending reply and does nothing
-    /// else: the one of the pane Escape was pressed in (`pane`) first, else the open channel's.
+    /// false: nothing to scroll. Before any of that it ends an open edit, else cancels a pending
+    /// reply, and does nothing else: the pane Escape was pressed in (`pane`) first, else the
+    /// open channel.
     @discardableResult public func escape(from pane: ChannelId? = nil) -> Bool {
         let lists = [messages, split].compactMap { $0 }
-        let replying = lists.filter { $0.channelId == pane } + lists
-        if let composer = replying.lazy.map(\.composer).first(where: { $0.reply != nil }) {
-            composer.cancelReply()
-            return false
+        for list in lists.filter({ $0.channelId == pane }) + lists {
+            let returnsFocus = threadForm == nil && (pane == nil || list.channelId == pane)
+            if list.cancelPendingInput(returnsFocus: returnsFocus) {
+                return false
+            }
         }
         if threadForm != nil {
             closeThreadForm()
@@ -589,10 +599,11 @@ public final class SessionModel {
             closeSplit()
             return false
         }
+        // The key found nothing to end: a refusal's editor that opens before the lists' turn stays.
         escaping = Task {
             await withDiscardingTaskGroup { group in
                 for list in lists {
-                    group.addTask { await list.escape() }
+                    group.addTask { await list.escapeToPresent() }
                 }
             }
         }
@@ -1002,7 +1013,37 @@ public final class SessionModel {
             reactions: list.reactions,
             viewReactions: { [weak self] row in self?.viewReactions(of: row) },
             confirm: { [weak self] in self?.messageConfirmation = $0 },
+            edit: { [weak list] row in list?.editor.start(row) },
+            askDelete: { [weak self] in self?.askDelete($0) },
+            beginDelete: { [weak self] in self?.beginDelete($0) },
             failed: { [weak self] in self?.messageActionFailure = $0 })
+    }
+
+    private func beginDelete(_ message: MessageId) -> (() -> Void)? {
+        guard let finish = drafts.beginDelete(message) else {
+            return nil
+        }
+        if deleteQuestion?.row.message.id == message {
+            deleteQuestion = nil
+        }
+        return finish
+    }
+
+    /// The answer to `deleteQuestion`: "Delete" deletes the message.
+    public func answerDeleteQuestion(_ delete: Bool) {
+        let asked = deleteQuestion
+        deleteQuestion = nil
+        if delete {
+            asked?.run()
+        }
+    }
+
+    private func askDelete(_ question: MessageActionsModel.DeleteQuestion) {
+        guard drafts.deleting[question.row.message.id] == nil else {
+            return
+        }
+        engage()
+        deleteQuestion = question
     }
 
     public func dismissMessageActionFailure() {
@@ -1258,6 +1299,7 @@ public final class SessionModel {
             drafts.append(lines, to: channel)
         }
         drafts.refusedReplies.removeAll()
+        drafts.clearSessionEditState()
     }
 
     /// Ends the session. Releasing the model without calling it ends the event loop too.
@@ -1358,6 +1400,11 @@ public final class SessionModel {
         for channel in batch.removedChannels {
             drafts.replies.removeValue(forKey: channel)
         }
+        drafts.forgetChannels(batch.removedChannels)
+        drafts.forgetGuilds(batch.removedGuilds)
+        if batch.ready || batch.guildListChanged {
+            drafts.pruneAfterReady(store: store)
+        }
         followForms(batch)
         if !batch.channelsChanged.isEmpty || batch.everythingChanged {
             takeOverForms(onItsOwn: onItsOwn)
@@ -1422,12 +1469,39 @@ public final class SessionModel {
                 reactors = nil
             }
         }
+        drafts.forget(batch.deletedMessages)
+        // Losing View Channel or the permission to delete takes the question with it.
+        if let question = deleteQuestion,
+            !stands(question.row, guild: question.guildId, in: batch, allowed: \.delete)
+        {
+            deleteQuestion = nil
+        }
         if let peeked {
             let threads = moreActiveThreads(of: peeked)
             if threads != peekedThreads {
                 peekedThreads = threads
             }
         }
+    }
+
+    private func deleted(_ row: MessageListModel.Row, in batch: EventBatch) -> Bool {
+        let own = row.message
+        // A deleted channel takes its messages along without a delete of each.
+        return batch.deletedMessages[own.channelId]?.contains(own.id) == true
+            || batch.removedChannels.contains(own.channelId)
+    }
+
+    private func stands(
+        _ row: MessageListModel.Row, guild: GuildId?, in batch: EventBatch,
+        allowed: (MessageActions) -> Bool
+    ) -> Bool {
+        let own = row.message
+        if deleted(row, in: batch) || guild.map(batch.removedGuilds.contains) == true {
+            return false
+        }
+        return allowed(store.messageActions(channelId: own.channelId, messageId: own.id))
+            && ageGate(of: own.channelId) == .open
+            && store.channel(id: own.channelId).map({ !canView($0) }) != true
     }
 
     private func keepSplits(where keep: (ChannelId, AccountMemory.Split) -> Bool) {
@@ -1682,6 +1756,20 @@ public final class SessionModel {
             channelId: channel, userId: userId, account: account, store: store, drafts: drafts)
         list.jumpElsewhere = { [weak self] channel, message in
             self?.jump(to: message, in: channel)
+        }
+        list.editor.askDelete = { [weak self, account, store] row in
+            // As the menu: no question for a message that may no longer be deleted.
+            guard store.messageActions(channelId: row.message.channelId, messageId: row.message.id).delete
+            else {
+                return
+            }
+            self?.askDelete(
+                MessageActionsModel.deleteQuestion(
+                    row, showsTip: false, account: account,
+                    beginDelete: { [weak self] in self?.beginDelete($0) }
+                ) {
+                    [weak self] in self?.messageActionFailure = $0
+                })
         }
         follow(list.reactions)
         list.bottomChanged = { [weak self, weak list] scrolledAway in

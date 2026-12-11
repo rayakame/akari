@@ -226,6 +226,7 @@ impl State {
         if self.post_preview(id).is_none()
             && let Some(first) = first.filter(|first| first.channel_id == id)
         {
+            let first = self.edits.admit(first);
             self.note_first_message(&first, false, events);
         }
         self.settle(self.now_millis(), events);

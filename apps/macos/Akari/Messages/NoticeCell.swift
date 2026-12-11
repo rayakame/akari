@@ -60,6 +60,15 @@ final class NoticeCell: NSTableCellView, MessageMenuRow, FlashableRow {
     var onAddReaction: (NSView) -> Void = { _ in }
     var reactionTooltip: (ReactionPill) -> String? = { _ in nil }
     var reactionsRoll: () -> Bool = { false }
+    // Dimmed as a message's row while its delete waits for Discord (D162).
+    private var deleting = false {
+        didSet {
+            for part in [icon, text, threadBox, reactions] as [NSView?] {
+                part?.alphaValue = partsAlpha
+            }
+        }
+    }
+    private var partsAlpha: CGFloat { deleting ? MessageCell.deletingAlpha : 1 }
     // What stands under the text, top to bottom, and the constraints that stack it.
     private var chain: [NSLayoutConstraint] = []
     var onLink: (URL) -> Void = { _ in }
@@ -174,6 +183,7 @@ final class NoticeCell: NSTableCellView, MessageMenuRow, FlashableRow {
         row.tooltip = { [weak self] pill in self?.reactionTooltip(pill) }
         row.rolls = { [weak self] in self?.reactionsRoll() ?? false }
         row.isHidden = true
+        row.alphaValue = partsAlpha
         addSubview(row)
         NSLayoutConstraint.activate([
             row.leadingAnchor.constraint(equalTo: text.leadingAnchor),
@@ -214,6 +224,7 @@ final class NoticeCell: NSTableCellView, MessageMenuRow, FlashableRow {
             iconHeight?.constant = shown.size
         }
         text.show(Self.line(notice, time: time, fullDate: fullDate))
+        deleting = message.deleting
         self.message = message
     }
 
@@ -309,6 +320,7 @@ final class NoticeCell: NSTableCellView, MessageMenuRow, FlashableRow {
         let box = ThreadBoxView()
         box.target = self
         box.action = #selector(threadBoxClicked)
+        box.alphaValue = partsAlpha
         addSubview(box)
         box.topInset = Self.boxGap
         NSLayoutConstraint.activate([

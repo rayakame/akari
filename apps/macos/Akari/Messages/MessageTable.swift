@@ -150,7 +150,8 @@ struct MessageArea: View {
                     onShiftPageUp: { bridge.jumpToUnread() },
                     onAttach: { link.composer = $0 },
                     autoFocus: autoFocus, focusNow: focusNow, onFocused: onFocused,
-                    onReplyJump: { bridge.jump(to: $0) }
+                    onReplyJump: { bridge.jump(to: $0) },
+                    onEditLast: { messages.editNewest() }
                 )
                 .id(messages.channelId)
             }
@@ -173,7 +174,8 @@ struct MessageArea: View {
             newMessages: messages.newMessagesLine,
             unreadJumps: messages.unreadJumps, messageJump: messages.messageJump,
             actionsVersion: messages.actionsVersion,
-            replyingTo: messages.replyingTo,
+            replyingTo: messages.replyingTo, editing: messages.editor.editing,
+            editLimit: messages.editor.lengthLimit,
             startRoom: messages.composer.locked ? LockedBanner.room : 0,
             images: ImageCacheRef(images, placeholders: placeholders), motion: motion,
             focused: focused)
@@ -301,12 +303,10 @@ final class MessageListBridge: MessageListActions {
         if let escapeAll {
             escapeAll()
         } else {
-            // A pending reply takes the key: nothing is marked and nothing scrolls. Decided here,
-            // so a deletion before the model's turn can't turn it into a mark.
-            if messages.composer.reply != nil {
-                messages.composer.cancelReply()
-            } else {
-                Task { await messages.escape() }
+            // An edit or a pending reply takes the key: nothing is marked and nothing scrolls.
+            // Decided here: what goes or opens before the model's turn can't change the key.
+            if !messages.cancelPendingInput() {
+                Task { await messages.escapeToPresent() }
                 link.controller?.jumpToPresent(load: false)
             }
         }
@@ -405,8 +405,11 @@ final class MessageListBridge: MessageListActions {
         messageActions?.menu(for: row) ?? []
     }
 
-    func perform(_ action: MessageAction, on row: MessageListModel.Row, shift: Bool) {
-        messageActions?.perform(action, on: row, shift: shift)
+    func perform(
+        _ action: MessageAction, on row: MessageListModel.Row, shift: Bool,
+        from surface: MessageActionsModel.Surface
+    ) {
+        messageActions?.perform(action, on: row, shift: shift, from: surface)
     }
 
     func markUnread(from row: MessageListModel.Row) {
@@ -459,5 +462,43 @@ final class MessageListBridge: MessageListActions {
 
     func viewReactions(of row: MessageListModel.Row) {
         messageActions?.perform(.viewReactions, on: row)
+    }
+
+    func editText() -> String {
+        messages.editor.text
+    }
+
+    func editChanged(_ text: String, in edit: EditModel.Editing) {
+        if isCurrent(edit) {
+            messages.editor.text = text
+        }
+    }
+
+    // A table held past the top still shows an edit that may have ended since.
+    private func isCurrent(_ edit: EditModel.Editing) -> Bool {
+        guard let editing = messages.editor.editing else {
+            return false
+        }
+        return editing.messageId == edit.messageId && editing.opening == edit.opening
+    }
+
+    func editRemaining() -> Int? {
+        messages.editor.remaining
+    }
+
+    func saveEdit(_ edit: EditModel.Editing) {
+        if isCurrent(edit) {
+            messages.editor.save()
+        }
+    }
+
+    func cancelEdit(_ edit: EditModel.Editing) {
+        if isCurrent(edit) {
+            messages.editor.cancel()
+        }
+    }
+
+    func editFocused(_ focused: Bool) {
+        messages.editor.editorFocused = focused
     }
 }

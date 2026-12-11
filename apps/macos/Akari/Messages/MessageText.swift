@@ -11,6 +11,8 @@ extension NSAttributedString.Key {
     nonisolated static let akariSpoiler = NSAttributedString.Key("akariSpoiler")
     // A custom emoji's box: `MessageText.EmojiBox` on its attachment character.
     nonisolated static let akariEmoji = NSAttributedString.Key("akariEmoji")
+    // The "(edited)" tag and any block separator before it: shown and spoken, omitted on copy.
+    nonisolated static let akariEditedMark = NSAttributedString.Key("akariEditedMark")
 }
 
 /// A message's content as the list shows it.
@@ -93,7 +95,7 @@ enum MessageText {
         let content: String
         let formatted: FormattedText
         var spoilersShown = false
-        var edited = false
+        var edited: Date?
         var color = Palette.textDefault
         var base = Base.body
 
@@ -101,12 +103,13 @@ enum MessageText {
             content = message.content
             formatted = message.formatted
             spoilersShown = message.spoilersShown
-            edited = message.editedTimestamp != nil
+            edited = message.editedTimestamp
             color =
                 switch message.delivery {
                 case .pending: Palette.textMuted
                 case .failed: Palette.danger
-                default: Palette.textDefault
+                // A saved edit Discord hasn't taken yet, dimmed as a message being sent (D162).
+                default: message.edit == .pending ? Palette.textMuted : Palette.textDefault
                 }
         }
 
@@ -156,19 +159,35 @@ enum MessageText {
     }
 
     /// The text a selection shows, as plain text: line breaks as newlines, a custom emoji as
-    /// `:name:`, other symbols left out.
+    /// `:name:`, edited tags and other symbols left out.
     nonisolated static func plain(_ text: NSAttributedString, _ range: NSRange) -> String {
+        plain(text, range, includeEdited: false)
+    }
+
+    private nonisolated static func plain(
+        _ text: NSAttributedString, _ range: NSRange, includeEdited: Bool
+    ) -> String {
         let part = text.attributedSubstring(from: range)
         let out = NSMutableString(string: part.string)
-        var emoji: [(NSRange, String)] = []
+        var replacements: [(NSRange, String)] = []
+        if !includeEdited {
+            part.enumerateAttribute(
+                .akariEditedMark, in: NSRange(location: 0, length: part.length)
+            ) { value, range, _ in
+                if (value as? Bool) == true {
+                    replacements.append((range, ""))
+                }
+            }
+        }
         part.enumerateAttribute(.akariEmoji, in: NSRange(location: 0, length: part.length)) {
             value, range, _ in
             if let box = value as? EmojiBox {
-                emoji.append((range, String(repeating: ":\(box.name):", count: range.length)))
+                replacements.append((range, String(repeating: ":\(box.name):", count: range.length)))
             }
         }
-        for (range, name) in emoji.reversed() {
-            out.replaceCharacters(in: range, with: name)
+        replacements.sort { $0.0.location > $1.0.location }
+        for (range, replacement) in replacements {
+            out.replaceCharacters(in: range, with: replacement)
         }
         return (out as String)
             .replacingOccurrences(of: "\u{2028}", with: "\n")
@@ -188,7 +207,7 @@ enum MessageText {
                 }
                 lastHidden = spoiler.index
             } else {
-                parts.append(plain(text, range))
+                parts.append(plain(text, range, includeEdited: true))
                 lastHidden = nil
             }
         }
@@ -452,10 +471,17 @@ private struct Builder {
             }
             previous = (block, style)
         }
-        if text.edited, !text.content.isEmpty {
-            var mark: NSAttributedString = CellText.editedMark()
-            if let previous, previous.style.isCode {
+        if let edited = text.edited, !text.content.isEmpty {
+            var mark: NSAttributedString = CellText.editedMark(
+                tooltip: times.fullDate(Int64(edited.timeIntervalSince1970)))
+            if let previous,
+                previous.block.kind != .paragraph || !previous.block.containers.isEmpty
+            {
+                let beforeSeparator = out.length
                 separate(previous.block, previous.style, nil)
+                out.addAttribute(
+                    .akariEditedMark, value: true,
+                    range: NSRange(location: beforeSeparator, length: out.length - beforeSeparator))
                 mark = mark.attributedSubstring(from: NSRange(location: 1, length: mark.length - 1))
             }
             out.append(mark)

@@ -280,14 +280,16 @@ impl State {
                 );
             }
         }
-        for message in &results.most_recent_messages {
-            if self.note_latest(message) {
+        for message in results.most_recent_messages {
+            let message = self.edits.admit(message);
+            if self.note_latest(&message) {
                 self.reread_boxes(message.channel_id, events);
             }
         }
         if current {
-            for message in &results.first_messages {
-                self.note_first_message(message, false, events);
+            for message in results.first_messages {
+                let message = self.edits.admit(message);
+                self.note_first_message(&message, false, events);
             }
         }
         self.settle(self.now_millis(), events);

@@ -158,10 +158,19 @@ final class MessageTextView: NSTextView {
         [.string]
     }
 
+    private var selectedPlainText: String? {
+        guard let storage = textStorage else {
+            return nil
+        }
+        let text = selectedRanges.map { MessageText.plain(storage, $0.rangeValue) }
+            .joined(separator: "\n")
+        return text.isEmpty ? nil : text
+    }
+
     override func writeSelection(
         to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]
     ) -> Bool {
-        guard types.contains(.string) else {
+        guard types.contains(.string), selectedPlainText != nil else {
             return false
         }
         pboard.declareTypes([.string], owner: nil)
@@ -171,11 +180,9 @@ final class MessageTextView: NSTextView {
     override func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType)
         -> Bool
     {
-        guard type == .string, let storage = textStorage else {
+        guard type == .string, let text = selectedPlainText else {
             return false
         }
-        let text = selectedRanges.map { MessageText.plain(storage, $0.rangeValue) }
-            .joined(separator: "\n")
         return pboard.setString(text, forType: .string)
     }
 
@@ -186,7 +193,7 @@ final class MessageTextView: NSTextView {
         for item in messageMenu() {
             menu.addItem(item)
         }
-        if selectedRange().length > 0 {
+        if selectedRange().length > 0, selectedPlainText != nil {
             if !menu.items.isEmpty {
                 menu.addItem(.separator())
             }
