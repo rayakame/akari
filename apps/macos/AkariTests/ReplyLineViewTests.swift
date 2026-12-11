@@ -454,6 +454,54 @@ struct ReplyLineViewTests {
         #expect(short.content.frame.maxX <= short.bounds.width)
     }
 
+    @Test
+    func aCustomEmojiReflowMarksTheReplyLineForDisplayAndLayout() async throws {
+        let list = BarList()
+        list.window.setContentSize(NSSize(width: 280, height: 400))
+        list.window.layoutIfNeeded()
+        let source = FakeImageSource.failing()
+        let cache = ImageCache(source: source)
+        let long = author(2, String(repeating: "Raymond ", count: 8))
+        let rows = [replyRow(5, at: list.noon, target(by: long, "<:very_long_emoji_name:5>"))]
+        list.controller.show(
+            MessageTableState(rows: rows, reachedOldest: true, images: ImageCacheRef(cache)))
+        list.window.layoutIfNeeded()
+        list.window.displayIfNeeded()
+
+        let line = try cell(5, in: list).replyLine
+        let initialNameWidth = try #require(line.nameFrame).width
+        // Its backing layer says whether it will draw again; NSView's flag reads false there.
+        let redraws = { line.layer?.needsDisplay() == true }
+        list.window.displayIfNeeded()
+        CATransaction.flush()
+        try #require(!redraws())
+
+        try await eventually {
+            line.content.shownText.string == ":very_long_emoji_name:"
+        }
+        line.layoutSubtreeIfNeeded()
+        let shrunkName = try #require(line.nameFrame)
+        #expect(shrunkName.width < initialNameWidth)
+        #expect(line.content.frame.minX == shrunkName.maxX + ReplyLineView.gap)
+
+        // Retrying back to the 18pt emoji box marks the line for display and restores name width.
+        list.window.displayIfNeeded()
+        CATransaction.flush()
+        try #require(!redraws())
+        line.needsLayout = false
+        line.content.needsLayout = false
+        source.replace { _ in
+            try await Task.sleep(for: .seconds(60))
+            throw CancellationError()
+        }
+        cache.retryFailed()
+        #expect(line.content.needsLayout)
+        #expect(line.needsLayout)
+        #expect(redraws())
+        line.layoutSubtreeIfNeeded()
+        #expect(try #require(line.nameFrame).width == initialNameWidth)
+    }
+
     // The New Thread form shows its source as the list does; its line isn't a button there.
     @Test
     func theThreadFormsPreviewShowsTheLineWithoutAJump() throws {
@@ -797,6 +845,21 @@ struct ReplyLineUpdateTests {
         #expect(cell.replyLine.isHidden && cell.spine.isHidden)
         #expect(cell.replyLine.line == nil)
         #expect(cell.replyLine.content.shownText.length == 0)
+    }
+
+    @Test
+    func hittingTheReplyBadgeReachesTheReplyLineMenu() throws {
+        list.show([replyRow(5, at: list.noon, .deleted)])
+        let cell = try #require(try list.cell(of: 5) as? MessageCell)
+        cell.layoutSubtreeIfNeeded()
+        #expect(cell.replyLine.showsBadge)
+
+        let container = try #require(cell.replyLine.superview)
+        let badgeCenter = cell.replyLine.convert(
+            NSPoint(x: ReplyLineView.avatarSize / 2, y: ReplyLineView.height / 2), to: container)
+        let hit = cell.replyLine.hitTest(badgeCenter)
+
+        #expect(hit === cell.replyLine)
     }
 }
 

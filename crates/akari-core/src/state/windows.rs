@@ -8,7 +8,7 @@ use super::replies::{ReplyPreview, ReplyTarget, ReplyTargets};
 use super::types::{Delivery, Message, StarterMessage, User};
 use crate::gateway::MessageUpdate;
 use crate::load_report::PageOutcome;
-use crate::model::{self, ChannelId, MessageId, MessageType, UserId};
+use crate::model::{self, ChannelId, MessageId, MessageType, Timestamp, UserId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WindowLimits {
@@ -157,6 +157,7 @@ pub(crate) struct Outgoing {
 pub(crate) struct Answered {
     pub(crate) target: MessageId,
     pub(crate) preview: Arc<ReplyPreview>,
+    pub(crate) edited_timestamp: Option<Timestamp>,
     // Kept beside the outbox for a retry.
     pub(crate) mention: bool,
 }
@@ -261,6 +262,30 @@ impl Window {
         self.trim(channel_id, limit, away_from_the_load, events)
     }
 
+    fn joining_held(
+        &self,
+        held: Vec<Arc<Message>>,
+        sent: &[MessageId],
+    ) -> (Vec<Arc<Message>>, Vec<ChannelId>) {
+        let newest = self.messages.last().map(|message| message.id);
+        let oldest = self.messages.first().map(|message| message.id);
+        let mut kept = Vec::new();
+        let mut loosened = Vec::new();
+        for message in held {
+            let keep = newest.is_none_or(|newest| message.id > newest)
+                // A page's copy of it is the newer one; before the oldest it would leave a gap.
+                || sent.contains(&message.id)
+                    && (self.oldest || oldest.is_some_and(|oldest| message.id > oldest))
+                    && Window::position(&self.messages, message.id).is_err();
+            if keep {
+                kept.push(message);
+            } else if let Some((ch, _)) = message.replied_to() {
+                loosened.push(ch);
+            }
+        }
+        (kept, loosened)
+    }
+
     #[must_use]
     fn release_held(
         &mut self,
@@ -269,22 +294,9 @@ impl Window {
         events: &mut Vec<StoreEvent>,
     ) -> Vec<ChannelId> {
         let newest = self.messages.last().map(|message| message.id);
-        let oldest = self.messages.first().map(|message| message.id);
         let sent = std::mem::take(&mut self.sent);
-        let mut loosened = Vec::new();
-        let mut held = Vec::new();
-        for message in std::mem::take(&mut self.held) {
-            let keep = newest.is_none_or(|newest| message.id > newest)
-                // A page's copy of it is the newer one; before the oldest it would leave a gap.
-                || sent.contains(&message.id)
-                    && (self.oldest || oldest.is_some_and(|oldest| message.id > oldest))
-                    && Window::position(&self.messages, message.id).is_err();
-            if keep {
-                held.push(message);
-            } else if let Some((ch, _)) = message.replied_to() {
-                loosened.push(ch);
-            }
-        }
+        let held = std::mem::take(&mut self.held);
+        let (held, mut loosened) = self.joining_held(held, &sent);
         let dropped = self
             .held_dropped
             .take()
@@ -377,6 +389,7 @@ impl Window {
                 let mut trimmed = Vec::new();
                 let mut last_dropped = None;
                 for dropped in self.held.drain(..excess) {
+                    self.sent.retain(|sent| *sent != dropped.id);
                     if let Some((target_channel, _)) = dropped.replied_to() {
                         trimmed.push(target_channel);
                     }
@@ -1008,7 +1021,9 @@ impl Windows {
                 window.outbox.remove(index);
                 window.quiet.retain(|quiet| *quiet != pending_id);
                 let trimmed = window.place(channel_id, message.clone(), limit, false, events);
-                if Window::position(&window.held, message.id).is_ok() {
+                if Window::position(&window.held, message.id).is_ok()
+                    && !window.sent.contains(&message.id)
+                {
                     window.sent.push(message.id);
                 }
                 events.push(StoreEvent::MessageReplaced {
@@ -1225,7 +1240,13 @@ impl Windows {
         }
         window.outbox.push(message.clone());
         let target = ReplyTarget::Loaded(answered.preview);
-        self.targets.set(channel, answered.target, target, events);
+        self.targets.set(
+            channel,
+            answered.target,
+            target,
+            answered.edited_timestamp,
+            events,
+        );
         events.push(StoreEvent::MessageInserted(message));
         // The row names the target from here on.
         self.holds.remove(&channel);
@@ -1620,15 +1641,7 @@ impl Windows {
                 window.latest = at_present;
                 window.present_through = through.max(held_deleted).filter(|_| at_present);
                 if at_present {
-                    let newest = window.messages.last().map(|message| message.id);
-                    // Past the page's oldest, a sent message would hide the history between.
-                    let oldest = window.messages.first().map(|message| message.id);
-                    let covered = |id| window.oldest || oldest.is_some_and(|oldest| id > oldest);
-                    let joining = held.into_iter().filter(|message| {
-                        newest.is_none_or(|newest| message.id > newest)
-                            || sent.contains(&message.id) && covered(message.id)
-                    });
-                    for message in joining {
+                    for message in window.joining_held(held, &sent).0 {
                         if let Err(index) = Window::position(&window.messages, message.id) {
                             added.add(message.id);
                             window.messages.insert(index, message);
@@ -1879,12 +1892,14 @@ impl Windows {
             // Our unsent messages stay readable and retryable, so a UI can offer their text again.
             if !window.outbox.is_empty() {
                 let outbox = std::mem::take(&mut window.outbox);
+                let quiet = std::mem::take(&mut window.quiet);
                 let viewed_at = window.viewed_at;
                 let stale_epoch = window.stale_epoch;
                 let placing = window.placing;
                 *window = Window {
                     generation,
                     outbox,
+                    quiet,
                     viewed_at,
                     stale_epoch,
                     placing,

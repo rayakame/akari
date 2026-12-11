@@ -1247,6 +1247,62 @@ fn an_evicted_thread_takes_its_starter_and_that_messages_target() {
     assert!(state.wants_starter(thread));
 }
 
+#[test]
+fn dropping_a_starter_keeps_cached_targets_of_an_open_parent_window() {
+    let mut state = viewing(GENERAL);
+    let general = Snowflake::new(GENERAL);
+    let thread = Snowflake::new(THREAD);
+    load(
+        &mut state,
+        GENERAL,
+        LoadKind::Latest,
+        &[reply_to(10, GENERAL, 200, Some(message(200, GENERAL)))],
+    );
+    load(
+        &mut state,
+        GENERAL,
+        LoadKind::Around(Snowflake::new(300)),
+        &[message(300, GENERAL)],
+    );
+    assert_eq!(state.windows.targets_len(general), 1);
+
+    state.view_channel(thread, &mut Vec::new());
+    let origin = reply_to(19, GENERAL, TARGET, Some(original(GENERAL, "answered")));
+    apply(&mut state, "MESSAGE_CREATE", starter_row(Some(origin)));
+    assert_eq!(state.windows.targets_len(general), 2);
+
+    state.view_channel(general, &mut Vec::new());
+    for other in 1..=9_u64 {
+        state.view_channel(Snowflake::new(900 + other), &mut Vec::new());
+    }
+    assert!(state.messages(thread).is_none());
+    assert!(state.messages(general).is_some());
+
+    assert_eq!(state.windows.targets_len(general), 2);
+}
+
+#[test]
+fn evicting_a_window_prunes_its_cross_channel_reply_targets() {
+    let mut state = viewing(THREAD);
+    let thread = Snowflake::new(THREAD);
+    let other_channel = 300_000_000_000_000_099;
+    let mut cross_reply = reply_to(
+        25,
+        THREAD,
+        TARGET,
+        Some(original(other_channel, "from another channel")),
+    );
+    cross_reply["message_reference"]["channel_id"] = other_channel.to_string().into();
+    apply(&mut state, "MESSAGE_CREATE", cross_reply);
+    assert_eq!(state.windows.targets_len(Snowflake::new(other_channel)), 1);
+
+    for other in 1..=10_u64 {
+        state.view_channel(Snowflake::new(900 + other), &mut Vec::new());
+    }
+    assert!(state.messages(thread).is_none());
+    assert_eq!(state.windows.targets_len(Snowflake::new(other_channel)), 0);
+}
+
 // A refresh's page is the truth within its range: a row it lacks was deleted meanwhile.
 #[test]
 fn a_target_a_refresh_finds_deleted_says_so_on_its_replies() {

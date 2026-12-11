@@ -37,19 +37,50 @@ public struct ReplyLine: Equatable, Sendable {
     /// message that answers none.
     @MainActor
     public static func of(_ message: Message, in store: Store) -> ReplyLine? {
-        guard let answered = message.repliedTo else {
-            return nil
+        batch(for: [message], in: store)[0]
+    }
+
+    @MainActor
+    static func batch(for messages: [Message], in store: Store) -> [ReplyLine?] {
+        var idsByChannel: [ChannelId: [MessageId]] = [:]
+        var seenByChannel: [ChannelId: Set<MessageId>] = [:]
+        for message in messages {
+            guard let answered = message.repliedTo else {
+                continue
+            }
+            if seenByChannel[answered.channelId, default: []].insert(answered.messageId).inserted {
+                idsByChannel[answered.channelId, default: []].append(answered.messageId)
+            }
         }
-        let target = store.replyTarget(
-            channelId: answered.channelId, targetId: answered.messageId)
-        var authorName: String?
-        if case .loaded(let preview) = target {
-            authorName = preview.author.displayName
+        guard !idsByChannel.isEmpty else {
+            return Array(repeating: nil, count: messages.count)
         }
-        return ReplyLine(
-            channelId: answered.channelId, messageId: answered.messageId, target: target,
-            mentionsAuthor: answered.mentionsAuthor, authorName: authorName,
-            channelKnown: store.channel(id: answered.channelId) != nil)
+        var targets: [ChannelId: [MessageId: ReplyTarget]] = [:]
+        var known: [ChannelId: Bool] = [:]
+        for (channelId, targetIds) in idsByChannel {
+            let fetched = store.replyTargets(channelId: channelId, targetIds: targetIds)
+            var byId: [MessageId: ReplyTarget] = [:]
+            byId.reserveCapacity(targetIds.count)
+            for (targetId, target) in zip(targetIds, fetched) {
+                byId[targetId] = target
+            }
+            targets[channelId] = byId
+            known[channelId] = store.channel(id: channelId) != nil
+        }
+        return messages.map { message in
+            guard let answered = message.repliedTo else {
+                return nil
+            }
+            let target = targets[answered.channelId]?[answered.messageId] ?? .notLoaded
+            var authorName: String?
+            if case .loaded(let preview) = target {
+                authorName = preview.author.displayName
+            }
+            return ReplyLine(
+                channelId: answered.channelId, messageId: answered.messageId, target: target,
+                mentionsAuthor: answered.mentionsAuthor, authorName: authorName,
+                channelKnown: known[answered.channelId] ?? false)
+        }
     }
 
     private var preview: ReplyPreview? {
@@ -117,6 +148,11 @@ public struct ReplyLine: Equatable, Sendable {
         }
     }
 
+    /// The line for VoiceOver, using `spokenText` when already rendered (e.g. hidden spoilers).
+    public func accessibilityLabel(for spokenText: String) -> String {
+        authorName.map { "Replying to \($0): \(spokenText)" } ?? spokenText
+    }
+
     /// The line for VoiceOver.
     public var accessibilityLabel: String {
         let text =
@@ -124,7 +160,7 @@ public struct ReplyLine: Equatable, Sendable {
             case .text(let text, _): text.text
             case .placeholder(let words): words
             }
-        return authorName.map { "Replying to \($0): \(text)" } ?? text
+        return accessibilityLabel(for: text)
     }
 
     private enum Media {
@@ -139,7 +175,7 @@ public struct ReplyLine: Equatable, Sendable {
             .command
         } else if preview.voiceMessage {
             .voice
-        } else if preview.hasAttachments || preview.hasEmbeds {
+        } else if (preview.hasAttachments || preview.hasEmbeds) && preview.kind != .pollResult {
             .attachment
         } else {
             nil

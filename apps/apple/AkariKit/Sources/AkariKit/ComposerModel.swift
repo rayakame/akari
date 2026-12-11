@@ -136,9 +136,7 @@ public final class ComposerModel {
             guard reply?.messageId != oldValue?.messageId else {
                 return
             }
-            if let reply {
-                _ = account.holdReply(channelId: channelId, messageId: reply.messageId)
-            } else if !queuedReply {
+            if reply == nil, !queuedReply {
                 account.releaseReply(channelId: channelId)
             }
         }
@@ -269,6 +267,10 @@ public final class ComposerModel {
         guard message.channelId == channelId, actions.reply else {
             return
         }
+        // Again for the same message too: an outage or a reconnect ends the hold, not the reply.
+        guard account.holdReply(channelId: channelId, messageId: message.id) else {
+            return
+        }
         reply = PendingReply(
             messageId: message.id, authorName: row.authorName,
             mention: actions.replyPings && !shift, showsToggle: actions.mentionToggle)
@@ -333,9 +335,18 @@ public final class ComposerModel {
         }
     }
 
-    // Bulk deletes too, which the official client misses.
+    // Bulk deletes too, which the official client misses. A removed channel or server took the
+    // core's hold with it; an outage doesn't end the reply.
     private func endReplyToDeleted(_ batch: EventBatch) {
         guard let target = reply?.messageId else {
+            return
+        }
+        if batch.removedChannels.contains(channelId)
+            || guildId.map(batch.removedGuilds.contains) == true
+        {
+            queuedReply = true
+            defer { queuedReply = false }
+            reply = nil
             return
         }
         let deleted =

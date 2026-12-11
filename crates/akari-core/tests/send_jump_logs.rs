@@ -138,7 +138,7 @@ async fn failed_jump_on_send_does_not_log_discord_error_message() {
     assert!(!window.latest, "expected detached window");
 
     account
-        .send_message(Snowflake::new(CHANNEL), SENT_BODY.to_owned())
+        .send_message(Snowflake::new(CHANNEL), SENT_BODY.to_owned(), None)
         .await
         .unwrap_or_else(|err| panic!("{err}"));
     account.close();

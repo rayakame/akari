@@ -57,6 +57,9 @@ final class ReplyBarView: NSView {
     override var isFlipped: Bool { true }
 
     func show(_ reply: PendingReply) {
+        guard reply != self.reply else {
+            return
+        }
         self.reply = reply
         toggle.isHidden = !reply.showsToggle
         separator.isHidden = !reply.showsToggle
@@ -176,8 +179,12 @@ final class ReplyBarView: NSView {
 
     /// The pointer's place in the bar, `nil` outside it: ✕ brightens under it.
     func pointerMoved(to point: NSPoint?) {
-        close.isHovered = point.map(close.frame.contains) ?? false
-        close.tint = close.isHovered ? Palette.interactiveTextActive : Palette.interactiveText
+        let hovered = point.map(close.frame.contains) ?? false
+        guard hovered != close.isHovered else {
+            return
+        }
+        close.isHovered = hovered
+        close.tint = hovered ? Palette.interactiveTextActive : Palette.interactiveText
     }
 
     @objc private func toggleClicked() {

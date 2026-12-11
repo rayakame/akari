@@ -635,7 +635,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
     // a time.
     private func startFlash(at row: Int?, of message: MessageId) {
         if let old = flash.flatMap({ flash in timeline.items.firstIndex { $0.id == flash.row } }) {
-            (tableView.view(atColumn: 0, row: old, makeIfNecessary: false) as? MessageCell)?
+            (tableView.view(atColumn: 0, row: old, makeIfNecessary: false) as? FlashableRow)?
                 .flash(elapsed: nil, reducesMotion: false)
         }
         guard let row, case .message(let shown, _) = timeline.items[row],
@@ -645,7 +645,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             return
         }
         flash = (timeline.items[row].id, now())
-        (tableView.view(atColumn: 0, row: row, makeIfNecessary: true) as? MessageCell)?
+        (tableView.view(atColumn: 0, row: row, makeIfNecessary: true) as? FlashableRow)?
             .flash(elapsed: 0, reducesMotion: reducesMotion())
     }
 
@@ -1142,6 +1142,8 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             if let notice = row.noticeParts {
                 let cell = reuse(NoticeCell.identifier) as? NoticeCell ?? NoticeCell()
                 cell.images = state.images.cache
+                cell.isHovered = item.id == hovered
+                cell.isReplyTarget = state.replyingTo.map { $0 == row.message.id } ?? false
                 cell.onLink = { [weak self] url in self?.follow(url, in: row) }
                 cell.onOpenThread = openThread
                 cell.menuItems = { [weak self] in self?.menuItems(for: row) ?? [] }
@@ -1151,6 +1153,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
                     message, notice: notice, time: groupTime, followsDay: followsDay,
                     followsLine: followsLine, fullDate: fullDate,
                     reader: row.noticeContext.currentUserId, threadBox: boxParts(row))
+                cell.flash(elapsed: flashElapsed(item.id), reducesMotion: reducesMotion())
                 return cell
             }
             let cell =
@@ -1502,13 +1505,18 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
     // The row the pending reply answers has the official client's tint while the bar is up.
     private func markReplyTarget() {
         tableView.enumerateAvailableRowViews { rowView, index in
-            guard let cell = rowView.view(atColumn: 0) as? MessageCell,
-                timeline.items.indices.contains(index),
+            guard timeline.items.indices.contains(index),
                 case .message(let row, _) = timeline.items[index]
             else {
                 return
             }
-            cell.isReplyTarget = state.replyingTo.map { $0 == row.message.id } ?? false
+            let target = state.replyingTo.map { $0 == row.message.id } ?? false
+            let cell = rowView.view(atColumn: 0)
+            if let message = cell as? MessageCell {
+                message.isReplyTarget = target
+            } else if let notice = cell as? NoticeCell {
+                notice.isReplyTarget = target
+            }
         }
     }
 
@@ -2145,7 +2153,12 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         hoverBar.isPointerInside =
             !hoverBar.isHidden && pointer.map { hoverBar.frame.contains($0) } == true
         tableView.enumerateAvailableRowViews { rowView, index in
-            (rowView.view(atColumn: 0) as? MessageCell)?.isHovered = index == row
+            let cell = rowView.view(atColumn: 0)
+            if let message = cell as? MessageCell {
+                message.isHovered = index == row
+            } else if let notice = cell as? NoticeCell {
+                notice.isHovered = index == row
+            }
         }
         // The table can briefly hold more rows than the timeline while it updates.
         let group =
@@ -2206,7 +2219,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         let rect = tableView.rect(ofRow: index)
         let box = cell.box
         let top = rect.minY + cell.bounds.height - box.height
-        let header = startsGroup && !(cell is NoticeCell) && row.shown.kind != .reply
+        let header = startsGroup && !(cell is NoticeCell) && row.reply == nil
         let overhang = header ? MessageHoverBar.headerOverhang : MessageHoverBar.overhang
         let width = MessageHoverBar.width(buttons: hoverBar.items.count)
         let frame = NSRect(

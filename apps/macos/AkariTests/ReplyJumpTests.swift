@@ -477,7 +477,7 @@ struct ReplyScreenTests {
 }
 
 // A list away from the present: the bar over its bottom after a reply's jump, and its button.
-@MainActor
+@MainActor @Suite(.serialized)
 struct ReplyWayBackScreenTests {
     let screens = SessionScreenTests()
     let account = FormattedAccount(contents: ["test"], thread: true)
@@ -515,7 +515,6 @@ struct ReplyWayBackScreenTests {
                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
         }
         window.sendEvent(try #require(event(.leftMouseDown)))
-        try await Task.sleep(for: .milliseconds(30))
         window.sendEvent(try #require(event(.leftMouseUp)))
     }
 

@@ -1,6 +1,6 @@
 // D73, counted in steps so it holds on any machine.
 
-use crate::parse_with_steps;
+use crate::{parse_inline_reply_with_steps, parse_with_steps};
 
 use crate::STEPS_PER_BYTE as K;
 
@@ -8,18 +8,21 @@ fn steps(source: &str) -> u64 {
     parse_with_steps(source).1
 }
 
+fn reply_steps(source: &str) -> u64 {
+    parse_inline_reply_with_steps(source).1
+}
+
 pub(crate) fn assert_bounded(source: &str) {
-    if let Some(problem) = over_bound(source) {
+    if let Some(problem) = over_bound(source, steps(source), "parse") {
         panic!("{problem}");
     }
 }
 
-fn over_bound(source: &str) -> Option<String> {
-    let steps = steps(source);
+fn over_bound(source: &str, steps: u64, mode: &str) -> Option<String> {
     let bound = K * (source.len() as u64 + 1);
     (steps > bound).then(|| {
         format!(
-            "{steps} steps for {} bytes (bound {bound}): {:?}",
+            "{mode}: {steps} steps for {} bytes (bound {bound}): {:?}",
             source.len(),
             source.chars().take(40).collect::<String>()
         )
@@ -110,6 +113,11 @@ pub(crate) fn pathological_at(scale: usize) -> Vec<String> {
         r("* a\n", 804),
         r("1. a\n", 666),
         r("<a@b.c?", 571),
+        "```ansi\n".to_owned() + &r("\x1b[1", 1000) + "\n```",
+        "```ansi\n".to_owned() + &r("\x1b[1;", 1000) + "\n```",
+        "```ansi\n".to_owned() + &r("\x1b[1m", 1000) + "\n```",
+        "```ansi\n\x1b[".to_owned() + &r("1", 4000) + "\n```",
+        r("```   ``` ", 400),
     ]
 }
 
@@ -129,7 +137,9 @@ fn pathological_inputs_stay_linear() {
     let mut problems = Vec::new();
     for (before, after) in deep_contexts() {
         for input in pathological_at(1) {
-            problems.extend(over_bound(&format!("{before}{input}{after}")));
+            let full = format!("{before}{input}{after}");
+            problems.extend(over_bound(&full, steps(&full), "parse"));
+            problems.extend(over_bound(&full, reply_steps(&full), "reply"));
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
@@ -142,12 +152,17 @@ fn steps_grow_linearly() {
         for (once, twice) in pathological_at(1).into_iter().zip(pathological_at(2)) {
             let once = format!("{before}{once}{after}");
             let twice = format!("{before}{twice}{after}");
-            let (a, b) = (steps(&once), steps(&twice));
-            if b * 10 > a * 22 + 100 {
-                problems.push(format!(
-                    "{a} steps, then {b} for twice the input: {:?}",
-                    once.chars().take(40).collect::<String>()
-                ));
+            for (mode, measure) in [
+                ("parse", steps as fn(&str) -> u64),
+                ("reply", reply_steps as fn(&str) -> u64),
+            ] {
+                let (a, b) = (measure(&once), measure(&twice));
+                if b * 10 > a * 22 + 100 {
+                    problems.push(format!(
+                        "{mode}: {a} steps, then {b} for twice the input: {:?}",
+                        once.chars().take(40).collect::<String>()
+                    ));
+                }
             }
         }
     }

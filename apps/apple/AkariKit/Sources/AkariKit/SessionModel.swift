@@ -587,7 +587,11 @@ public final class SessionModel {
     /// the channel, else the channel opens where it lives and jumps once its list is open.
     public func jump(to message: MessageId, in channel: ChannelId) {
         if let list = [messages, split].compactMap({ $0 }).first(where: { $0.channelId == channel }) {
-            jumping = Task { await list.jump(to: message) }
+            if list.jumpOnOpen != nil {
+                list.jumpOnOpen = message
+            } else {
+                jumping = Task { await list.jump(to: message) }
+            }
             return
         }
         go(to: channel)
@@ -772,17 +776,20 @@ public final class SessionModel {
             guard let source = form.source?.id else {
                 continue
             }
+            let targetChanged =
+                form.sourceReply.map { batch.replyTargetsChanged[$0.channelId]?.contains($0.messageId) == true }
+                ?? false
+            var followed = false
             if batch.deletedMessages[channel]?.contains(source) == true {
                 form.dropSource()
             } else if batch.updatedMessages[channel]?.contains(source) == true
-                || batch.clearedWindows.contains(channel),
+                || batch.clearedWindows.contains(channel) || targetChanged,
                 let edited = store.messages(channelId: channel, ids: [source]).first
             {
                 form.follow(edited)
+                followed = true
             }
-            if let line = form.sourceReply,
-                renamed || batch.replyTargetsChanged[line.channelId]?.contains(line.messageId) == true
-            {
+            if form.sourceReply != nil, !followed, renamed || targetChanged {
                 form.readSourceReply()
             }
         }
@@ -1187,6 +1194,7 @@ public final class SessionModel {
             let lines = store.messages(channelId: channel, ids: pending).map(\.content)
             drafts.append(lines, to: channel)
         }
+        drafts.refusedReplies.removeAll()
     }
 
     /// Ends the session. Releasing the model without calling it ends the event loop too.
@@ -1252,8 +1260,9 @@ public final class SessionModel {
             shownForms = shownForms.filter { store.ageGate(channelId: $0) == .open }
         }
         // A list the session replaces on its own isn't one the user chose to read.
-        if case .guild(let id) = place, batch.ready || batch.guildListChanged,
-            store.guild(id: id) == nil
+        if case .guild(let id) = place,
+            ((batch.ready || batch.guildListChanged) && store.guild(id: id) == nil)
+                || batch.droppedGuilds.contains(id)
         {
             engaged = false
             enter(.home)
@@ -1282,6 +1291,9 @@ public final class SessionModel {
         let onItsOwn = sawReady && !batch.ready
         formModels = formModels.filter { !batch.removedChannels.contains($0.key) }
         shownForms.subtract(batch.removedChannels)
+        for channel in batch.removedChannels {
+            drafts.replies.removeValue(forKey: channel)
+        }
         followForms(batch)
         if !batch.channelsChanged.isEmpty || batch.everythingChanged {
             takeOverForms(onItsOwn: onItsOwn)

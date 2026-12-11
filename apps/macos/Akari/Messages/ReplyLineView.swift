@@ -25,7 +25,7 @@ final class ReplyLineView: NSView {
 
     let avatar = ImageLayerView()
     let content = ReplyContentButton()
-    private let badge = NSImageView()
+    private let badge = RowIcon()
     private(set) var line: ReplyLine?
     private var name: NSAttributedString?
 
@@ -216,7 +216,9 @@ final class ReplyContentButton: NSButton {
         setButtonType(.momentaryChange)
         line.font = ReplyLineView.font
         line.onReflow = { [weak self] in
+            self?.needsLayout = true
             self?.superview?.needsLayout = true
+            self?.superview?.needsDisplay = true
         }
         addSubview(line)
         for icon in [leading, trailing] {
@@ -251,7 +253,7 @@ final class ReplyContentButton: NSButton {
             } else {
                 MessageText.accessible(text)
             }
-        setAccessibilityLabel(reply.authorName.map { "Replying to \($0): \(words)" } ?? words)
+        setAccessibilityLabel(reply.accessibilityLabel(for: words))
         setAccessibilityHelp(jumps ? "Jump To Reply" : nil)
         show()
     }

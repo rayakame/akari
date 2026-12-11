@@ -182,4 +182,47 @@ struct JumpFlashTests {
 
         #expect(try flash(of: 120) != nil)
     }
+
+    @Test
+    func aJumpToAReplyableNoticeFlashesAndReloadsAndClearsIt() throws {
+        var rows = list.page
+        let targetIndex = try #require(rows.firstIndex { $0.id.rawValue == 120 })
+        rows[targetIndex] = row(120, by: author(4, "Kim"), at: list.noon, kind: .userJoin)
+        jumped(to: 120, rows: rows)
+
+        let cell = try #require(try list.cell(of: 120) as? NoticeCell)
+        #expect(cell.flashAnimation != nil)
+        #expect(cell.flashOverlayAnimation != nil)
+        #expect(cell.flashFrame == cell.box)
+        #expect(cell.flashBar.frame == NSRect(x: 0, y: 0, width: 2, height: cell.box.height))
+        #expect(cell.subviews.count >= 4)
+        #expect(cell.subviews[0].hitTest(NSPoint(x: 10, y: 10)) == nil)
+        #expect(cell.subviews[1].hitTest(NSPoint(x: 10, y: 10)) == nil)
+
+        cell.flash(elapsed: nil, reducesMotion: false)
+        clock.now += 1
+        list.table.reloadData(forRowIndexes: [list.index(of: 120)], columnIndexes: [0])
+        let reloaded = try #require(try list.cell(of: 120) as? NoticeCell)
+        #expect(reloaded.flashAnimation != nil)
+        #expect(reloaded.flashOverlayAnimation != nil)
+
+        list.show(MessageTableState(rows: rows, messageJump: jump(to: 121, 2)))
+        #expect(try #require(try list.cell(of: 120) as? NoticeCell).flashAnimation == nil)
+        #expect(try flash(of: 121) != nil)
+
+        list.show(MessageTableState(rows: rows, messageJump: jump(to: 120, 3)))
+        #expect(try flash(of: 121) == nil)
+        #expect(try #require(try list.cell(of: 120) as? NoticeCell).flashAnimation != nil)
+
+        var manyNotices = rows
+        let otherIndex = try #require(manyNotices.firstIndex { $0.id.rawValue == 195 })
+        manyNotices[otherIndex] = row(195, by: author(4, "Kim"), at: list.noon + 900, kind: .userJoin)
+        list.show(MessageTableState(rows: manyNotices, messageJump: jump(to: 120, 3)))
+        list.scroll(toRowOf: 195)
+        let flashing = list.visibleRows.filter { row in
+            (list.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? NoticeCell)?
+                .flashAnimation != nil
+        }
+        #expect(flashing.isEmpty)
+    }
 }

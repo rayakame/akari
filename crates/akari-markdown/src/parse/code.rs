@@ -48,7 +48,18 @@ impl Parser {
         };
         let code = trim_newlines(text, code_start..close);
         let mut pieces = Vec::new();
-        input.pieces(code, |span| pieces.push(span));
+        let strip_ansi = self.rules.line
+            && language
+                .as_ref()
+                .is_some_and(|l| text[l.clone()].eq_ignore_ascii_case("ansi"));
+        if strip_ansi {
+            self.steps += code.len() as u64;
+            strip_ansi_sgr(text, code, |part| {
+                input.pieces(part, |span| pieces.push(span));
+            });
+        } else {
+            input.pieces(code, |span| pieces.push(span));
+        }
         Some(Match::new(
             Node::CodeBlock {
                 language: language.map(|l| input.span(l)),
@@ -144,4 +155,46 @@ fn strip_spaces(text: &str, range: Range<usize>) -> Range<usize> {
     let start = range.start + usize::from(inner.starts_with('`') && s.starts_with(' '));
     let end = range.end - usize::from(inner.ends_with('`') && s.ends_with(' '));
     start..end.max(start)
+}
+
+// Matches Discord's ANSI SGR pattern: `\x1b\[(\d+(?:[:;]\d+)*)m`.
+fn ansi_sgr_len(bytes: &[u8]) -> Option<usize> {
+    if bytes.first() != Some(&0x1b) || bytes.get(1) != Some(&b'[') {
+        return None;
+    }
+    let mut i = 2;
+    let digits = bytes[i..].iter().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 {
+        return None;
+    }
+    i += digits;
+    while matches!(bytes.get(i), Some(b':' | b';')) {
+        i += 1;
+        let more = bytes[i..].iter().take_while(|b| b.is_ascii_digit()).count();
+        if more == 0 {
+            return None;
+        }
+        i += more;
+    }
+    (bytes.get(i) == Some(&b'm')).then_some(i + 1)
+}
+
+fn strip_ansi_sgr(text: &str, range: Range<usize>, mut each: impl FnMut(Range<usize>)) {
+    let bytes = text.as_bytes();
+    let mut kept = range.start;
+    let mut i = range.start;
+    while i < range.end {
+        if let Some(len) = ansi_sgr_len(&bytes[i..range.end]) {
+            if i > kept {
+                each(kept..i);
+            }
+            i += len;
+            kept = i;
+        } else {
+            i += 1;
+        }
+    }
+    if kept < range.end {
+        each(kept..range.end);
+    }
 }

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::State;
 use super::creating::{EPHEMERAL, STARTS_THREADS as USER_MESSAGE};
 use crate::model::{
-    ChannelId, ChannelType, MessageId, MessageReferenceType, MessageType, Permissions,
+    ChannelId, ChannelType, MessageId, MessageReferenceType, MessageType, Permissions, Timestamp,
 };
 use crate::state::events::StoreEvent;
 use crate::state::permissions::{PRIVATE, silenced};
@@ -41,7 +41,6 @@ impl State {
     ) -> Option<Arc<Message>> {
         self.message(channel, target)
             .filter(|message| self.message_actions_of(message, now_millis).reply)
-            .filter(|_| !self.refused_as_deleted(channel, target))
     }
 
     // Discord said so before the gateway's delete removed its copy.
@@ -56,18 +55,24 @@ impl State {
         channel: ChannelId,
         target: MessageId,
         now_millis: i64,
-    ) -> Option<Arc<ReplyPreview>> {
+    ) -> Option<(Arc<ReplyPreview>, Option<Timestamp>)> {
         if let Some(message) = self.message(channel, target) {
-            let allowed = self.message_actions_of(&message, now_millis).reply
-                && !self.refused_as_deleted(channel, target);
-            return allowed.then(|| Arc::new(ReplyPreview::of(&message)));
+            return self
+                .message_actions_of(&message, now_millis)
+                .reply
+                .then(|| {
+                    (
+                        Arc::new(ReplyPreview::of(&message)),
+                        message.edited_timestamp,
+                    )
+                });
         }
-        let preview = self.windows.held_preview(channel, target)?;
+        let (preview, edited_timestamp) = self.windows.held_preview(channel, target)?;
         let place = self.entities.channels.get(&channel)?;
         let permissions = self.permissions_in(place, now_millis);
         let allowed = preview.flags & EPHEMERAL == 0
             && self.takes_replies(place, permissions, u16::from(preview.kind));
-        allowed.then_some(preview)
+        allowed.then_some((preview, edited_timestamp))
     }
 
     pub(crate) fn hold_reply(
@@ -82,10 +87,7 @@ impl State {
                 self.windows.hold_reply(&message, events);
                 true
             }
-            None => {
-                self.windows.release_reply(channel);
-                false
-            }
+            None => false,
         }
     }
 
@@ -192,7 +194,8 @@ impl State {
             .as_deref()
             .is_some_and(|reference| reference.kind == MessageReferenceType::Forward);
 
-        let reply = self.takes_replies(channel, permissions, kind);
+        let reply = self.takes_replies(channel, permissions, kind)
+            && !self.refused_as_deleted(message.channel_id, message.id);
         let pinnable = !system_dm
             && user_message
             && can(Permissions::PIN_MESSAGES | Permissions::READ_MESSAGE_HISTORY)

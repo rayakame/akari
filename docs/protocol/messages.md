@@ -221,11 +221,11 @@ the host says when a reply starts: `Account::hold_reply(channel, message)` makes
 `Loaded` from the window's message and keeps it for the channel, outside the window and past
 the bound, patched by MESSAGE_UPDATE and made `Deleted` by MESSAGE_DELETE and
 MESSAGE_DELETE_BULK like any target. One message is held per channel; another call replaces
-it, and a call for a message that takes no reply answers false and leaves nothing held. The
-hold ends when a reply is queued in the channel (from then on the row names the target), with
-`Account::release_reply(channel)`, when the channel leaves the store (CHANNEL_DELETE,
-THREAD_DELETE, GUILD_DELETE, a READY without it) and with `Account::close`. An evicted window
-doesn't end it. It lasts for the session and isn't written to the cache.
+it, and a call for a message that takes no reply answers false and leaves any existing hold
+intact. The hold ends when a reply is queued in the channel (from then on the row names the
+target), with `Account::release_reply(channel)`, when the channel leaves the store
+(CHANNEL_DELETE, THREAD_DELETE, GUILD_DELETE, a READY without it) and with `Account::close`.
+An evicted window doesn't end it. It lasts for the session and isn't written to the cache.
 
 **Retry.** `retry_message` sends the same body again: the reference, the ping as it was queued
 (kept beside the outbox, since a non-pinging row's `mentions` can't say it) and the nonce. The

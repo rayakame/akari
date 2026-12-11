@@ -279,8 +279,13 @@ final class FakeAccount: Account, @unchecked Sendable {
         let message: MessageId?
     }
 
+    let refuseHold = Locked<Bool>(false)
+
     override func holdReply(channelId: ChannelId, messageId: MessageId) -> Bool {
         replyHolds.withLock { $0.append(ReplyHold(channel: channelId, message: messageId)) }
+        if refuseHold.current {
+            return false
+        }
         heldReplies.withLock { $0[channelId] = messageId }
         return true
     }

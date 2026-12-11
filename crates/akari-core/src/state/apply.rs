@@ -1833,7 +1833,9 @@ impl State {
         let send = message.id;
         match reply {
             Some(reply) => {
-                let Some(preview) = self.answered(channel, reply.message, now_millis) else {
+                let Some((preview, edited_timestamp)) =
+                    self.answered(channel, reply.message, now_millis)
+                else {
                     return false;
                 };
                 let guild = self
@@ -1847,6 +1849,7 @@ impl State {
                 let answers = Some(Answered {
                     target: reply.message,
                     preview,
+                    edited_timestamp,
                     mention,
                 });
                 if !self.windows.queue(channel, message, answers, events) {

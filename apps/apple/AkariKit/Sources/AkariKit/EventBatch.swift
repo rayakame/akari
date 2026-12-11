@@ -31,6 +31,9 @@ struct EventBatch {
     var postCountsChanged: Set<ChannelId> = []
     // Left or deleted, not down for an outage.
     var removedGuilds: Set<GuildId> = []
+    // Down for an outage, even if recovered in the same batch: core dropped their windows and holds.
+    var unavailableGuilds: Set<GuildId> = []
+    var droppedGuilds: Set<GuildId> { unavailableGuilds.union(removedGuilds) }
     var windowsChanged: Set<ChannelId> = []
     // Every message was dropped; a page that replaced them names none of its rows.
     var clearedWindows: Set<ChannelId> = []
@@ -64,9 +67,13 @@ struct EventBatch {
                 currentUserChanged = true
             case .userUpdated(let user):
                 usersChanged.insert(user)
-            case .guildAdded(let guild), .guildUnavailable(let guild):
+            case .guildAdded(let guild):
                 guildsChanged.insert(guild)
                 guildListChanged = true
+            case .guildUnavailable(let guild):
+                guildsChanged.insert(guild)
+                guildListChanged = true
+                unavailableGuilds.insert(guild)
             case .guildRemoved(let guild):
                 guildsChanged.insert(guild)
                 guildListChanged = true

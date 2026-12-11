@@ -344,12 +344,13 @@ public final class MessageListModel {
             jumpOnOpen = nil
             account.viewChannel(channelId: channelId)
             endReplyReturn()
-            // Stale rows around the message may be outdated; a load brings them anew.
-            await land(on: target, reload: isStale)
+            await land(on: target)
             // A jump that didn't land leaves a list without rows nothing else would fill.
             if !hasMessages, !retired, activeLoads[lastPlacing] == nil {
                 await load(.latest)
             }
+        } else if activeLoads[lastPlacing] == .aroundMessage || activeLoads[lastPlacing] == .around {
+            account.viewChannel(channelId: channelId)
         } else if hasMessages && !isStale {
             account.supersedeAroundLoads(channelId: channelId)
             account.viewChannel(channelId: channelId)
@@ -373,6 +374,8 @@ public final class MessageListModel {
     }
 
     public func jumpToPresent() async {
+        jumpOnOpen = nil
+        wayBack = nil
         await load(.latest)
     }
 
@@ -384,6 +387,7 @@ public final class MessageListModel {
             composer.cancelReply()
             return
         }
+        jumpOnOpen = nil
         account.markRead(channelId: channelId)
         endNewMessagesLine()
         // The core may hold a jump's page the list hasn't shown yet.
@@ -400,6 +404,7 @@ public final class MessageListModel {
         guard newMessagesLine != nil, let readUpTo else {
             return
         }
+        jumpOnOpen = nil
         endReplyReturn()
         // A channel never read has no position to load around; its line is among the loaded rows.
         // A jump to a message still loading would land after the scroll.
@@ -436,17 +441,22 @@ public final class MessageListModel {
         await land(on: messageId)
     }
 
-    private func land(on messageId: MessageId, reload: Bool = false) async {
+    private func land(on messageId: MessageId) async {
+        jumpOnOpen = nil
         let placing = activeLoads[lastPlacing]
         // The running load jumps once its messages are in.
         if placing == .aroundMessage, jumpingTo == messageId {
             return
         }
-        // A load still placing the list would replace the rows the jump scrolls.
-        if placing != nil || reload || !loadedRange(reaches: messageId) {
+        // A load still placing the list would replace the rows the jump scrolls; stale rows may
+        // be outdated.
+        if placing != nil || isStale || !loadedRange(reaches: messageId) {
             jumpingTo = messageId
             let (ticket, outcome) = await load(.aroundMessage, around: messageId)
             guard outcome == .applied, ticket == lastPlacing else {
+                if ticket == lastPlacing {
+                    wayBack = nil
+                }
                 if !retired, owedPresent != nil, activeLoads[lastPlacing] == nil {
                     await load(.latest)
                 }
@@ -455,6 +465,12 @@ public final class MessageListModel {
         }
         messageJumps += 1
         messageJump = MessageJump(messageId: messageId, number: messageJumps)
+        if let owner = wayBack, owner.target == messageId {
+            wayBack = nil
+            if !atPresent {
+                replyReturn = owner.reply
+            }
+        }
     }
 
     /// A click on a reply's line: jumps to the message it answers, loading around it when it
@@ -472,15 +488,7 @@ public final class MessageListModel {
         if row.message.delivery == .sent, row.message.channelId == channelId {
             wayBack = (reply: row.message.id, target: line.messageId)
         }
-        let jumps = messageJumps
         await land(on: line.messageId)
-        // A later click sharing this load owns the way back; any other jump since ended it.
-        if messageJumps > jumps, let owner = wayBack, messageJump?.messageId == owner.target,
-            !atPresent
-        {
-            replyReturn = owner.reply
-            wayBack = nil
-        }
     }
 
     /// A thread's starter row's Jump: to the message the thread started from, where it lives in
@@ -709,6 +717,7 @@ public final class MessageListModel {
 
     // Marked read or a send: only a message newer than what is known now starts the next line.
     func endNewMessagesLine() {
+        jumpOnOpen = nil
         markedFrom = nil
         pendingMarks = nil
         hiddenLineFrom = nil
@@ -779,12 +788,13 @@ public final class MessageListModel {
         }
         let updated = (batch.updatedMessages[channelId] ?? []).union(repliers(to: batch))
         let hadRows = hasMessages
+        let guildDropped = guildId.map(batch.droppedGuilds.contains) == true
         // How attachments show and what covers them come with the records; a new session
         // brings new settings and conversations.
         let everyRow =
             justPlaced || batch.everythingChanged || namesChanged(batch) || batch.displaySettingsChanged
-            || batch.clearedWindows.contains(channelId)
-        if batch.windowsChanged.contains(channelId) {
+            || batch.clearedWindows.contains(channelId) || guildDropped
+        if batch.windowsChanged.contains(channelId) || guildDropped {
             reload(rereading: everyRow ? Set(rows.map(\.message.id)) : updated)
         } else if everyRow {
             reread(Set(rows.map(\.message.id)))
@@ -792,6 +802,7 @@ public final class MessageListModel {
             reread(updated)
         }
         if justPlaced || batch.everythingChanged || namesChanged(batch)
+            || batch.replyTargetsChanged[channelId] != nil
             || (guildId == nil && batch.channelsChanged[nil]?.contains(channelId) == true)
         {
             actionsVersion += 1
@@ -881,6 +892,7 @@ public final class MessageListModel {
     // Drops the pages of the jumps still loading; what comes after places the list.
     private func supersedeJumps() {
         account.supersedeAroundLoads(channelId: channelId)
+        wayBack = nil
         loads += 1
         lastPlacing = loads
     }
@@ -991,6 +1003,9 @@ public final class MessageListModel {
             reachedOldest = false
             atPresent = true
             isStale = false
+            if replyReturn != nil {
+                replyReturn = nil
+            }
             placeNewMessagesLine()
             readPost()
             return
@@ -999,8 +1014,8 @@ public final class MessageListModel {
         var held = Dictionary(rows.map { ($0.message.id, $0) }) { first, _ in first }
         let unread = ids.filter { held[$0] == nil || changed.contains($0) }
         if !unread.isEmpty {
-            for message in store.messages(channelId: channelId, ids: unread) {
-                held[message.id] = row(message.id, message)
+            for fresh in readRows(for: unread) {
+                held[fresh.message.id] = fresh
             }
         }
         let shown = Set(ids)
@@ -1098,25 +1113,38 @@ public final class MessageListModel {
         Date(timeIntervalSince1970: Double((id.rawValue >> 22) + 1_420_070_400_000) / 1000)
     }
 
+    private func readRows(for ids: [MessageId]) -> [Row] {
+        let fresh = store.messages(channelId: channelId, ids: ids)
+        let resolved = fresh.map { message -> (Message, Row.Starter?, Message) in
+            let starter = starter(of: message)
+            // A loaded starter draws the original, which is worded for its own kind.
+            let shown = if case .loaded(let original)? = starter { original } else { message }
+            return (message, starter, shown)
+        }
+        let replies = ReplyLine.batch(for: resolved.map(\.2), in: store)
+        return zip(resolved, replies).map { resolved, reply in
+            let (message, starter, shown) = resolved
+            return row(message.id, message, starter: starter, shown: shown, reply: reply)
+        }
+    }
+
     private func reread(_ changed: Set<MessageId>) {
         let ids = rows.map(\.message.id).filter(changed.contains)
         guard !ids.isEmpty else {
             return
         }
-        let fresh = Dictionary(
-            store.messages(channelId: channelId, ids: ids).map { ($0.id, $0) }
-        ) { first, _ in first }
-        rows = rows.map { row in
-            fresh[row.message.id].map { self.row(row.id, $0) } ?? row
+        let fresh = Dictionary(readRows(for: ids).map { ($0.message.id, $0) }) { first, _ in first }
+        rows = rows.map { existing in
+            fresh[existing.message.id].map { row(existing.id, $0.message, from: $0) } ?? existing
         }
         nameOwner()
     }
 
-    private func row(_ id: MessageId, _ message: Message) -> Row {
+    private func row(
+        _ id: MessageId, _ message: Message, starter: Row.Starter?, shown: Message,
+        reply: ReplyLine?
+    ) -> Row {
         let thread = message.kind == .threadCreated ? message.reference?.channelId : nil
-        let starter = starter(of: message)
-        // A loaded starter draws the original, which is worded for its own kind.
-        let shown = if case .loaded(let original)? = starter { original } else { message }
         return Row(
             id: id, message: message, starter: starter,
             threadLinked: thread.map {
@@ -1125,7 +1153,7 @@ public final class MessageListModel {
             noticeContext: noticeContext(for: shown),
             authorName: shown.fromWebhook ? shown.author.displayName : name(of: shown.author),
             threadBox: ThreadBox.of(message, in: store, name: name(of:)),
-            reply: ReplyLine.of(shown, in: store),
+            reply: reply,
             replyRefused: composer.replyWasRefused(message.id))
     }
 

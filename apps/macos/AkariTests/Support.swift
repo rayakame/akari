@@ -101,7 +101,7 @@ func row(
     stickerFormat: StickerFormatType = .png, delivery: Delivery = .sent, edited: Date? = nil, reference: MessageReference? = nil,
     hasThread: Bool = false, fields: [EmbedField] = [],
     context: Message.NoticeContext = .init(), authorName: String? = nil,
-    threadBox: ThreadBox? = nil
+    threadBox: ThreadBox? = nil, reply: ReplyLine? = nil
 ) -> MessageListModel.Row {
     let files =
         files
@@ -122,7 +122,7 @@ func row(
         applicationName: nil, embedFields: fields)
     return MessageListModel.Row(
         id: MessageId(rawValue: key ?? raw), message: message, noticeContext: context,
-        authorName: authorName, threadBox: threadBox)
+        authorName: authorName, threadBox: threadBox, reply: reply)
 }
 
 func keyDown(_ characters: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags = [])

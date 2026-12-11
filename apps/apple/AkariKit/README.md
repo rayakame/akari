@@ -102,16 +102,20 @@ screen, so views render from them without calling into Rust.
   `replyPings`, off with Shift) and asks for the focus (`focusRequests`),
   `toggleReplyMention()` is the bar's switch, `cancelReply()` its ✕. It ends when the send is
   queued, when its message is deleted (a bulk delete too, or `ReplyTargetChanged` to deleted),
-  and when the core refuses the reply before queueing it (`Problem.replyTargetGone`; the draft
-  stays). `reply`'s one setter is where the core is told: a new message is held
-  (`Account.holdReply`), so the reply can be sent after the message left the loaded ones, and
-  an end other than the send lets go (`releaseReply`; the core does that itself when it queues
-  the reply). A reply read back from the session's drafts on returning to a channel holds
-  nothing again: the core's hold lasts for the session. The bar's name is the list's: the
-  message list renames it when names change, from the row or, once the message left the
-  list, from the held preview. `replyWasRefused(_:)` says whether a failed message is a reply
-  Discord refused for its deleted message (`RequestError.ReplyTargetDeleted` on its send or
-  retry, until the next retry or its discard); the row has it as `replyRefused`.
+  when its channel or server is removed (not for an outage), and when the core refuses the
+  reply before queueing it (`Problem.replyTargetGone`; the draft stays). `startReply` holds the
+  message first (`Account.holdReply`), so the reply can be sent after the message left the
+  loaded ones, and starts nothing when the core refuses the hold, leaving the pending reply and
+  its hold as they were; `reply`'s setter lets go on an end other than the send
+  (`releaseReply`; the core does that itself when it queues the reply or the channel goes). A
+  reply read back from the session's drafts on returning to a channel holds nothing again: the
+  core's hold lasts for the session. A server outage or a reconnect ends the hold but not the
+  reply: Reply on its message holds it again, else its send can end in
+  `Problem.replyTargetGone`. The bar's name is the list's: the message list renames it when
+  names change, from the row or, once the message left the list, from the held preview.
+  `replyWasRefused(_:)` says whether a failed message is a reply Discord refused for its
+  deleted message (`RequestError.ReplyTargetDeleted` on its send or retry, until the next retry
+  or its discard); the row has it as `replyRefused`.
 - `ViewerModel` is the media viewer's (`docs/ui/viewer.md`): `attachments(of:from:shows:)` and
   `embed(_:from:)` pick the items a click opens (a message's shown images and videos, an embed's
   gallery, its image or GIFV alone), and `messages.viewer(_:at:of:)` makes the model with the

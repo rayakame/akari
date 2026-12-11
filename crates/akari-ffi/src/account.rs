@@ -439,9 +439,9 @@ impl Account {
     /// The user started a reply to the message in the channel: a reply to it can be sent also
     /// once it leaves the loaded messages, and its `reply_target` stays loaded. One message per
     /// channel; another call replaces it. Held until a reply is queued in the channel,
-    /// `release_reply`, the channel's removal or `close`. False, with nothing held for the
-    /// channel, where `message_actions` has no `reply` for the message or Discord refused a
-    /// reply to it as deleted.
+    /// `release_reply`, the channel's removal or `close`. False, leaving any existing hold for
+    /// the channel intact, where `message_actions` has no `reply` for the message or Discord
+    /// refused a reply to it as deleted.
     pub fn hold_reply(&self, channel_id: ChannelId, message_id: MessageId) -> bool {
         self.core.hold_reply(channel_id, message_id)
     }

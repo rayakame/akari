@@ -49,7 +49,7 @@ offers nothing: the client gives it no bar and no menu. For every other message:
 
 | Action | Offered when |
 |---|---|
-| `reply` | not the system DM; Send Messages and Read Message History (a private channel grants both); a replyable type. In a thread Send Messages already says whether the user may write there: an archived thread they could reopen takes a reply, a locked one only from a moderator (Manage Threads) |
+| `reply` | not the system DM; Send Messages and Read Message History (a private channel grants both); a replyable type. In a thread Send Messages already says whether the user may write there: an archived thread they could reopen takes a reply, a locked one only from a moderator (Manage Threads). Not a message Discord refused a reply to as deleted |
 | `reply_pings` | `reply`, and the message isn't the user's own: the reply starts with the ping on. Shift at the click turns it off (the UI's part) |
 | `mention_toggle` | `reply`, not the user's own message, not a private channel: the reply bar has the "@" switch. Webhooks and bots are no exception |
 | `edit` | not the system DM; the user's own; a user message other than type 68; not a sticker alone (a sticker with text is edited); not a voice message; not a forward; writable; Send Messages, which in a locked thread only a moderator has. A message of attachments or embeds alone is edited |
@@ -86,6 +86,9 @@ say:
   checks don't look at it, and Discord's server refuses the reaction without it.*
 - *The owner and administrators count as not silenced, as in the permission computation. The
   official client's reply and reaction checks read the member's timeout alone.*
+- *`reply` is false for a message Discord refused a reply to because it was deleted (the core
+  marks it deleted before the gateway's delete arrives). The official client doesn't remember
+  the refusal and offers Reply until its copy of the message goes.*
 - *`view_thread` doesn't wait for the message's "has a thread" flag: a thread the store knows
   under the message's ID is enough, so Create Thread and View Thread never both miss while the
   message's update is on its way.*

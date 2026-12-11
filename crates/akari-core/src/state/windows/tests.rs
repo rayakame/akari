@@ -1245,7 +1245,7 @@ fn a_sent_message_stays_when_a_refresh_that_lacks_it_has_a_newer_one() {
     let ticket = harness.begin(LoadKind::Refresh).unwrap();
     harness.confirm(500, echo(12, 500));
 
-    let events = harness.finish(ticket, &[11, 13], 5);
+    let events = harness.finish(ticket, &[11, 13], 2);
 
     assert_eq!(events, ["Loaded(13..13)", "Loaded(12..12)", "Refreshed(1)"]);
     assert_eq!(harness.ids(), [10, 11, 12, 13]);
@@ -1265,7 +1265,7 @@ fn a_refresh_with_a_sent_message_keeps_the_pages_newer_copy_of_it() {
     let page = vec![wire(11), edited_wire(12), wire(13)];
     harness
         .windows
-        .finish_load(ticket, page, &no_users(), true, &mut Vec::new());
+        .finish_load(ticket, page, &no_users(), false, &mut Vec::new());
 
     assert_eq!(harness.ids(), [10, 11, 12, 13]);
     assert_eq!(&*harness.window().messages[2].content, "edited 12");
@@ -1282,11 +1282,11 @@ fn a_sent_message_deleted_between_two_refreshing_pages_stays_deleted() {
     let first = harness.begin(LoadKind::Latest).unwrap();
     let second = harness.begin(LoadKind::Latest).unwrap();
     harness.confirm(500, echo(12, 500));
-    harness.finish(first, &[11, 12, 13], 5);
+    harness.finish(first, &[11, 12, 13], 3);
     assert_eq!(harness.ids(), [10, 11, 12, 13]);
 
     harness.delete(12);
-    harness.finish(second, &[11, 13], 5);
+    harness.finish(second, &[11, 13], 2);
 
     assert_eq!(harness.ids(), [10, 11, 13]);
 }
@@ -2393,4 +2393,34 @@ fn a_reply_without_the_ping_stays_one_when_its_channel_goes() {
     };
     assert_eq!(mention(500), Some(false));
     assert_eq!(mention(501), Some(true));
+}
+
+#[test]
+fn evicting_oldest_held_messages_prunes_evicted_ids_from_sent() {
+    let mut harness = Harness::viewing(WindowLimits {
+        channels: 4,
+        messages: 4,
+    });
+    let mut events = Vec::new();
+    harness.windows.mark_stale_windows(true, &mut events);
+    harness.queue(pending(500, "ours"));
+
+    harness
+        .windows
+        .live(echo(10, 500), &HashMap::new(), &mut events);
+    let window = &harness.windows.windows[&channel(CH)];
+    assert!(Window::position(&window.held, Snowflake::new(10)).is_ok());
+    assert_eq!(window.sent, vec![Snowflake::new(10)]);
+
+    for id in 11..=14 {
+        harness.windows.live(wire(id), &HashMap::new(), &mut events);
+    }
+
+    let window = &harness.windows.windows[&channel(CH)];
+    assert_eq!(window.held.len(), 4);
+    assert!(Window::position(&window.held, Snowflake::new(10)).is_err());
+    assert!(
+        window.sent.is_empty(),
+        "evicted held message ID must be removed from window.sent"
+    );
 }

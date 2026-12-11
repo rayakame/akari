@@ -86,8 +86,8 @@ final class ComposerTextView: NSTextView {
         guard let window, isEditable else {
             return
         }
-        if let editor = window.firstResponder as? NSTextView, editor !== self, editor.isFieldEditor,
-            (editor.delegate as? NSView)?.window === window
+        if !overSelection, let editor = window.firstResponder as? NSTextView, editor !== self,
+            editor.isFieldEditor, (editor.delegate as? NSView)?.window === window
         {
             return
         }

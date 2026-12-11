@@ -1,7 +1,7 @@
 import AkariKit
 import AppKit
 
-final class MessageCell: NSTableCellView, MessageMenuRow {
+final class MessageCell: NSTableCellView, MessageMenuRow, FlashableRow {
     static let identifier = NSUserInterfaceItemIdentifier("message")
 
     /// The session's reveals of a message's media and the alt-text setting.
@@ -145,18 +145,14 @@ final class MessageCell: NSTableCellView, MessageMenuRow {
         }
     }
     private let stack = RowStack()
-    // Discord's flash: two layers, 0.2 s in, held to 2 s, 0.6 s out; the upper one has the bar
-    // and blinks twice in its first 0.6 s.
-    private let flashView = FlashView()
-    private let flashOverlayView = FlashView()
-    let flashLayer = CALayer()
-    let flashOverlay = CALayer()
-    let flashBar = CALayer()
-    private static let flashKey = "flash"
-    static let flashHold: TimeInterval = 2
-    static let flashFadeIn: TimeInterval = 0.2
-    static let flashFadeOut: TimeInterval = 0.6
-    static let flashBlink: TimeInterval = 0.6
+    private let rowFlash = RowFlash()
+    var flashLayer: CALayer { rowFlash.layer }
+    var flashOverlay: CALayer { rowFlash.overlay }
+    var flashBar: CALayer { rowFlash.bar }
+    static let flashHold: TimeInterval = RowFlash.hold
+    static let flashFadeIn: TimeInterval = RowFlash.fadeIn
+    static let flashFadeOut: TimeInterval = RowFlash.fadeOut
+    static let flashBlink: TimeInterval = RowFlash.blink
     private var top: NSLayoutConstraint?
     private var bottom: NSLayoutConstraint?
     private var avatarBottom: NSLayoutConstraint?
@@ -428,73 +424,25 @@ final class MessageCell: NSTableCellView, MessageMenuRow {
     /// Highlights the message as Discord does when a jump lands on it, `elapsed` seconds into
     /// the highlight; `nil` clears it.
     func flash(elapsed: TimeInterval?, reducesMotion: Bool) {
-        flashLayer.removeAnimation(forKey: Self.flashKey)
-        flashOverlay.removeAnimation(forKey: Self.flashKey)
-        let length = reducesMotion ? Self.flashHold : Self.flashHold + Self.flashFadeOut
-        guard let elapsed, elapsed < length else {
-            return
-        }
-        let times = { (seconds: [TimeInterval]) in seconds.map { NSNumber(value: $0 / length) } }
-        let base: CAAnimation
-        let overlay: CAAnimation
-        if reducesMotion {
-            let hold = CABasicAnimation(keyPath: "opacity")
-            hold.fromValue = 1.0
-            hold.toValue = 1.0
-            base = hold
-            overlay = hold
-        } else {
-            // CSS's ease and ease-in-out.
-            let ease = CAMediaTimingFunction(controlPoints: 0.25, 0.1, 0.25, 1)
-            let easeInOut = CAMediaTimingFunction(controlPoints: 0.42, 0, 0.58, 1)
-            let linear = CAMediaTimingFunction(name: .linear)
-            let fade = CAKeyframeAnimation(keyPath: "opacity")
-            fade.values = [0.0, 1.0, 1.0, 0.0]
-            fade.keyTimes = times([0, Self.flashFadeIn, Self.flashHold, length])
-            fade.timingFunctions = [ease, linear, ease]
-            base = fade
-            // The official client's pulse: out and in twice, at fifths of 0.6 s.
-            let blink = CAKeyframeAnimation(keyPath: "opacity")
-            let fifth = Self.flashBlink / 5
-            blink.values = [1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0]
-            blink.keyTimes = times([0, fifth, 2 * fifth, 3 * fifth, 4 * fifth, Self.flashHold, length])
-            blink.timingFunctions = [easeInOut, easeInOut, easeInOut, easeInOut, linear, ease]
-            overlay = blink
-        }
-        // A legacy scroller's gutter can change without a layout of the cell.
-        placeFlash()
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            flashLayer.backgroundColor = Palette.messageHighlight.cgColor
-            flashOverlay.backgroundColor = Palette.messageHighlight.cgColor
-            flashBar.backgroundColor = Palette.textBrand.cgColor
-        }
-        for (layer, animation) in [(flashLayer, base), (flashOverlay, overlay)] {
-            animation.duration = length
-            animation.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) - elapsed
-            layer.add(animation, forKey: Self.flashKey)
-        }
+        rowFlash.flash(
+            elapsed: elapsed, reducesMotion: reducesMotion, in: box, appearance: effectiveAppearance)
     }
 
     private func placeFlash() {
-        flashView.frame = box
-        flashOverlayView.frame = box
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        flashBar.frame = NSRect(x: 0, y: 0, width: 2, height: box.height)
-        CATransaction.commit()
+        rowFlash.place(in: box)
     }
 
     /// The upper layer's blink.
     var flashOverlayAnimation: CAAnimation? {
-        flashOverlay.animation(forKey: Self.flashKey)
+        rowFlash.overlayAnimation
     }
 
     var flashAnimation: CAAnimation? {
-        flashLayer.animation(forKey: Self.flashKey)
+        rowFlash.animation
     }
 
     var flashFrame: NSRect {
-        flashView.frame
+        rowFlash.frame
     }
 
     override func layout() {
@@ -694,18 +642,7 @@ final class MessageCell: NSTableCellView, MessageMenuRow {
         stack.spacing = Self.spacing
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.setViews([header, content, extras], in: .top)
-        flashView.layer = flashLayer
-        flashView.wantsLayer = true
-        flashLayer.cornerRadius = 4
-        flashLayer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
-        flashLayer.opacity = 0
-        flashOverlay.cornerRadius = 4
-        flashOverlay.maskedCorners = flashLayer.maskedCorners
-        flashOverlay.opacity = 0
-        flashOverlay.addSublayer(flashBar)
-        flashOverlayView.layer = flashOverlay
-        flashOverlayView.wantsLayer = true
-        for view in [flashView, flashOverlayView, avatar, stack, hoverTime] as [NSView] {
+        for view in rowFlash.views + [avatar, stack, hoverTime] {
             addSubview(view)
         }
 
@@ -979,6 +916,106 @@ final class FailedLine: NSView {
             string: title,
             attributes: [.font: TypeScale.detail.nsFont, .foregroundColor: Palette.textLink])
         return button
+    }
+}
+
+@MainActor
+protocol FlashableRow: NSView {
+    func flash(elapsed: TimeInterval?, reducesMotion: Bool)
+}
+
+// Discord's flash: two layers, 0.2 s in, held to 2 s, 0.6 s out; the upper one has the bar
+// and blinks twice in its first 0.6 s.
+@MainActor
+final class RowFlash {
+    private static let flashKey = "flash"
+    static let hold: TimeInterval = 2
+    static let fadeIn: TimeInterval = 0.2
+    static let fadeOut: TimeInterval = 0.6
+    static let blink: TimeInterval = 0.6
+
+    private let baseView = FlashView()
+    private let overlayView = FlashView()
+    let layer = CALayer()
+    let overlay = CALayer()
+    let bar = CALayer()
+
+    init() {
+        baseView.layer = layer
+        baseView.wantsLayer = true
+        layer.cornerRadius = 4
+        layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+        layer.opacity = 0
+        overlay.cornerRadius = 4
+        overlay.maskedCorners = layer.maskedCorners
+        overlay.opacity = 0
+        overlay.addSublayer(bar)
+        overlayView.layer = overlay
+        overlayView.wantsLayer = true
+    }
+
+    var views: [NSView] { [baseView, overlayView] }
+    var animation: CAAnimation? { layer.animation(forKey: Self.flashKey) }
+    var overlayAnimation: CAAnimation? { overlay.animation(forKey: Self.flashKey) }
+    var frame: NSRect { baseView.frame }
+
+    func place(in box: NSRect) {
+        baseView.frame = box
+        overlayView.frame = box
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bar.frame = NSRect(x: 0, y: 0, width: 2, height: box.height)
+        CATransaction.commit()
+    }
+
+    func flash(
+        elapsed: TimeInterval?, reducesMotion: Bool, in box: NSRect, appearance: NSAppearance
+    ) {
+        layer.removeAnimation(forKey: Self.flashKey)
+        overlay.removeAnimation(forKey: Self.flashKey)
+        let length = reducesMotion ? Self.hold : Self.hold + Self.fadeOut
+        guard let elapsed, elapsed < length else {
+            return
+        }
+        let times = { (seconds: [TimeInterval]) in seconds.map { NSNumber(value: $0 / length) } }
+        let base: CAAnimation
+        let upper: CAAnimation
+        if reducesMotion {
+            let hold = CABasicAnimation(keyPath: "opacity")
+            hold.fromValue = 1.0
+            hold.toValue = 1.0
+            base = hold
+            upper = hold
+        } else {
+            // CSS's ease and ease-in-out.
+            let ease = CAMediaTimingFunction(controlPoints: 0.25, 0.1, 0.25, 1)
+            let easeInOut = CAMediaTimingFunction(controlPoints: 0.42, 0, 0.58, 1)
+            let linear = CAMediaTimingFunction(name: .linear)
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = [0.0, 1.0, 1.0, 0.0]
+            fade.keyTimes = times([0, Self.fadeIn, Self.hold, length])
+            fade.timingFunctions = [ease, linear, ease]
+            base = fade
+            // The official client's pulse: out and in twice, at fifths of 0.6 s.
+            let blink = CAKeyframeAnimation(keyPath: "opacity")
+            let fifth = Self.blink / 5
+            blink.values = [1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0]
+            blink.keyTimes = times([0, fifth, 2 * fifth, 3 * fifth, 4 * fifth, Self.hold, length])
+            blink.timingFunctions = [easeInOut, easeInOut, easeInOut, easeInOut, linear, ease]
+            upper = blink
+        }
+        // A legacy scroller's gutter can change without a layout of the cell.
+        place(in: box)
+        appearance.performAsCurrentDrawingAppearance {
+            layer.backgroundColor = Palette.messageHighlight.cgColor
+            overlay.backgroundColor = Palette.messageHighlight.cgColor
+            bar.backgroundColor = Palette.textBrand.cgColor
+        }
+        for (target, animation) in [(layer, base), (overlay, upper)] {
+            animation.duration = length
+            animation.beginTime = target.convertTime(CACurrentMediaTime(), from: nil) - elapsed
+            target.add(animation, forKey: Self.flashKey)
+        }
     }
 }
 

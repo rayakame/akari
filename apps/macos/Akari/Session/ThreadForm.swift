@@ -57,7 +57,8 @@ struct ThreadFormView: View {
                 }
                 if let source = form.source {
                     // A tall one scrolls, so the name and its error stay in view.
-                    let height = previewHeight.height(of: source, width: card.size.width)
+                    let height = previewHeight.height(
+                        of: source, reply: form.sourceReply, width: card.size.width)
                     ScrollView(.vertical) {
                         MessagePreview(message: source, reply: form.sourceReply)
                     }
@@ -578,14 +579,14 @@ final class NameTextField: NSTextField {
 }
 
 private final class PreviewHeightCache {
-    private var cached: (message: Message, width: CGFloat, height: CGFloat)?
+    private var cached: (message: Message, reply: ReplyLine?, width: CGFloat, height: CGFloat)?
 
-    func height(of message: Message, width: CGFloat) -> CGFloat {
-        if let cached, cached.message == message, cached.width == width {
+    func height(of message: Message, reply: ReplyLine?, width: CGFloat) -> CGFloat {
+        if let cached, cached.message == message, cached.reply == reply, cached.width == width {
             return cached.height
         }
-        let height = MessagePreview.height(of: message, width: width)
-        cached = (message, width, height)
+        let height = MessagePreview.height(of: message, reply: reply, width: width)
+        cached = (message, reply, width, height)
         return height
     }
 }
@@ -600,6 +601,7 @@ struct MessagePreview: NSViewRepresentable {
 
     final class Coordinator {
         var shown: Message?
+        var reply: ReplyLine?
         weak var images: ImageCache?
         var now: Date?
     }
@@ -614,12 +616,13 @@ struct MessagePreview: NSViewRepresentable {
 
     func updateNSView(_ view: MessagePreviewView, context: Context) {
         let coordinator = context.coordinator
-        if coordinator.shown == message, coordinator.images === images,
+        if coordinator.shown == message, coordinator.reply == reply, coordinator.images === images,
             now == nil || coordinator.now == now
         {
             return
         }
         coordinator.shown = message
+        coordinator.reply = reply
         coordinator.images = images
         coordinator.now = now
         view.cell.images = images

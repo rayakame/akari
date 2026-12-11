@@ -240,7 +240,7 @@ fn another_hold_replaces_the_channels_first() {
 }
 
 #[test]
-fn a_message_that_takes_no_reply_isnt_held_and_ends_the_channels_hold() {
+fn a_message_that_takes_no_reply_isnt_held_and_keeps_the_channels_hold() {
     let mut state = viewing(GENERAL);
     let mut pin = message(6, GENERAL);
     pin["type"] = 6.into();
@@ -250,13 +250,21 @@ fn a_message_that_takes_no_reply_isnt_held_and_ends_the_channels_hold() {
         LoadKind::Latest,
         &[original(GENERAL, "the original"), pin],
     );
-    assert!(hold(&mut state, TARGET).0);
 
     for refused in [6, 4242] {
         let (taken, events) = hold(&mut state, refused);
         assert!(!taken);
         assert!(events.is_empty());
         assert_eq!(held(&state), None);
+    }
+
+    assert!(hold(&mut state, TARGET).0);
+
+    for refused in [6, 4242] {
+        let (taken, events) = hold(&mut state, refused);
+        assert!(!taken);
+        assert!(events.is_empty());
+        assert_eq!(held(&state), Some(TARGET));
     }
 }
 
@@ -355,7 +363,9 @@ fn a_target_discord_refused_as_deleted_takes_no_new_reply_and_no_hold() {
 
     let (held_it, _) = hold(&mut state, TARGET);
     let (queued, events) = queue_reply(&mut state, 9001, TARGET, true);
+    let actions = state.message_actions(general(), Snowflake::new(TARGET), state.now_millis());
 
+    assert!(!actions.reply);
     assert!(!held_it);
     assert_eq!(held(&state), None);
     assert!(!queued);

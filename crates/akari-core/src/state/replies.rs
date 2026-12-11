@@ -169,6 +169,13 @@ impl ReplyTargets {
             .map_or(ReplyTarget::NotLoaded, |slot| slot.target.clone())
     }
 
+    pub(crate) fn edited_timestamp(&self, channel: ChannelId, id: MessageId) -> Option<Timestamp> {
+        self.channels
+            .get(&channel)
+            .and_then(|targets| targets.get(&id))
+            .and_then(|slot| slot.edited_timestamp)
+    }
+
     fn has(&self, channel: ChannelId, id: MessageId) -> bool {
         self.channels
             .get(&channel)
@@ -512,17 +519,25 @@ mod tests {
                             SetKind::Deleted => (ReplyTarget::Deleted, None),
                             SetKind::NotLoaded => (ReplyTarget::NotLoaded, None),
                         };
+                        let deleted = targets.get(ch, mid) == ReplyTarget::Deleted;
                         targets.set(ch, mid, target, edited, &mut events);
-                        feed_clock += 1;
-                        model_fed.insert((ch, mid), feed_clock);
+                        if deleted {
+                            prop_assert_eq!(targets.get(ch, mid), ReplyTarget::Deleted);
+                        } else {
+                            feed_clock += 1;
+                            model_fed.insert((ch, mid), feed_clock);
+                        }
                     }
                     Op::Arrived(c, i, t, e) => {
                         let ch = ChannelId::new(CHANNELS[usize::from(c)]);
                         let mid = MessageId::new(IDS[usize::from(i)]);
                         let had = targets.has(ch, mid);
+                        let deleted = targets.get(ch, mid) == ReplyTarget::Deleted;
                         targets.arrived(&message(ch, mid, t, e.map(ts)), &mut events);
                         prop_assert_eq!(targets.has(ch, mid), had);
-                        if had {
+                        if deleted {
+                            prop_assert_eq!(targets.get(ch, mid), ReplyTarget::Deleted);
+                        } else if had {
                             feed_clock += 1;
                             model_fed.insert((ch, mid), feed_clock);
                         }

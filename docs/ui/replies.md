@@ -142,9 +142,10 @@ A forwarded message has the forward arrow before its text.
 
 The text is the message's markdown by the official client's one-line rules
 (`akari_markdown::parse_inline_reply`): styles, inline code, spoilers, links, mentions,
-timestamps and emoji stay; a quote's marker is text; a code block shows as inline code; line
-breaks are spaces; headings, subtext and list items give their text without markers; emoji are
-never jumbo. A relative time ("in 5 minutes") changes with the clock, as in a message's text.
+timestamps and emoji stay; a quote's marker is text; a code block shows as inline code, an
+`ansi` one without its color codes; line breaks are spaces; headings, subtext and list items
+give their text without markers; emoji are never jumbo. A relative time ("in 5 minutes")
+changes with the clock, as in a message's text.
 
 ### Under the pointer
 

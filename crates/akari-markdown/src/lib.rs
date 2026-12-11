@@ -85,15 +85,7 @@ pub fn parse_embed(source: &str, text: EmbedText) -> Document {
 /// containers or `Break`s: headings, subtext and list items are its text, and where the content
 /// breaks a line, a `Text` span covers the line feed. [`line_text`] is the text its spans show.
 pub fn parse_inline_reply(source: &str) -> Document {
-    if u32::try_from(source.len()).is_err() {
-        return Document::default();
-    }
-    let mut parser = Parser::with(Rules {
-        line: true,
-        ..Rules::MESSAGE
-    });
-    let nodes = parser.region(&Input::source(source), 0..source.len(), Ctx::ROOT);
-    flatten::one_line(&nodes, source)
+    parse_inline_reply_counting(source).0
 }
 
 /// `source` with every line feed and carriage return as a space, so that it is one line and
@@ -190,6 +182,24 @@ pub const STEPS_PER_BYTE: u64 = 128;
 #[cfg(any(test, feature = "fuzzing"))]
 pub fn parse_with_steps(source: &str) -> (Document, u64) {
     parse_counting(source)
+}
+
+/// `parse_inline_reply`, and the work it took in steps (D73).
+#[cfg(any(test, feature = "fuzzing"))]
+pub fn parse_inline_reply_with_steps(source: &str) -> (Document, u64) {
+    parse_inline_reply_counting(source)
+}
+
+fn parse_inline_reply_counting(source: &str) -> (Document, u64) {
+    if u32::try_from(source.len()).is_err() {
+        return (Document::default(), 0);
+    }
+    let mut parser = Parser::with(Rules {
+        line: true,
+        ..Rules::MESSAGE
+    });
+    let nodes = parser.region(&Input::source(source), 0..source.len(), Ctx::ROOT);
+    (flatten::one_line(&nodes, source), parser.steps)
 }
 
 fn parse_counting(source: &str) -> (Document, u64) {

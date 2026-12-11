@@ -75,6 +75,8 @@ struct ReplyLineContentTests {
             (preview(content: "", embeds: true, components: true), "Click to see message", "photo"),
             (preview(content: "", kind: .channelPinnedMessage), "Message pinned.", nil),
             (preview(content: "", kind: .userJoin), "Click to see message", nil),
+            (preview(content: "", kind: .pollResult, embeds: true), "Click to see message", nil),
+            (preview(content: "", kind: .pollResult, attachments: true), "Click to see message", nil),
         ]
         for (target, words, symbol) in cases {
             let line = line(target)
@@ -158,6 +160,12 @@ struct ReplyLineContentTests {
     func theLineReadsAsOneSentence() {
         #expect(line(preview(content: "hi"), mentions: true).accessibilityLabel == "Replying to Ray: hi")
         #expect(line(.deleted, name: nil).accessibilityLabel == "Original message was deleted")
+        #expect(
+            line(preview(content: "secret")).accessibilityLabel(for: "Spoiler")
+                == "Replying to Ray: Spoiler")
+        #expect(
+            line(.deleted, name: nil).accessibilityLabel(for: "Original message was deleted")
+                == "Original message was deleted")
     }
 }
 
@@ -389,6 +397,34 @@ struct ReplyJumpTests {
         #expect(loads.isEmpty)
         #expect(model.messageJump == .init(messageId: id(6), number: 1))
         #expect(model.replyReturn == nil, "the list is at the present")
+    }
+
+    @Test
+    func jumpingInsideAStaleWindowReloadsAroundTheTarget() async {
+        store.update { [here] state in
+            state.windows[here] = window([5, 6, 7, 8], latest: false, stale: true)
+        }
+        let model = makeModel()
+        #expect(model.isStale)
+
+        await model.jump(to: id(6))
+
+        #expect(loads == [.load(here, .around(messageId: id(6), limit: 50))])
+        #expect(!model.isStale)
+    }
+
+    @Test
+    func jumpingToAReplyTargetInsideAStaleWindowReloadsAroundTheTarget() async {
+        store.update { [here] state in
+            state.windows[here] = window([5, 6, 7, 8], latest: false, stale: true)
+        }
+        let model = makeModel()
+        #expect(model.isStale)
+
+        await model.jumpToTarget(of: row(7, in: model))
+
+        #expect(loads == [.load(here, .around(messageId: id(6), limit: 50))])
+        #expect(!model.isStale)
     }
 
     @Test
@@ -696,6 +732,53 @@ struct ReplyJumpTests {
     }
 
     @Test
+    func aReplyClickSharingAPlainJumpsLoadSetsTheWayBack() async throws {
+        account.holdLoads.withLock { $0 = true }
+        let model = makeModel()
+        let first = Task { await model.jump(to: id(2)) }
+        try await eventually { loads.count == 1 }
+
+        await model.jumpToTarget(of: row(8, in: model))
+        account.loadReplies.send(nil)
+        await first.value
+
+        #expect(loads == [.load(here, .around(messageId: id(2), limit: 50))])
+        #expect(model.messageJump?.messageId == id(2))
+        #expect(model.replyReturn == id(8))
+    }
+
+    @Test
+    func aFailedReplyJumpClearsItsPendingWayBack() async {
+        account.loadError.withLock { $0 = .Network(kind: .timeout) }
+        let model = makeModel()
+
+        await model.jumpToTarget(of: row(8, in: model))
+        #expect(model.replyReturn == nil)
+
+        account.loadError.withLock { $0 = nil }
+        model.jumpOnOpen = id(2)
+        await model.open()
+
+        #expect(model.messageJump?.messageId == id(2))
+        #expect(model.replyReturn == nil)
+    }
+
+    @Test
+    func droppingTheWindowClearsTheWayBack() async {
+        let model = makeModel()
+        await model.jumpToTarget(of: row(8, in: model))
+        #expect(!model.atPresent)
+        #expect(model.replyReturn == id(8))
+
+        store.update { [here] in $0.windows[here] = nil }
+        model.apply(EventBatch([.messagesCleared(channelId: here)]))
+
+        #expect(model.rows.isEmpty)
+        #expect(model.atPresent)
+        #expect(model.replyReturn == nil)
+    }
+
+    @Test
     func aMessageArrivingAtThePresentWhileTheTargetLoadsKeepsTheWayBack() async throws {
         account.holdLoads.withLock { $0 = true }
         let model = makeModel()
@@ -773,6 +856,95 @@ struct ReplyJumpTests {
         await model.returnToReply()
 
         #expect(loads.isEmpty && model.messageJump == nil)
+    }
+
+    @Test
+    func aRetiredListOpenedForAJumpDoesNotFallBackToLatestWhenJumpFails() async {
+        store.update { [here] in $0.windows[here] = nil }
+        account.holdLoads.withLock { $0 = true }
+        let model = makeModel()
+        model.jumpOnOpen = id(2)
+
+        let opening = Task { await model.open() }
+        await account.loadReplies.pulled(1)
+        model.retire()
+        account.loadReplies.send(.Network(kind: .timeout))
+        await opening.value
+
+        #expect(loads == [.load(here, .around(messageId: id(2), limit: 50))])
+    }
+
+    @Test
+    func aListOpenedForAJumpDoesNotFallBackToLatestWhileANewerJumpLoads() async {
+        store.update { [here] in $0.windows[here] = nil }
+        account.holdLoads.withLock { $0 = true }
+        let model = makeModel()
+        model.jumpOnOpen = id(2)
+
+        let opening = Task { await model.open() }
+        await account.loadReplies.pulled(1)
+        let newer = Task { await model.jump(to: id(3)) }
+        await account.loadReplies.pulled(2)
+        account.loadReplies.send(.Network(kind: .timeout))
+        await opening.value
+
+        #expect(
+            loads == [
+                .load(here, .around(messageId: id(2), limit: 50)),
+                .load(here, .around(messageId: id(3), limit: 50)),
+            ])
+
+        account.loadReplies.send(nil)
+        await newer.value
+        #expect(model.messageJump == .init(messageId: id(3), number: 1))
+    }
+
+    @Test
+    func aSupersededFailedReplyJumpDoesNotClearANewerReplyJumpsWayBack() async {
+        store.update {
+            $0.show(reply(5, to: 3))
+            $0.answer(preview(), message: 3, in: 10)
+        }
+        account.holdLoads.withLock { $0 = true }
+        let model = makeModel()
+
+        let first = Task { await model.jumpToTarget(of: row(8, in: model)) }
+        await account.loadReplies.pulled(1)
+        let second = Task { await model.jumpToTarget(of: row(5, in: model)) }
+        await account.loadReplies.pulled(2)
+        account.loadReplies.send(.Network(kind: .timeout))
+        await first.value
+        account.loadReplies.send(nil)
+        await second.value
+
+        #expect(model.messageJump?.messageId == id(3))
+        #expect(model.replyReturn == id(5))
+    }
+
+    @Test
+    func aReturnToReplyOverwrittenByAnotherReplyJumpKeepsTheNewWayBack() async {
+        store.update {
+            $0.show(reply(3, to: 1))
+            $0.answer(preview(), message: 1, in: 10)
+        }
+        let model = makeModel()
+        await model.jumpToTarget(of: row(8, in: model))
+        #expect(model.replyReturn == id(8))
+
+        account.holdLoads.withLock { $0 = true }
+        let returning = Task { await model.returnToReply() }
+        await account.loadReplies.pulled(1)
+
+        account.holdLoads.withLock { $0 = false }
+        await model.jumpToTarget(of: row(3, in: model))
+        #expect(model.messageJump?.messageId == id(1))
+        #expect(model.replyReturn == id(3))
+
+        account.loadReplies.send(nil)
+        await returning.value
+
+        #expect(model.messageJump?.messageId == id(1))
+        #expect(model.replyReturn == id(3))
     }
 }
 
@@ -905,6 +1077,36 @@ final class SessionMessageJumpTests {
         session.close()
     }
 
+    // The core says a reply mentions its target's author only once the target is loaded.
+    @Test
+    func aThreadFormsSourceUpdatesMentionPrefixWhenItsTargetLoads() async throws {
+        store.update { state in
+            state.show(reply(2, to: 1, in: 11, mentionsAuthor: false))
+            state.answer(.notLoaded, message: 1, in: 11)
+            state.threadCreations[id(11)] = ThreadCreation(public: true, private: true)
+            state.startable = [id(2)]
+        }
+        let session = session()
+        session.openThreadForm(in: id(11), from: id(2), location: .message)
+        let form = try #require(session.threadForm)
+        #expect(form.sourceReply?.target == .notLoaded)
+
+        store.update { state in
+            state.show(reply(2, to: 1, in: 11, mentionsAuthor: true))
+            state.answer(preview(content: "hello"), message: 1, in: 11)
+        }
+        session.apply(EventBatch([.replyTargetChanged(channelId: id(11), targetId: id(1))]))
+        #expect(form.sourceReply?.name == "@Ray")
+
+        store.update { state in
+            state.messages.removeValue(forKey: id(2))
+            state.answer(.deleted, message: 1, in: 11)
+        }
+        session.apply(EventBatch([.replyTargetChanged(channelId: id(11), targetId: id(1))]))
+        #expect(form.sourceReply?.target == .deleted)
+        session.close()
+    }
+
     // The core names mentions on each read: a rename reads the line again.
     @Test(arguments: [
         StoreEvent.channelUpdated(channelId: id(12), guildId: id(1)),
@@ -968,6 +1170,97 @@ final class SessionMessageJumpTests {
 
         #expect(form.source == nil)
         #expect(form.sourceReply == nil)
+        session.close()
+    }
+
+    @Test
+    func aPageOfRepliesBatchesReplyTargetReadsPerChannel() async throws {
+        store.update { state in
+            state.show(reply(2, to: 1, in: 11, mentionsAuthor: true))
+            state.show(reply(3, to: 1, in: 11, mentionsAuthor: false))
+            state.show(reply(4, to: 2, in: 11, mentionsAuthor: true))
+            state.answer(preview(content: "first"), message: 1, in: 11)
+            state.answer(preview(content: "second"), message: 2, in: 11)
+            state.windows[id(11)] = window([1, 2, 3, 4])
+        }
+        let session = session()
+        let list = try #require(session.messages)
+        #expect(list.rows.count == 4)
+        #expect(list.rows[1].reply?.target == preview(content: "first"))
+        #expect(list.rows[2].reply?.target == preview(content: "first"))
+        #expect(list.rows[3].reply?.target == preview(content: "second"))
+
+        store.log.forget()
+        session.apply(EventBatch([.userUpdated(userId: id(2))]))
+        let batched = store.log.reads.compactMap { call -> [MessageId]? in
+            if case .replyTargets(let channel, let ids) = call, channel == id(11) {
+                return ids
+            }
+            return nil
+        }
+        #expect(batched == [[id(1), id(2)]])
+        #expect(
+            store.log.reads.allSatisfy {
+                if case .replyTarget = $0 { false } else { true }
+            })
+        session.close()
+    }
+
+    @Test
+    func twoRapidJumpsBeforeOpenLandOnTheSecondTarget() async throws {
+        store.update { state in
+            state.show(message(4, in: 12))
+            state.windows[id(12)] = window([3, 4])
+        }
+        let session = session()
+        session.jump(to: id(3), in: id(12))
+        session.jump(to: id(4), in: id(12))
+        let list = try #require(session.messages)
+        #expect(list.channelId == id(12))
+
+        await finished(session.jumping)
+        await list.open()
+
+        #expect(list.messageJump == .init(messageId: id(4), number: 1))
+        session.close()
+    }
+
+    @Test
+    func openDoesNotOvertakeAnInFlightAroundJump() async throws {
+        store.update { state in
+            state.windows[id(12)] = nil
+        }
+        account.holdLoads.withLock { $0 = true }
+        account.windowAfter.withLock {
+            $0 = { load in
+                if case .around(let target, _) = load {
+                    return window([target.rawValue])
+                }
+                return window([3])
+            }
+        }
+        let session = session()
+        session.open(channel: id(12))
+        let list = try #require(session.messages)
+        #expect(list.channelId == id(12))
+
+        let jumpTask = Task { await list.jump(to: id(3)) }
+        while !store.log.actions.contains(.load(id(12), .around(messageId: id(3), limit: 50))) {
+            await Task.yield()
+        }
+        let openTask = Task { await list.open() }
+        await Task.yield()
+        account.loadReplies.send(nil)
+        account.loadReplies.send(nil)
+        await jumpTask.value
+        await openTask.value
+
+        let loads = store.log.actions.compactMap { call -> MessageLoad? in
+            if case .load(let ch, let load) = call, ch == id(12) { return load }
+            return nil
+        }
+        #expect(loads == [.around(messageId: id(3), limit: 50)])
+        #expect(list.messageJump == .init(messageId: id(3), number: 1))
         session.close()
     }
 }

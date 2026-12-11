@@ -244,8 +244,10 @@ components and has no content), `has_attachments`, `has_embeds`, `has_sticker`,
 (akari-markdown's `parse_inline_reply`), as a `RichText`, `None` without content. Its `text`
 is the content with each line break as a space, and its `formatted` offsets are into that
 text: one paragraph at most, no `Break` spans, no containers, a quote as text, a code block as
-one `Code` span, headings, subtext and list items as plain text, emoji never jumbo. A host
-shows the spans in a row and needs no rule of its own. The document is cached per target
+`Code` spans with the block's source (one, or for an `ansi` block one per part left between the
+color codes Discord's rules drop), headings, subtext and list items as plain text, emoji never
+jumbo. A host shows the spans in a row; adjacent `Code` spans with the same source and styles
+are one piece of code, which the macOS app draws as one pill. The document is cached per target
 and parsed again when the content changes, on the thread that reads the target; a mentioned user's name comes from the target's
 message while the window has it, else from the store's users. `ReplyTargetChanged { channel_id, target_id }` says the answer changed (the target
 was loaded, edited or deleted); the IDs are the target's, and every reply to it reads the same
@@ -263,8 +265,9 @@ join (`ChannelUpdated`) ([read-states.md](../../docs/protocol/read-states.md#pin
 `react`, `toggle_reaction`, `remove_reactions`, `mark_unread`, `copy_link`, `create_thread`
 and `view_thread`, all false for a message the store doesn't have. The rules are akari-core's
 ([message-actions.md](../../docs/ui/message-actions.md)); a host asks when its bar or menu
-opens and decides nothing itself. No event reports a change: the answer moves with the
-message, its channel, the user's roles and the end of a timeout.
+opens and decides nothing itself. No event of its own reports a change: the answer moves with
+the message, its channel, the user's roles, the end of a timeout and, for `reply`, the
+channel's `ReplyTargetChanged` (Discord refused a reply to the message as deleted).
 `Store.message_link(channel_id, message_id)` is the link Copy Message Link copies
 (`https://discord.com/channels/{guild}/{channel}/{message}`, `@me` outside a guild), asked with
 the row's own IDs like the actions.
@@ -360,7 +363,8 @@ message_id)` is the host's call when the user starts a reply: the core keeps the
 preview outside the window (its `reply_target` stays `Loaded`, past the bound of 100, edited
 and deleted as Discord says), so the reply can be sent after a long scroll, a jump or a reload
 took the message out of the loaded ones. One message is held per channel; another call
-replaces it, and a call for a message that takes no reply answers false and holds nothing.
+replaces it, and a call for a message that takes no reply answers false and leaves any existing
+hold intact.
 The hold ends when a reply is queued in the channel (the row names the target from then on),
 with `release_reply(channel_id)` (the user cancelled, or the host ended the reply because the
 message was deleted), when the channel goes (deleted, its server left, missing from a new

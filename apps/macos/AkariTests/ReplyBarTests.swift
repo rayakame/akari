@@ -209,6 +209,35 @@ struct ReplyBarTests {
         #expect((calls.toggles, calls.cancels, calls.jumps) == (0, 0, 1))
     }
 
+    @Test
+    func showingTheSameReplySkipsLayoutAndRedraw() {
+        let same = pending()
+        let bar = bar(same)
+        bar.layoutSubtreeIfNeeded()
+        bar.displayIfNeeded()
+        #expect(!bar.needsLayout && !bar.needsDisplay)
+
+        bar.show(same)
+        #expect(!bar.needsLayout && !bar.needsDisplay)
+
+        bar.show(pending(mention: false))
+        #expect(bar.needsLayout && bar.needsDisplay)
+
+        bar.layoutSubtreeIfNeeded()
+        bar.displayIfNeeded()
+        let inside = NSPoint(x: bar.close.frame.midX, y: bar.close.frame.midY)
+        bar.pointerMoved(to: inside)
+        #expect(bar.close.isHovered)
+        #expect(bar.close.tint == Palette.interactiveTextActive)
+        bar.close.tint = Palette.interactiveText
+        bar.pointerMoved(to: NSPoint(x: bar.close.frame.midX + 1, y: bar.close.frame.midY))
+        #expect(bar.close.isHovered)
+        #expect(bar.close.tint == Palette.interactiveText)
+        bar.pointerMoved(to: nil)
+        #expect(!bar.close.isHovered)
+        #expect(bar.close.tint == Palette.interactiveText)
+    }
+
     // A token as the window draws it.
     final class Fill: NSView {
         let token: NSColor
@@ -557,6 +586,27 @@ struct ReplyBarScreenTests {
         try await screens.waitUntil(host) { window.firstResponder === composer }
     }
 
+    @Test
+    func startingAReplyFocusesTheComposerOverAFieldEditor() async throws {
+        let session = screens.formattedSession(account)
+        let host = NSHostingView(rootView: SessionScreen(session: session))
+        let window = screens.shownWindow(host)
+        defer { window.orderOut(nil) }
+        _ = try await screens.shown(account.formattedStore.newest(of: channel), in: host)
+        let composer = try #require(screens.views(ComposerTextView.self, in: host).first)
+        try #require(composer.isEditable)
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        host.addSubview(field)
+        window.makeFirstResponder(field)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        try #require(editor.isFieldEditor)
+        let list = try #require(session.messages)
+
+        list.composer.startReply(to: try row(38, in: list), shift: false)
+
+        try await screens.waitUntil(host) { window.firstResponder === composer }
+    }
+
     // Escape's order: the pending reply first; only the next one marks read.
     @Test
     func escapeCancelsTheReplyBeforeItMarksRead() async throws {
@@ -776,5 +826,23 @@ struct ReplyTargetTintTests {
 
         list.show(MessageTableState(rows: rows))
         #expect(!(try #require(try list.cell(of: 3) as? MessageCell)).isReplyTarget)
+    }
+
+    @Test
+    func aReplyableNoticeRowHasTheBrandTintAndBar() throws {
+        let list = MessageTableTests()
+        list.window.appearance = NSAppearance(named: .darkAqua)
+        // `matches` draws the tokens in the drawing window, which otherwise follows the system's look.
+        highlights.drawing.window.appearance = list.window.appearance
+        let join = row(1, by: author(4, "Kim"), at: berlinTime(2026, 10, 10, 12, 0), kind: .userJoin)
+        list.show(MessageTableState(rows: [join], replyingTo: MessageId(rawValue: 1)))
+        let cell = try #require(try list.cell(of: 1) as? NoticeCell)
+        let box = list.table.convert(cell.box, from: cell)
+
+        // Right of the notice and its time, whose length follows the locale.
+        let body = try highlights.drawing.render(list.table, at: NSPoint(x: box.maxX - 20, y: box.midY))
+        let bar = try highlights.drawing.render(list.table, at: NSPoint(x: 1, y: box.midY))
+        #expect(try highlights.matches(body, [Palette.replyingBackground]))
+        #expect(try highlights.matches(bar, [Palette.replyingBackground, Palette.brand]))
     }
 }

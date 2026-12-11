@@ -76,7 +76,11 @@ final class BarList {
             row(1, by: author(2, "Ray"), at: noon, content: "first"),
             row(2, by: author(2, "Ray"), at: noon + 10, content: "second"),
             row(3, by: author(2, "Ray"), at: noon + 20, content: "third"),
-            row(4, by: author(3), at: noon + 600, kind: .reply, content: "a reply"),
+            row(
+                4, by: author(3), at: noon + 600, kind: .reply, content: "a reply",
+                reply: ReplyLine(
+                    channelId: ChannelId(rawValue: 10), messageId: MessageId(rawValue: 1),
+                    target: .notLoaded, mentionsAuthor: false, authorName: nil)),
             row(5, by: author(4, "Kim"), at: noon + 700, kind: .userJoin),
             row(6, at: noon + 800, delivery: .failed),
         ])
@@ -148,7 +152,7 @@ final class BarList {
             return 25
         }
         let notice = try cell(of: raw) is NoticeCell
-        let header = startsGroup && !notice && row.shown.kind != .reply
+        let header = startsGroup && !notice && row.reply == nil
         return header ? 16 : 25
     }
 
@@ -208,6 +212,26 @@ struct HoverBarTests {
         #expect(
             list.bar.buttons.map(\.frame)
                 == [NSRect(x: 3, y: 3, width: 28, height: 28), NSRect(x: 31, y: 3, width: 28, height: 28)])
+    }
+
+    @Test
+    func aContextMenuCommandWithAReplyLineUsesTheReplyOverhang() throws {
+        let list = BarList(scale: 2)
+        let first = row(1, by: author(2, "Ray"), at: list.noon, content: "first")
+        let base = row(2, by: author(3, "Mira"), at: list.noon + 600, kind: .contextMenuCommand, content: "ran command")
+        var message = base.message
+        message.repliedTo = RepliedTo(
+            channelId: message.channelId, messageId: MessageId(rawValue: 1), mentionsAuthor: false)
+        let command = MessageListModel.Row(
+            id: base.id, message: message, authorName: base.authorName,
+            reply: ReplyLine(
+                channelId: message.channelId, messageId: MessageId(rawValue: 1), target: .notLoaded,
+                mentionsAuthor: false, authorName: "Ray"))
+        list.show([first, command])
+
+        try list.hover(2)
+        let box = try list.box(of: 2)
+        #expect(abs(list.bar.frame.minY - (box.minY - MessageHoverBar.overhang)) <= 0.5)
     }
 
     @Test

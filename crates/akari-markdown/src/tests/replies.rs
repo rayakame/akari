@@ -187,6 +187,52 @@ fn a_code_block_is_inline_code_on_one_line() {
 }
 
 #[test]
+fn ansi_code_blocks_strip_sgr_escapes() {
+    let code_text = |source: &str| {
+        let doc = parse_inline_reply(source);
+        let text = line_text(source);
+        assert_eq!(doc.blocks().len(), 1, "{source:?}");
+        let mut out = String::new();
+        for inline in doc.blocks()[0].inlines.iter() {
+            match inline.kind {
+                InlineKind::Code(span) => out.push_str(&text[span.range()]),
+                other => panic!("expected InlineKind::Code, got {other:?} for {source:?}"),
+            }
+        }
+        out
+    };
+
+    assert_eq!(
+        code_text("```ansi\n\x1b[31mred\x1b[0m and \x1b[1;32mgreen\x1b[0m\n```"),
+        "red and green"
+    );
+    assert_eq!(code_text("```ANSI\n\x1b[0;34mblue\x1b[0m\n```"), "blue");
+    assert_eq!(
+        code_text("```ansi\n\x1b[38:2:255:0:0mrgb\x1b[0m\n```"),
+        "rgb"
+    );
+    assert_eq!(
+        code_text("```ansi\n\x1b[m \x1b[31;m \x1b[31K\n```"),
+        "\x1b[m \x1b[31;m \x1b[31K"
+    );
+    assert_eq!(
+        code_text("```txt\n\x1b[31mred\x1b[0m\n```"),
+        "\x1b[31mred\x1b[0m"
+    );
+
+    let full_source = "```ansi\n\x1b[31mred\x1b[0m\n```";
+    let full = crate::parse(full_source);
+    assert_eq!(full.blocks().len(), 1);
+    let mut full_out = String::new();
+    for inline in full.blocks()[0].inlines.iter() {
+        if let InlineKind::Text(span) | InlineKind::Code(span) = inline.kind {
+            full_out.push_str(&full_source[span.range()]);
+        }
+    }
+    assert_eq!(full_out, "\x1b[31mred\x1b[0m");
+}
+
+#[test]
 fn headings_subtext_and_lists_read_as_text() {
     for (source, expected) in [
         ("# Title\nbody", "Title body"),
@@ -314,28 +360,87 @@ fn every_corpus_input_is_one_line() {
     assert!(count > 100, "{count}");
 }
 
+#[test]
+fn many_blank_and_mixed_fenced_code_blocks_stay_accurate() {
+    let mut source = String::from("start ");
+    for _ in 0..500 {
+        source.push_str("```   ``` ");
+    }
+    source.push_str("```ansi\n\x1b[31m   \x1b[0m\n``` ");
+    source.push_str("```ansi\n\x1b[31m   \x1b[0m\n\x1b[32mok\x1b[0m\n``` end");
+    assert_eq!(line(&source), "start `   `` ``ok` end");
+}
+
+#[test]
+fn ansi_fenced_block_with_trailing_blank_piece_keeps_non_blank_code() {
+    let source = "```ansi\n\x1b[31mok\x1b[0m\n\x1b[32m   \x1b[0m\n```";
+    assert_eq!(line(source), "`ok`` ``   `");
+}
+
+fn ansi_and_fences() -> impl Strategy<Value = String> {
+    let token = prop_oneof![
+        4 => Just("```".to_owned()),
+        3 => Just("ansi".to_owned()),
+        4 => Just("\x1b[".to_owned()),
+        2 => Just("\x1b".to_owned()),
+        3 => Just("m".to_owned()),
+        2 => Just(";".to_owned()),
+        2 => Just(":".to_owned()),
+        3 => Just("0".to_owned()),
+        3 => Just("31".to_owned()),
+        3 => Just("\n".to_owned()),
+        2 => Just("\r".to_owned()),
+        3 => Just(" ".to_owned()),
+        2 => Just("`".to_owned()),
+        2 => Just("é".to_owned()),
+        2 => Just("😀".to_owned()),
+        2 => Just("a".to_owned()),
+    ];
+    proptest::collection::vec(token, 0..80).prop_map(|parts| parts.concat())
+}
+
+fn check_reply_invariants(source: &str) -> Result<(), TestCaseError> {
+    let (doc, steps) = crate::parse_inline_reply_with_steps(source);
+    let bound = crate::STEPS_PER_BYTE * (source.len() as u64 + 1);
+    prop_assert!(
+        steps <= bound,
+        "{steps} steps > {bound} for {} bytes",
+        source.len()
+    );
+    prop_assert!(doc.blocks().len() <= 1);
+    prop_assert!(!doc.jumbo());
+    let mut links = Vec::new();
+    for block in doc.blocks() {
+        prop_assert_eq!(block.kind, BlockKind::Paragraph);
+        prop_assert!(block.containers.is_empty());
+        prop_assert!(source.get(block.source.range()).is_some());
+        for inline in block.inlines.iter() {
+            prop_assert!(inline.kind != InlineKind::Break);
+            prop_assert!(source.get(inline.source.range()).is_some());
+            if let InlineKind::Text(span) | InlineKind::Code(span) = inline.kind {
+                prop_assert!(source.get(span.range()).is_some());
+                if matches!(inline.kind, InlineKind::Text(_)) {
+                    prop_assert!(span.start < span.end);
+                }
+            }
+            links.extend(inline.link.map(|id| usize::from(id.0)));
+        }
+    }
+    prop_assert!(links.iter().all(|id| *id < doc.links().len()));
+    prop_assert!(!shown(&doc, source).contains(['\n', '\r']));
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
     #[test]
     fn any_content_is_at_most_one_plain_line(source in super::properties::markdown()) {
-        let doc = parse_inline_reply(&source);
-        prop_assert!(doc.blocks().len() <= 1);
-        prop_assert!(!doc.jumbo());
-        let mut links = Vec::new();
-        for block in doc.blocks() {
-            prop_assert_eq!(block.kind, BlockKind::Paragraph);
-            prop_assert!(block.containers.is_empty());
-            for inline in block.inlines.iter() {
-                prop_assert!(inline.kind != InlineKind::Break);
-                prop_assert!(source.get(inline.source.range()).is_some());
-                if let InlineKind::Text(span) | InlineKind::Code(span) = inline.kind {
-                    prop_assert!(source.get(span.range()).is_some());
-                }
-                links.extend(inline.link.map(|id| usize::from(id.0)));
-            }
-        }
-        prop_assert!(links.iter().all(|id| *id < doc.links().len()));
-        prop_assert!(!shown(&doc, &source).contains(['\n', '\r']));
+        check_reply_invariants(&source)?;
+    }
+
+    #[test]
+    fn ansi_and_fenced_content_stays_one_valid_bounded_line(source in ansi_and_fences()) {
+        check_reply_invariants(&source)?;
     }
 }

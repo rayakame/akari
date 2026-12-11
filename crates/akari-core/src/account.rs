@@ -2041,7 +2041,7 @@ impl Account {
     /// take a reply to it until [`Account::release_reply`], and its
     /// [`Store::reply_target`] stays loaded. One message per channel: another call replaces
     /// it. Queueing a reply in the channel releases it, as do the channel's removal and
-    /// [`Account::close`]. False, with nothing held for the channel, where
+    /// [`Account::close`]. False, leaving any existing hold for the channel intact, where
     /// [`Store::message_actions`] allows no reply to the message, or Discord refused a reply to
     /// it as deleted.
     pub fn hold_reply(&self, channel: ChannelId, message: MessageId) -> bool {

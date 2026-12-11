@@ -684,4 +684,17 @@ struct MessageListModelTests {
         model.apply(EventBatch([.channelUpdated(channelId: dm, guildId: nil)]))
         #expect(model.actionsVersion == before + 1)
     }
+
+    @Test
+    func replyTargetChangeBumpsActionsVersionOnlyForOwnChannel() {
+        shown(window([1]))
+        let model = loaded()
+        let before = model.actionsVersion
+
+        model.apply(EventBatch([.replyTargetChanged(channelId: id(99), targetId: id(1))]))
+        #expect(model.actionsVersion == before)
+
+        model.apply(EventBatch([.replyTargetChanged(channelId: here, targetId: id(1))]))
+        #expect(model.actionsVersion == before + 1)
+    }
 }

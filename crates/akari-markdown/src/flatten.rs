@@ -83,9 +83,9 @@ pub(crate) fn one_line(nodes: &[Node], source: &str) -> Document {
 }
 
 // The sources of fenced code blocks that hold nothing but whitespace: a line shows none of it.
-fn blank_code_blocks(inlines: &[Inline], source: &str) -> Vec<Span> {
-    let mut blank: Vec<Span> = Vec::new();
-    let mut filled: Vec<Span> = Vec::new();
+fn blank_code_blocks(inlines: &[Inline], source: &str) -> std::collections::HashSet<Span> {
+    let mut blank = std::collections::HashSet::new();
+    let mut filled = std::collections::HashSet::new();
     for inline in inlines {
         let InlineKind::Code(code) = inline.kind else {
             continue;
@@ -97,12 +97,10 @@ fn blank_code_blocks(inlines: &[Inline], source: &str) -> Vec<Span> {
             .get(code.range())
             .is_some_and(|text| text.trim().is_empty());
         if fenced && empty && !filled.contains(&inline.source) {
-            if !blank.contains(&inline.source) {
-                blank.push(inline.source);
-            }
+            blank.insert(inline.source);
         } else if fenced {
-            blank.retain(|span| *span != inline.source);
-            filled.push(inline.source);
+            blank.remove(&inline.source);
+            filled.insert(inline.source);
         }
     }
     blank

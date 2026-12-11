@@ -104,6 +104,31 @@ struct PendingReplyTests {
     }
 
     @Test
+    func aRefusedHoldStartsNothing() {
+        let model = composer()
+        account.refuseHold.withLock { $0 = true }
+
+        model.startReply(to: row(100), shift: false)
+
+        #expect(model.reply == nil)
+        #expect(drafts.replies[here] == nil)
+        #expect(model.focusRequests == 0)
+    }
+
+    @Test
+    func aRefusedHoldWhileReplacingDoesNotDesyncReplyAndCoreHold() {
+        let model = composer()
+        model.startReply(to: row(100), shift: false)
+        #expect(model.reply?.messageId == id(100))
+        #expect(account.heldReplies.current[here] == id(100))
+
+        account.refuseHold.withLock { $0 = true }
+        model.startReply(to: row(102), shift: false)
+
+        #expect(model.reply?.messageId == account.heldReplies.current[here])
+    }
+
+    @Test
     func aRowOfAnotherChannelStartsNothing() {
         let composer = composer()
         store.update { $0.allow(replying(), message: 300, in: 11) }
@@ -455,6 +480,31 @@ struct ReplyHoldTests {
 
         #expect(account.replyHolds.current == [hold(58), hold(59)])
         #expect(account.heldReplies.current == [here: id(59)])
+    }
+
+    @Test
+    func replyingAgainToTheKeptMessageTakesALostHoldAgain() throws {
+        let model = makeModel()
+        try answer(58, in: model)
+        // An outage or a reconnect ends the core's hold but not the reply.
+        account.heldReplies.withLock { $0 = [:] }
+
+        try answer(58, in: model)
+
+        #expect(account.heldReplies.current == [here: id(58)])
+    }
+
+    @Test
+    func replyingAgainWhileTheHoldStandsKeepsItAndTheReply() throws {
+        let model = makeModel()
+        try answer(58, in: model)
+        let pending = model.composer.reply
+
+        try answer(58, in: model)
+
+        #expect(account.heldReplies.current == [here: id(58)])
+        #expect(!account.replyHolds.current.contains(hold(nil)))
+        #expect(model.composer.reply == pending)
     }
 
     @Test
@@ -995,5 +1045,115 @@ final class ReplyEscapeTests {
 
         #expect(session.messages?.composer.reply == nil)
         session.close()
+    }
+
+    @Test
+    func aGuildOutageKeepsPendingRepliesForItsChannels() async throws {
+        let model = self.session()
+        try reply(in: model.messages)
+
+        store.update { state in
+            state.guildIds.removeAll { $0 == id(1) }
+            state.guilds.removeValue(forKey: id(1))
+            state.unavailableGuildIds = [id(1)]
+            state.channels.removeValue(forKey: id(11))
+            state.channels.removeValue(forKey: id(31))
+            state.channelLists.removeValue(forKey: id(1))
+            state.windows.removeValue(forKey: id(11))
+        }
+        store.subscription.send(.guildUnavailable(guildId: id(1)))
+        await store.subscription.batches.pulled(2)
+
+        store.update { state in
+            state.unavailableGuildIds.removeAll()
+            state.add(guild(1))
+            state.list([channel(11)], in: 1)
+            state.permissions[id(11)] = [.viewChannel, .sendMessages]
+            state.windows[id(11)] = window([2])
+            state.show(message(2, in: 11, by: user(2)))
+        }
+        model.open(.guild(id(1)))
+        model.open(channel: id(11))
+
+        let composer = try #require(model.messages?.composer)
+        #expect(composer.reply?.messageId == id(1))
+
+        // The core let go of message 1 in the outage, and the list loaded without it.
+        account.heldReplies.withLock { $0 = [:] }
+        composer.draft = "hi"
+        await composer.submit()
+
+        #expect(composer.problem == .replyTargetGone)
+        #expect(composer.reply == nil)
+        #expect(composer.draft == "hi")
+        model.close()
+    }
+
+    @Test
+    func readyDroppingAnOpenUnjoinedThreadClearsItsPendingReply() async throws {
+        let model = self.session()
+        model.open(channel: id(31))
+        try reply(in: model.messages)
+
+        store.update { state in
+            state.channels.removeValue(forKey: id(31))
+            state.windows.removeValue(forKey: id(31))
+        }
+        store.subscription.send(.ready, .channelRemoved(channelId: id(31), guildId: id(1)))
+        await store.subscription.batches.pulled(2)
+
+        #expect(model.messages?.composer.reply == nil)
+        model.close()
+    }
+
+    @Test
+    func leavingTheServerEndsThePendingReplyAndLeavesTheReleaseToTheCore() throws {
+        let list = MessageListModel(
+            channelId: id(11), userId: id(1), account: account, store: store, drafts: Drafts())
+        try reply(in: list)
+        let holds = account.replyHolds.current
+
+        list.apply(EventBatch([.guildRemoved(guildId: id(1))]))
+
+        #expect(list.composer.reply == nil)
+        #expect(account.replyHolds.current == holds)
+    }
+
+    @Test
+    func aCoalescedGuildOutageAndRecoveryKeepsPendingRepliesAndReloadsViews() async throws {
+        let model = self.session()
+        let messages = try #require(model.messages)
+        try reply(in: messages)
+        #expect(!messages.rows.isEmpty)
+
+        store.update { state in
+            state.windows.removeValue(forKey: id(11))
+        }
+        let batch = EventBatch([.guildUnavailable(guildId: id(1)), .guildAdded(guildId: id(1))])
+        model.apply(batch)
+
+        #expect(model.place == .home)
+        #expect(model.messages == nil)
+
+        model.open(.guild(id(1)))
+        model.open(channel: id(11))
+        #expect(model.messages?.composer.reply?.messageId == id(1))
+        model.close()
+
+        let standaloneDrafts = Drafts()
+        store.update { state in
+            state.windows[id(11)] = window([1, 2])
+            state.show(message(1, in: 11, by: user(2)))
+            state.show(message(2, in: 11, by: user(2)))
+        }
+        let standalone = MessageListModel(
+            channelId: id(11), userId: id(1), account: account, store: store, drafts: standaloneDrafts)
+        try reply(in: standalone)
+        store.update { state in
+            state.windows.removeValue(forKey: id(11))
+        }
+        standalone.apply(batch)
+        #expect(standalone.rows.isEmpty)
+        #expect(standalone.composer.reply?.messageId == id(1))
     }
 }
