@@ -338,6 +338,8 @@ impl Task {
             GatewayEvent::Hello(hello) => {
                 self.session.reached();
                 if link.hello(&hello, Instant::now(), random::unit()) {
+                    // A slow connect can outlast what was left of the 3 minutes.
+                    self.expire_session(self.wall());
                     let handshake = match self.session.handshake() {
                         Handshake::Identify => {
                             outgoing::identify(&self.token, self.client.properties())

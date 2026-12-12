@@ -177,8 +177,10 @@ From [resuming](https://docs.discord.food/gateway/using-gateway#resuming):
   1–5 s wait after it. This is the official client's rule (desktop 0.0.425, module 890662),
   which matters after every wake from a long sleep. The time is wall-clock time
   (`SystemTime`): `Instant` stands still while the Mac sleeps, so it would never see the
-  3 minutes pass. A clock set back counts as no time. `Reconnecting`'s `resume` already
-  applies the rule for the moment the reconnect is due.
+  3 minutes pass. A clock set back counts as no time. The rule is checked when a connection
+  starts and again at Hello, since a slow connect can outlast the rest of the 3 minutes (the
+  client checks once, when the socket opens). `Reconnecting`'s `resume` already applies it
+  for the moment the reconnect is due.
 - `seq` is the last `s` received. Once Akari decides to close a connection, it reads no
   further messages; their sequence numbers aren't counted, so the resume replays them
   instead of losing them.

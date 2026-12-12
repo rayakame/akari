@@ -59,6 +59,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn host_info_describes_this_machine() {
+        let host = host_info().unwrap();
+
+        let release = &host.kernel_release;
+        assert!(
+            release.starts_with(|c: char| c.is_ascii_digit()) && release.contains('.'),
+            "{release}"
+        );
+        if cfg!(target_os = "linux") {
+            assert_eq!(host.os, DesktopOs::Linux);
+            assert_eq!(host.os_version, host.kernel_release);
+        } else {
+            assert_eq!(host.os, DesktopOs::MacOs);
+            let version = &host.os_version;
+            assert!(
+                version.split('.').all(|part| part.parse::<u32>().is_ok()),
+                "{version}"
+            );
+            assert_ne!(host.os_version, host.kernel_release);
+        }
+        assert_eq!(Some(host.arch), Arch::current());
+    }
+
+    #[test]
+    fn output_of_a_missing_program_is_none() {
+        assert_eq!(output("akari-no-such-program", &[]), None);
+    }
+
+    #[test]
+    fn output_of_a_silent_program_is_none() {
+        assert_eq!(output("sh", &["-c", "printf ''"]), None);
+        assert_eq!(output("sh", &["-c", "printf ' \\n'"]), None);
+    }
+
+    #[test]
+    fn output_is_trimmed() {
+        assert_eq!(
+            output("sh", &["-c", "printf '  25.1.0\\n'"]),
+            Some("25.1.0".to_owned())
+        );
+    }
+
+    #[test]
     fn macos_sends_its_product_version_and_linux_its_kernel_release() {
         let kernel = "25.1.0";
 

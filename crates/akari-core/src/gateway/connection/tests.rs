@@ -393,6 +393,20 @@ async fn a_session_silent_for_over_three_minutes_starts_over() {
     ));
 }
 
+#[tokio::test]
+async fn a_session_that_goes_silent_while_connecting_starts_over() {
+    let mut fake = FakeGateway::start().await;
+    let gateway = start(&fake);
+    let mut connection = connected(&mut fake, &gateway, 60_000).await;
+    connection.ack = false;
+    connection.close(4000).await;
+    let mut slow = fake.accept().await;
+
+    gateway.advance_wall_clock(Duration::from_secs(181));
+
+    assert_eq!(slow.handshake(60_000).await["op"], 2);
+}
+
 async fn reconnect_after_a_disconnect(silence: Duration) -> (Gateway, FakeConnection) {
     let mut fake = FakeGateway::start().await;
     let gateway = start(&fake);
