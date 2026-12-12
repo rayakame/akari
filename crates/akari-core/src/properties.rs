@@ -39,7 +39,8 @@ impl ClientBuild {
 pub struct HostInfo {
     pub os: DesktopOs,
     /// The OS version as Electron's `process.getSystemVersion()` gives it: the macOS version
-    /// (`26.1.0`; missing numbers count as 0) or, on Linux, the kernel release.
+    /// (`26.1.0`; missing numbers count as 0, empty if unknown) or, on Linux, the kernel
+    /// release.
     pub os_version: String,
     /// Kernel release, as `uname -r` prints it.
     pub kernel_release: String,
@@ -108,6 +109,8 @@ pub struct ClientProperties {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_build_number: Option<u32>,
     pub client_event_source: Option<String>,
+    /// `focused` or `unfocused`, by whether the app has focus.
+    pub client_app_state: String,
 }
 
 impl ClientProperties {
@@ -135,10 +138,11 @@ impl ClientProperties {
             release_channel: "stable".to_owned(),
             client_version: build.client_version.clone(),
             os_version: match host.os {
+                DesktopOs::MacOs if host.os_version.is_empty() => String::new(),
                 DesktopOs::MacOs => three_numbers(&host.os_version),
                 DesktopOs::Linux => host.os_version.clone(),
             },
-            os_version_is_release: true,
+            os_version_is_release: host.os == DesktopOs::Linux || !host.os_version.is_empty(),
             os_sdk_version: match host.os {
                 DesktopOs::MacOs => host.kernel_release.split('.').next().map(str::to_owned),
                 DesktopOs::Linux => None,
@@ -152,6 +156,8 @@ impl ClientProperties {
             client_build_number: build.client_build_number,
             native_build_number: None,
             client_event_source: None,
+            // Hosts don't report focus yet; "focused" is a launch the user started.
+            client_app_state: "focused".to_owned(),
         }
     }
 
@@ -220,6 +226,7 @@ mod tests {
                 "browser_version": "40.1.2",
                 "client_build_number": 123_456,
                 "client_event_source": null,
+                "client_app_state": "focused",
             })
         );
     }
@@ -247,6 +254,7 @@ mod tests {
             "client_build_number",
             "native_build_number",
             "client_event_source",
+            "client_app_state",
         ];
 
         let places: Vec<usize> = order
@@ -282,6 +290,19 @@ mod tests {
 
             assert_eq!(properties.os_version, sent, "{given}");
         }
+    }
+
+    #[test]
+    fn a_mac_without_a_version_sends_none() {
+        let host = HostInfo {
+            os_version: String::new(),
+            ..mac()
+        };
+
+        let properties = ClientProperties::desktop(&host, &build());
+
+        assert_eq!(properties.os_version, "");
+        assert!(!properties.os_version_is_release);
     }
 
     #[test]

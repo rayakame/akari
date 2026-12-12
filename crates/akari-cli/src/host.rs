@@ -28,7 +28,7 @@ pub fn host_info() -> Result<HostInfo, String> {
 // What Electron's `process.getSystemVersion()` reports, as the official client sends it.
 fn os_version(os: DesktopOs, product_version: Option<String>, kernel_release: &str) -> String {
     match os {
-        DesktopOs::MacOs => product_version.unwrap_or_else(|| "unknown".to_owned()),
+        DesktopOs::MacOs => product_version.unwrap_or_default(),
         DesktopOs::Linux => kernel_release.to_owned(),
     }
 }
@@ -66,7 +66,7 @@ mod tests {
             os_version(DesktopOs::MacOs, Some("26.1".to_owned()), kernel),
             "26.1"
         );
-        assert_eq!(os_version(DesktopOs::MacOs, None, kernel), "unknown");
+        assert_eq!(os_version(DesktopOs::MacOs, None, kernel), "");
         assert_eq!(os_version(DesktopOs::Linux, None, "6.8.0-45"), "6.8.0-45");
     }
 

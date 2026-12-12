@@ -133,7 +133,7 @@ soon as the socket opens (read in desktop 0.0.425, module 890662). Akari waits f
 |---|---|
 | `token` | The account's token |
 | `capabilities` | `22269`: the shape-changing capabilities in [ready.md](ready.md#capabilities), `PASSIVE_GUILD_UPDATE_V2` for unread updates in guilds without a subscription, and three of the official client's bits that change nothing Akari reads. `AUTH_TOKEN_REFRESH` stays off, so READY never carries a replacement token |
-| `properties` | `DiscordClient::properties()`, the same object `X-Super-Properties` encodes, so Identify always matches REST, followed by `client_app_state: "focused"`, `is_fast_connect: false` and `gateway_connect_reasons: "AppSkeleton"` |
+| `properties` | `DiscordClient::properties()`, the same object `X-Super-Properties` encodes, so Identify always matches REST, followed by `is_fast_connect: false` and `gateway_connect_reasons: "AppSkeleton"` |
 | `presence` | `{status: "unknown", since: 0, activities: [], afk: false}`: the gateway assigns the initial status ([Status Type](https://docs.discord.food/resources/presence#status-type)) |
 | `compress` | `false` (no payload compression; transport compression is used) |
 | `client_state` | `{guild_versions: {}, api_code_version: 0}`, as in the reference's example |
@@ -143,18 +143,20 @@ The official client sends `capabilities: 1767421` (desktop 0.0.425), the referen
 ([ready.md](ready.md#capabilities)); whether the smaller value matters to anti-abuse is
 **unverified**.
 
-The three keys after the client properties are the ones the official client adds for
-Identify only (desktop 0.0.425, module 225123):
+The official client adds these keys to the client properties for Identify only (desktop
+0.0.425, module 225123); Akari sends the first two:
 
-- `client_app_state` is `"focused"` or `"unfocused"`, by whether the client's window has
-  focus. Akari's hosts don't report focus yet, so it is always `"focused"`, what a launch the
-  user started sends.
-- `is_fast_connect` is `true` only when the native side opened the socket before the web
-  app loaded, which the desktop client doesn't do.
+- `is_fast_connect` is always `false` in the Identify the web app sends.
 - `gateway_connect_reasons` names what wants the socket: `"COLD_START"` until the client's
-  root view has mounted, then `"AppSkeleton"`, the root's name, for good. Akari's window is
-  up before the gateway connects, so it sends `"AppSkeleton"`.
-- `installation_id`, which the client adds when it has one, is left out: Akari has none.
+  root view has mounted, then `"AppSkeleton"`, the root's name, for good. The client starts
+  its session once that view is up, so its Identify carries `"AppSkeleton"`, and so does
+  Akari's.
+- `installation_id` is left out (decision, effect on anti-abuse **unverified**). The client
+  keeps the `installation` that `GET /experiments` returns and sends it here and as the
+  `X-Installation-ID` header on every request; Akari doesn't keep it yet.
+
+`client_app_state` is in the client properties themselves; see
+[client-properties.md](client-properties.md#fields).
 
 ## Resuming and reconnecting
 

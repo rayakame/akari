@@ -172,18 +172,26 @@ impl Session {
         self.heard = Some(now);
     }
 
+    /// Whether a connection made at `at` would resume.
+    pub(crate) fn resumable_at(&self, at: SystemTime) -> bool {
+        self.can_resume() && !self.silent_at(at)
+    }
+
     /// Forgets the session if Discord was last heard from more than three minutes before
     /// `now`; true if it did.
     pub(crate) fn expire(&mut self, now: SystemTime) -> bool {
-        let silent = self.heard.is_some_and(|heard| {
-            now.duration_since(heard)
-                .is_ok_and(|silence| silence > RESUME_WINDOW)
-        });
-        if silent && self.resume.is_some() {
+        if self.resume.is_some() && self.silent_at(now) {
             self.forget();
             return true;
         }
         false
+    }
+
+    fn silent_at(&self, at: SystemTime) -> bool {
+        self.heard.is_some_and(|heard| {
+            at.duration_since(heard)
+                .is_ok_and(|silence| silence > RESUME_WINDOW)
+        })
     }
 }
 
@@ -539,6 +547,16 @@ mod tests {
         assert_eq!(session.handshake(), Handshake::Identify);
         assert_eq!(session.seq(), None);
         assert_eq!(resumed_at(&session).as_deref(), Some("gateway.discord.gg"));
+    }
+
+    #[test]
+    fn asking_ahead_forgets_nothing() {
+        let heard = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let session = heard_at(heard);
+
+        assert!(session.resumable_at(heard + Duration::from_secs(180)));
+        assert!(!session.resumable_at(heard + Duration::from_secs(181)));
+        assert!(session.can_resume());
     }
 
     #[test]

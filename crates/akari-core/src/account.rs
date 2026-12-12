@@ -1577,7 +1577,8 @@ impl Account {
         &self.shared.store
     }
 
-    /// Connects, or resumes after [`Account::disconnect`]. Does nothing while connected.
+    /// Connects, or resumes after [`Account::disconnect`] (a new session after more than
+    /// 3 minutes). Does nothing while connected.
     /// Fails with [`GatewayError::Closed`] after `close()` or a fatal error.
     pub fn connect(&self) -> Result<(), GatewayError> {
         self.shared.gateway.connect()?;
@@ -1586,7 +1587,7 @@ impl Account {
     }
 
     /// Closes the connection but keeps the session, e.g. while the app is suspended; the
-    /// next `connect()` resumes it.
+    /// next `connect()` resumes it within 3 minutes.
     pub fn disconnect(&self) {
         self.shared.gateway.disconnect();
         self.shared.store.set_connection(ConnectionState::Offline);

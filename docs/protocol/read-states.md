@@ -20,9 +20,9 @@ read elsewhere and acknowledges what the user reads in it
 | CHANNEL_UNREAD_UPDATE, PASSIVE_UPDATE_V2 | `ChannelUnreadUpdate`, `PassiveUpdateV2` | Newer messages in guilds the session isn't subscribed to ([dispatches.md](dispatches.md#large-guilds)) |
 | RELATIONSHIP_ADD, _UPDATE, _REMOVE | `Relationship`, `RelationshipUpdate`, `RelationshipRemove` | Changes to who is blocked or ignored |
 
-Only channel read states (`read_state_type` 0) are kept. Identify doesn't ask for
-`NON_CHANNEL_READ_STATES`, so the others (guild events, the notification center, …) should
-not come; if they do, they are skipped. `last_viewed` and the flags aren't kept:
+Only channel read states (`read_state_type` 0) are kept. Identify asks for
+`NON_CHANNEL_READ_STATES`, as the official client does, so READY also has the others (guild
+events, the notification center, …); they are skipped. `last_viewed` and the flags aren't kept:
 `last_viewed` only goes out with Akari's own acks.
 
 ## Pins

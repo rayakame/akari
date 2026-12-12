@@ -251,8 +251,6 @@ struct Identify<'a> {
 struct IdentifyProperties<'a> {
     #[serde(flatten)]
     client: &'a ClientProperties,
-    // The host doesn't report focus yet; "focused" is a launch the user started.
-    client_app_state: &'static str,
     is_fast_connect: bool,
     gateway_connect_reasons: &'static str,
 }
@@ -302,7 +300,6 @@ pub(crate) fn identify(token: &Token, properties: &ClientProperties) -> String {
             capabilities: CAPABILITIES,
             properties: IdentifyProperties {
                 client: properties,
-                client_app_state: "focused",
                 is_fast_connect: false,
                 gateway_connect_reasons: "AppSkeleton",
             },
@@ -366,7 +363,6 @@ mod tests {
         assert_eq!(identify["d"]["capabilities"], 22269);
         let mut expected = serde_json::to_value(&properties).unwrap();
         let extra = expected.as_object_mut().unwrap();
-        extra.insert("client_app_state".to_owned(), json!("focused"));
         extra.insert("is_fast_connect".to_owned(), json!(false));
         extra.insert("gateway_connect_reasons".to_owned(), json!("AppSkeleton"));
         assert_eq!(identify["d"]["properties"], expected);
@@ -386,14 +382,13 @@ mod tests {
         let identify = identify(&Token::new("t0k".to_owned()), &properties());
 
         let properties = identify.find("\"properties\":").unwrap();
-        let last_shared = identify.find("\"client_event_source\":").unwrap();
-        let state = identify.find("\"client_app_state\":").unwrap();
+        let last_shared = identify.find("\"client_app_state\":").unwrap();
         let fast = identify.find("\"is_fast_connect\":").unwrap();
         let reasons = identify.find("\"gateway_connect_reasons\":").unwrap();
         let presence = identify.find("\"presence\":").unwrap();
 
         assert!(
-            [properties, last_shared, state, fast, reasons, presence].is_sorted(),
+            [properties, last_shared, fast, reasons, presence].is_sorted(),
             "{identify}"
         );
     }

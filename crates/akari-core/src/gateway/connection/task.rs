@@ -105,8 +105,7 @@ impl Task {
                         .retry
                         .delay(healthy, &self.timing, random::unit())
                         .max(floor_wait);
-                    self.expire_session(self.wall() + delay);
-                    let resume = self.session.can_resume();
+                    let resume = self.session.resumable_at(self.wall() + delay);
                     tracing::info!(?reason, resume, ?delay, "reconnecting to the gateway");
                     self.emit(ConnectionEvent::Reconnecting {
                         resume,

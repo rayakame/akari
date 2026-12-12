@@ -33,7 +33,7 @@ the keys in its order:
 | `release_channel` | `stable` |
 | `client_version` | Desktop host version (`ClientBuild::client_version`) |
 | `os_version` | What Electron's `process.getSystemVersion()` returns: on macOS the macOS version with three numbers (`26.1.0`; a missing number counts as 0), on Linux the kernel release (`uname -r`) |
-| `os_version_is_release` | `true`. The client sends `false` only on a Mac whose Electron gives no system version, with an empty `os_version` |
+| `os_version_is_release` | `true`, except on a Mac whose version is unknown: then `os_version` is empty and this is `false`, as in the client |
 | `os_sdk_version` | macOS only: the Darwin major version, the kernel release's first number |
 | `os_arch`, `app_arch` | `arm64` or `x64` |
 | `system_locale` | BCP 47 tag; also the `X-Discord-Locale` header |
@@ -43,6 +43,7 @@ the keys in its order:
 | `client_build_number` | Web build number |
 | `native_build_number` | Left out. The client sets it only to the new desktop updater's metadata version, which the stable macOS distribution leaves `null`; without one the key is missing, not `null` |
 | `client_event_source` | `null` (the client sends `"OVERLAY"` only from its game overlay) |
+| `client_app_state` | `"focused"`. The client sends `"focused"` or `"unfocused"` by whether its window has focus and adds the key before each request; Akari's hosts don't report focus yet, so it is the state of a launch the user started |
 
 `<platform>` is `Macintosh; Intel Mac OS X 10_15_7` on macOS, as in every Chromium on a
 Mac, and `X11; Linux x86_64` or `X11; Linux aarch64` on Linux.
@@ -50,14 +51,15 @@ Mac, and `X11; Linux x86_64` or `X11; Linux aarch64` on Linux.
 The host reports both versions in `HostInfo`: `os_version` (on macOS
 `ProcessInfo.operatingSystemVersion`, in `akari-cli` `sw_vers -productVersion`) and
 `kernel_release`. Before December 2026 Akari sent the kernel release as `os_version` on macOS
-too, as older clients did.
+too.
 
 Not sent (decision, effect on anti-abuse **unverified**): the per-launch UUID
-`client_launch_id`, `launch_signature` and `client_heartbeat_session_id`; `install_source`,
-which the client adds only when the host reports one; and the Linux-only `window_manager`,
-`distro`, `runtime_environment` and `display_server`.
+`client_launch_id`, `launch_signature` and `client_heartbeat_session_id`; the
+`X-Installation-ID` header (see `installation_id` in [gateway.md](gateway.md#identify)); and
+the Linux-only `window_manager`, `distro`, `runtime_environment` and `display_server`.
+`install_source` doesn't come from the desktop client either.
 
-Identify sends this object with three more keys after it; see
+Identify sends this object with two more keys after it; see
 [gateway.md](gateway.md#identify).
 
 ## Current values
@@ -74,14 +76,16 @@ Identify sends this object with three more keys after it; see
 | Chrome | 152.0.7977.169 | The `Chrome/` version in that framework's binary |
 
 Discord moves on weekly: on 2026-12-11 the macOS installer was already 0.0.427 and
-`discord.com/app` named build 693686. The Linux app is assumed to ship the same Electron
-version as the macOS app (**unverified**: its archive is a tar.gz without an index, so the
-version can't be read without downloading all of it).
+`discord.com/app` named build 693686. The Linux values mix releases: its host version is
+from October, its Electron is the macOS app's, assumed to be the same (**unverified**: its
+archive is a tar.gz without an index, so the version can't be read without downloading all
+of it). That is acceptable while only `akari-cli` runs on Linux; the Linux app needs a
+Linux refresh first.
 
 ## Refreshing them
 
 Refresh when Discord ships a new desktop host or Electron version, or every few weeks;
-an old build number makes experiment-gated features disappear. Take the four values from one
+an old build number makes experiment-gated features disappear. Take the macOS values from one
 release, update `ClientBuild::current`, its test and the table above:
 
 ```sh
