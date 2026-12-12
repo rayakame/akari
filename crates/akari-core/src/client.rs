@@ -443,7 +443,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use serde_json::json;
@@ -455,7 +455,7 @@ mod tests {
     use crate::properties::{Arch, ClientBuild, DesktopOs, HostInfo};
     use crate::{Token, TokenStoreError};
 
-    struct NoStore;
+    pub(crate) struct NoStore;
 
     impl TokenStore for NoStore {
         fn load(&self, _: Snowflake<UserMarker>) -> Result<Option<Token>, TokenStoreError> {
@@ -469,7 +469,7 @@ mod tests {
         }
     }
 
-    fn properties() -> ClientProperties {
+    pub(crate) fn properties() -> ClientProperties {
         let host = HostInfo {
             os: DesktopOs::Linux,
             os_version: "6.8.0".to_owned(),
@@ -491,7 +491,7 @@ mod tests {
 
     #[tokio::test]
     async fn fingerprint_is_fetched_once() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("GET"))
             .and(path("/api/v9/experiments"))
             .respond_with(
@@ -509,7 +509,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_fingerprint_is_retried_next_time() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(path("/api/v9/experiments"))
             .respond_with(ResponseTemplate::new(503))
             .up_to_n_times(1)

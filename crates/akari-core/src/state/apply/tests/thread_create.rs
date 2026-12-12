@@ -105,9 +105,7 @@ fn plain_message(id: u64, kind: u64, flags: u64) -> Value {
 }
 
 fn thread_with_id(id: u64, name: &str) -> Value {
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut thread = thread_create_value();
     thread["id"] = id.to_string().into();
     thread["name"] = name.into();
     thread["member"]["id"] = id.to_string().into();

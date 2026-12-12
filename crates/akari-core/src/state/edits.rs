@@ -679,11 +679,9 @@ pub(crate) fn content_of(channel: ChannelId, message: MessageId, content: &str) 
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
     use std::sync::Arc;
 
     use proptest::prelude::*;
-    use serde_json::json;
 
     use super::*;
     use crate::model::Snowflake;
@@ -692,15 +690,35 @@ mod tests {
     const CH: ChannelId = Snowflake::new(10);
     const MSG: MessageId = Snowflake::new(100);
 
-    fn ts_str(step: u8) -> String {
-        let sec = step % 60;
-        let min = step / 60;
-        format!("2026-11-15T12:{min:02}:{sec:02}+00:00")
-    }
+    const MSG_BASE_MILLIS: i64 = 1_794_740_400_000; // 2026-11-15T11:00:00+00:00
+    const EDIT_BASE_MILLIS: i64 = 1_794_744_000_000; // 2026-11-15T12:00:00+00:00
 
     fn ts(step: u8) -> Timestamp {
-        let text = format!("\"{}\"", ts_str(step));
-        serde_json::from_str(&text).unwrap()
+        Timestamp::from_unix_millis(EDIT_BASE_MILLIS + i64::from(step) * 1_000)
+    }
+
+    fn wire_author() -> model::User {
+        model::User {
+            id: Snowflake::new(1),
+            username: "alice".to_owned(),
+            discriminator: "0".to_owned(),
+            global_name: None,
+            avatar: None,
+            avatar_decoration_data: None,
+            primary_guild: None,
+            bot: false,
+            system: false,
+            banner: None,
+            accent_color: None,
+            public_flags: 0,
+        }
+    }
+
+    fn alice() -> Arc<User> {
+        static ALICE: std::sync::OnceLock<Arc<User>> = std::sync::OnceLock::new();
+        ALICE
+            .get_or_init(|| Arc::new(User::from_wire(wire_author())))
+            .clone()
     }
 
     fn wire_message(
@@ -709,25 +727,37 @@ mod tests {
         content: &str,
         edited: Option<u8>,
     ) -> model::Message {
-        let edited_json = match edited {
-            Some(step) => serde_json::Value::String(ts_str(step)),
-            None => serde_json::Value::Null,
-        };
-        let value = json!({
-            "id": id.get().to_string(),
-            "channel_id": channel.get().to_string(),
-            "type": 0,
-            "content": content,
-            "timestamp": "2026-11-15T11:00:00+00:00",
-            "edited_timestamp": edited_json,
-            "author": {
-                "id": "1",
-                "username": "alice",
-                "discriminator": "0",
-                "avatar": null,
-            },
-        });
-        serde_json::from_str(&value.to_string()).unwrap()
+        model::Message {
+            id,
+            channel_id: channel,
+            guild_id: None,
+            author: wire_author(),
+            member: None,
+            content: content.to_owned(),
+            timestamp: Timestamp::from_unix_millis(MSG_BASE_MILLIS),
+            edited_timestamp: edited.map(ts),
+            tts: false,
+            mention_everyone: false,
+            mentions: Vec::new(),
+            mention_roles: Vec::new(),
+            attachments: Vec::new(),
+            embeds: Vec::new(),
+            reactions: Vec::new(),
+            sticker_items: Vec::new(),
+            pinned: false,
+            webhook_id: None,
+            kind: model::MessageType::Default,
+            flags: 0,
+            message_reference: None,
+            referenced_message: None,
+            nonce: None,
+            call: None,
+            role_subscription_data: None,
+            purchase_notification: None,
+            actor: None,
+            application: None,
+            thread: None,
+        }
     }
 
     fn stored_message(
@@ -737,7 +767,7 @@ mod tests {
         edited: Option<u8>,
     ) -> Message {
         let wire = wire_message(channel, id, content, edited);
-        Message::from_wire(Admitted(wire), &mut |user| Arc::new(User::from_wire(user)))
+        Message::from_wire(Admitted(wire), &mut |_| alice())
     }
 
     fn update_for(
@@ -781,21 +811,25 @@ mod tests {
         );
         assert!(edits.unsure.len() <= UNSURE_KEPT, "unsure past UNSURE_KEPT");
 
-        let distinct = |keys: Vec<(ChannelId, MessageId)>| {
-            keys.iter().collect::<HashSet<_>>().len() == keys.len()
-        };
-        let own = edits.edits.iter().map(|own| (own.channel, own.message));
-        assert!(distinct(own.collect()), "two edits of one message");
-        let known = edits
+        fn distinct(keys: &[(ChannelId, MessageId)]) -> bool {
+            keys.iter()
+                .enumerate()
+                .all(|(i, key)| !keys[..i].contains(key))
+        }
+        let own: Vec<_> = edits
+            .edits
+            .iter()
+            .map(|own| (own.channel, own.message))
+            .collect();
+        assert!(distinct(&own), "two edits of one message");
+        let known: Vec<_> = edits
             .confirmed
             .iter()
-            .map(|known| (known.channel_id, known.id));
-        assert!(
-            distinct(known.collect()),
-            "two confirmed edits of one message"
-        );
-        assert!(distinct(edits.unsure.clone()), "a message unsure twice");
-        assert!(distinct(edits.deleting.clone()), "a message deleting twice");
+            .map(|known| (known.channel_id, known.id))
+            .collect();
+        assert!(distinct(&known), "two confirmed edits of one message");
+        assert!(distinct(&edits.unsure), "a message unsure twice");
+        assert!(distinct(&edits.deleting), "a message deleting twice");
 
         for &(channel, message) in keys {
             let pending = matches!(edits.edit(channel, message), Some(MessageEdit::Pending));
@@ -960,7 +994,7 @@ mod tests {
                     }
                     Op::Admit { text, ts: stamp } => {
                         let admitted = edits.admit(wire_message(CH, MSG, text_of(text), stamp));
-                        let next = Message::from_wire(admitted, &mut |u| Arc::new(User::from_wire(u)));
+                        let next = Message::from_wire(admitted, &mut |_| alice());
                         if next.edited_timestamp >= shown.edited_timestamp {
                             shown = next;
                         }
@@ -1028,9 +1062,9 @@ mod tests {
                 if !keys.contains(&(CH, id)) {
                     keys.push((CH, id));
                 }
-                let shown = stored_message(CH, id, "orig", None);
                 match kind {
                     0 => {
+                        let shown = stored_message(CH, id, "orig", None);
                         let _ = edits.save(&shown, "edited");
                     }
                     1 => {

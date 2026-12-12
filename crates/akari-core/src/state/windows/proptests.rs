@@ -2,7 +2,6 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use proptest::prelude::*;
-use serde_json::json;
 
 use super::*;
 use crate::model::{ChannelId, MessageId, Snowflake, UserId};
@@ -19,45 +18,98 @@ fn cross_for(id: u64) -> Option<u64> {
     id.is_multiple_of(3).then_some(100 + (id % 5))
 }
 
+const BASE_MILLIS: i64 = 1_767_225_600_000; // 2026-01-01T00:00:00+00:00
+
+fn edit_ts(sec: u8) -> Timestamp {
+    Timestamp::from_unix_millis(BASE_MILLIS + i64::from(sec) * 1_000)
+}
+
+fn wire_author() -> model::User {
+    model::User {
+        id: UserId::new(10),
+        username: "alice".to_owned(),
+        discriminator: "0".to_owned(),
+        global_name: None,
+        avatar: None,
+        avatar_decoration_data: None,
+        primary_guild: None,
+        bot: false,
+        system: false,
+        banner: None,
+        accent_color: None,
+        public_flags: 0,
+    }
+}
+
+fn alice() -> Arc<User> {
+    static ALICE: std::sync::OnceLock<Arc<User>> = std::sync::OnceLock::new();
+    ALICE
+        .get_or_init(|| Arc::new(User::from_wire(wire_author())))
+        .clone()
+}
+
+fn base_wire_msg(channel_id: ChannelId, id: u64, content: String) -> model::Message {
+    model::Message {
+        id: MessageId::new(id),
+        channel_id,
+        guild_id: None,
+        author: wire_author(),
+        member: None,
+        content,
+        timestamp: Timestamp::from_unix_millis(BASE_MILLIS),
+        edited_timestamp: None,
+        tts: false,
+        mention_everyone: false,
+        mentions: Vec::new(),
+        mention_roles: Vec::new(),
+        attachments: Vec::new(),
+        embeds: Vec::new(),
+        reactions: Vec::new(),
+        sticker_items: Vec::new(),
+        pinned: false,
+        webhook_id: None,
+        kind: MessageType::Default,
+        flags: 0,
+        message_reference: None,
+        referenced_message: None,
+        nonce: None,
+        call: None,
+        role_subscription_data: None,
+        purchase_notification: None,
+        actor: None,
+        application: None,
+        thread: None,
+    }
+}
+
 fn wire_msg_with_nonce(id: u64, edited_sec: Option<u8>, nonce: Option<u64>) -> model::Message {
     let cross_target = cross_for(id);
-    let mut value = json!({
-        "id": id.to_string(),
-        "channel_id": CH.to_string(),
-        "type": if cross_target.is_some() { 19 } else { 0 },
-        "content": format!("m{id}"),
-        "timestamp": "2026-01-01T00:00:00+00:00",
-        "author": {"id": "10", "username": "alice", "discriminator": "0"},
-        "attachments": [],
-        "embeds": [],
-        "mentions": [],
-    });
+    let content = match edited_sec {
+        Some(sec) => format!("m{id}-e{sec}"),
+        None => format!("m{id}"),
+    };
+    let mut msg = base_wire_msg(ch(CH), id, content);
+    if cross_target.is_some() {
+        msg.kind = MessageType::Reply;
+    }
     if let Some(nonce) = nonce {
-        value["nonce"] = nonce.to_string().into();
+        msg.nonce = Some(model::Nonce::Text(nonce.to_string()));
     }
-    if let Some(sec) = edited_sec {
-        value["edited_timestamp"] = format!("2026-01-01T00:00:{sec:02}+00:00").into();
-        value["content"] = format!("m{id}-e{sec}").into();
-    }
+    msg.edited_timestamp = edited_sec.map(edit_ts);
     if let Some(target_id) = cross_target {
-        value["message_reference"] = json!({
-            "type": 0,
-            "message_id": target_id.to_string(),
-            "channel_id": OTHER.to_string(),
+        msg.message_reference = Some(model::MessageReference {
+            kind: model::MessageReferenceType::Default,
+            message_id: Some(MessageId::new(target_id)),
+            channel_id: Some(ch(OTHER)),
+            guild_id: None,
         });
-        value["referenced_message"] = json!({
-            "id": target_id.to_string(),
-            "channel_id": OTHER.to_string(),
-            "type": 0,
-            "content": format!("t{target_id}"),
-            "timestamp": "2026-01-01T00:00:00+00:00",
-            "author": {"id": "10", "username": "alice", "discriminator": "0"},
-            "attachments": [],
-            "embeds": [],
-            "mentions": [],
-        });
+        msg.referenced_message = Some(Some(Box::new(base_wire_msg(
+            ch(OTHER),
+            target_id,
+            format!("t{target_id}"),
+        ))));
     }
-    serde_json::from_str(&value.to_string()).expect("wire message fixture")
+    msg
 }
 
 fn wire_msg(id: u64, edited_sec: Option<u8>) -> model::Message {
@@ -65,36 +117,42 @@ fn wire_msg(id: u64, edited_sec: Option<u8>) -> model::Message {
 }
 
 fn pending_msg(nonce: u64) -> Arc<Message> {
-    let author: model::User =
-        serde_json::from_str(r#"{"id":"10","username":"alice","discriminator":"0"}"#).unwrap();
     Arc::new(Message::pending(
         MessageId::new(nonce),
         ch(CH),
-        Arc::new(User::from_wire(author)),
+        alice(),
         format!("p{nonce}"),
         0,
     ))
 }
 
 fn wire_update(id: u64, edited_sec: Option<u8>) -> MessageUpdate {
-    let mut value = json!({
-        "id": id.to_string(),
-        "channel_id": CH.to_string(),
-        "content": format!("u{id}-{edited_sec:?}"),
-    });
-    value["edited_timestamp"] = match edited_sec {
-        Some(sec) => format!("2026-01-01T00:00:{sec:02}+00:00").into(),
-        None => serde_json::Value::Null,
-    };
-    serde_json::from_str(&value.to_string()).expect("wire update fixture")
+    MessageUpdate {
+        id: MessageId::new(id),
+        channel_id: ch(CH),
+        guild_id: None,
+        kind: None,
+        author: None,
+        webhook_id: None,
+        content: Some(format!("u{id}-{edited_sec:?}")),
+        edited_timestamp: Some(edited_sec.map(edit_ts)),
+        mention_everyone: None,
+        mentions: None,
+        mention_roles: None,
+        attachments: None,
+        embeds: None,
+        sticker_items: None,
+        pinned: None,
+        flags: None,
+        call: None,
+        thread: None,
+    }
 }
 
 fn stored_msg(id: u64) -> Arc<Message> {
     let mut wire = wire_msg(id, None);
     wire.referenced_message.take();
-    Arc::new(Message::from_wire(wire.into(), &mut |u| {
-        Arc::new(User::from_wire(u))
-    }))
+    Arc::new(Message::from_wire(wire.into(), &mut |_| alice()))
 }
 
 #[derive(Debug, Clone)]

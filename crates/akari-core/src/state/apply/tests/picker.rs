@@ -303,9 +303,7 @@ fn a_servers_emoji_with_capitals_come_before_small_letters() {
 const GARDEN_THREAD: u64 = 300_000_000_000_000_032;
 
 fn garden_thread() -> Value {
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut thread = thread_create_value();
     thread["id"] = GARDEN_THREAD.to_string().into();
     thread["guild_id"] = G3.to_string().into();
     thread["parent_id"] = GARDEN.to_string().into();

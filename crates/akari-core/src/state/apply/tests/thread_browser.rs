@@ -10,13 +10,7 @@ const OLD_Y: u64 = 300_000_000_000_000_052;
 const OLD_Z: u64 = 300_000_000_000_000_053;
 
 fn thread_object(id: u64, newest: Option<u64>, archived: bool) -> Value {
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
-    let object = thread.as_object_mut().unwrap();
-    object.remove("member");
-    object.remove("newly_created");
-    thread["id"] = id.to_string().into();
+    let mut thread = super::thread_object(id);
     thread["last_message_id"] = newest.map_or(Value::Null, |id| id.to_string().into());
     thread["thread_metadata"]["archived"] = archived.into();
     thread

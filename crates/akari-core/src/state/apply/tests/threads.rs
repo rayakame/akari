@@ -6,12 +6,6 @@ const CREATED: u64 = 300_000_000_000_000_021;
 // The fixture's member joined G1 on 2024-01-01; this ID is from 2024-10.
 const AFTER_JOIN: u64 = 1_300_000_000_000_000_000;
 
-fn ready_where(edit: impl FnOnce(&mut Value)) -> State {
-    let mut ready = ready_value();
-    edit(&mut ready);
-    state_from(&ready)
-}
-
 fn membership(state: &State, thread: u64) -> Option<ThreadMembership> {
     state
         .channel(Snowflake::new(thread))
@@ -24,9 +18,7 @@ fn joined(state: &State, thread: u64) -> bool {
 }
 
 fn created() -> Value {
-    fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ))
+    thread_create_value()
 }
 
 fn created_unjoined() -> Value {
@@ -60,13 +52,6 @@ fn mute_ending(end: &str) -> Value {
 
 fn at(unix_millis: i64) -> Option<Timestamp> {
     Some(Timestamp::from_unix_millis(unix_millis))
-}
-
-// A message from Mira that mentions nobody.
-fn plain(id: u64, channel: u64) -> Value {
-    let mut message = message(id, channel);
-    message["mentions"] = json!([]);
-    message
 }
 
 #[test]

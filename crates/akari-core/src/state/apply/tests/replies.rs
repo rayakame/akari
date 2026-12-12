@@ -5,12 +5,6 @@ use crate::state::{MessageReference, ReplyPreview, ReplyTarget, StarterMessage};
 
 const TARGET: u64 = 400_000_000_000_000_005;
 
-fn viewing(channel: u64) -> State {
-    let mut state = ready_state();
-    state.view_channel(Snowflake::new(channel), &mut Vec::new());
-    state
-}
-
 // A reply to TARGET in `channel`, with the target as Discord sends it along: an object, `null`
 // for a deleted one, or `None` for no key at all.
 fn reply(id: u64, channel: u64, target: Option<Value>) -> Value {
@@ -51,12 +45,7 @@ fn changed(channel: u64, id: u64) -> String {
     format!("ReplyTargetChanged({channel}, {id})")
 }
 
-fn page(messages: &[Value]) -> Vec<model::Message> {
-    messages
-        .iter()
-        .map(|message| serde_json::from_str(&message.to_string()).unwrap())
-        .collect()
-}
+use super::message_page as page;
 
 fn load(state: &mut State, channel: u64, kind: LoadKind, messages: &[Value]) -> Vec<String> {
     let mut events = Vec::new();
@@ -764,6 +753,34 @@ fn a_held_replys_target_is_never_trimmed() {
     assert_eq!(state.windows.targets_len(general), 100);
     assert_eq!(target(&state, GENERAL, KEPT), "kept");
     assert_eq!(target(&state, GENERAL, 13_001), "not loaded");
+}
+
+// The Latest page lost to a newer Around load drops what it held, and with it the targets.
+#[test]
+fn a_held_replys_target_goes_with_an_overtaken_page() {
+    let mut state = viewing(GENERAL);
+    let general = Snowflake::new(GENERAL);
+    apply(&mut state, "MESSAGE_CREATE", message(10, GENERAL));
+    state.windows.mark_stale(&mut Vec::new());
+    let mut events = Vec::new();
+    let latest = state
+        .begin_load(general, LoadKind::Latest, 1, &mut events)
+        .unwrap();
+    let around = state
+        .begin_load(general, LoadKind::Around(Snowflake::new(5)), 2, &mut events)
+        .unwrap();
+    let mut held = reply(20, GENERAL, Some(original(VOICE, "elsewhere")));
+    held["message_reference"]["channel_id"] = VOICE.to_string().into();
+    apply(&mut state, "MESSAGE_CREATE", held);
+    assert_eq!(state.windows.held(general).len(), 1);
+    assert_eq!(target(&state, VOICE, TARGET), "elsewhere");
+
+    let outcome = state.finish_load(latest, page(&[message(30, GENERAL)]), true, &mut events);
+
+    assert_eq!(outcome, PageOutcome::Overtaken);
+    assert!(state.windows.held(general).is_empty());
+    assert_eq!(target(&state, VOICE, TARGET), "not loaded");
+    state.finish_load(around, page(&[message(5, GENERAL)]), true, &mut events);
 }
 
 #[test]

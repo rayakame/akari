@@ -9,31 +9,12 @@ const UNJOINED: u64 = 300_000_000_000_000_021;
 const BEFORE_JOIN: u64 = 1_100_000_000_000_000_000;
 const AFTER_JOIN: u64 = 1_300_000_000_000_000_000;
 
-fn ready_where(edit: impl FnOnce(&mut Value)) -> State {
-    let mut ready = ready_value();
-    edit(&mut ready);
-    state_from(&ready)
-}
-
 fn unread(state: &State, channel: u64) -> bool {
     state.unread(Snowflake::new(channel))
 }
 
-fn read_state(state: &State, channel: u64) -> Option<(Option<u64>, u32)> {
-    state
-        .read_state(Snowflake::new(channel))
-        .map(|read| (read.acked.map(|id| id.get()), read.mentions))
-}
-
 fn mentions(state: &State, channel: u64) -> u32 {
     read_state(state, channel).map_or(0, |(_, mentions)| mentions)
-}
-
-// A message from Mira that mentions nobody.
-fn plain(id: u64, channel: u64) -> Value {
-    let mut message = message(id, channel);
-    message["mentions"] = json!([]);
-    message
 }
 
 fn dm_plain(id: u64, channel: u64) -> Value {
@@ -45,10 +26,6 @@ fn dm_plain(id: u64, channel: u64) -> Value {
 fn by(mut message: Value, author: u64) -> Value {
     message["author"]["id"] = author.to_string().into();
     message
-}
-
-fn ack(channel: u64, message: u64) -> Value {
-    json!({"channel_id": channel.to_string(), "message_id": message.to_string(), "version": 1})
 }
 
 fn passive(guild: u64, channel: u64, last: u64) -> Value {
@@ -946,9 +923,7 @@ fn forum(last: Option<u64>) -> Value {
 }
 
 fn post(id: u64) -> Value {
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut thread = thread_create_value();
     thread["id"] = id.to_string().into();
     thread["parent_id"] = FORUM.to_string().into();
     thread
@@ -992,9 +967,7 @@ fn a_thread_started_message_makes_the_parent_unread() {
 #[test]
 fn a_message_in_an_unjoined_thread_leaves_the_parent_read() {
     let mut state = general_read();
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut thread = thread_create_value();
     thread.as_object_mut().unwrap().remove("member");
     apply(&mut state, "THREAD_CREATE", thread);
 
@@ -1078,9 +1051,7 @@ fn a_dm_opened_by_its_first_message_is_unread() {
 }
 
 fn unjoined_thread(state: &mut State) {
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut thread = thread_create_value();
     thread.as_object_mut().unwrap().remove("member");
     apply(state, "THREAD_CREATE", started_when_made(thread));
 }

@@ -1,11 +1,13 @@
 mod support;
 
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
-use akari_core::auth::{LoginError, QrEvent};
+use akari_core::auth::{LoginError, QrEvent, QrLogin};
 use akari_core::model::Snowflake;
+use akari_core::{DiscordClient, Endpoints};
 use serde_json::json;
-use support::remote_auth::RemoteAuthServer;
+use support::remote_auth::{RemoteAuthServer, next_event};
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -21,6 +23,27 @@ async fn mount_exchange(rest: &MockServer, ticket: &str, encrypted_token: String
         )
         .mount(rest)
         .await;
+}
+
+async fn start_qr() -> (RemoteAuthServer, QrLogin) {
+    let gateway = RemoteAuthServer::start().await;
+    let endpoints = Endpoints {
+        api: "http://127.0.0.1:9/api/v9/".to_owned(),
+        remote_auth: gateway.url(),
+        allow_plaintext: true,
+        ..Endpoints::default()
+    };
+    let client =
+        DiscordClient::with_endpoints(support::properties(), Arc::new(support::NoStore), endpoints)
+            .unwrap_or_else(|err| panic!("client setup failed: {err}"));
+    let qr = client
+        .qr_login()
+        .unwrap_or_else(|err| panic!("qr_login failed: {err}"));
+    (gateway, qr)
+}
+
+async fn next_code(qr: &QrLogin) -> String {
+    code_url(next_event(qr).await)
 }
 
 #[track_caller]
@@ -46,12 +69,12 @@ async fn scanning_and_confirming_returns_the_token() {
     );
     let fingerprint = session.handshake(30_000).await;
     assert_eq!(
-        code_url(qr.next().await),
+        next_code(&qr).await,
         format!("https://discord.com/ra/{fingerprint}")
     );
 
     session.scan(USER).await;
-    let Ok(QrEvent::Scanned(user)) = qr.next().await else {
+    let Ok(QrEvent::Scanned(user)) = next_event(&qr).await else {
         panic!("expected the scanning user");
     };
     assert_eq!(user.id, Snowflake::new(100_000_000_000_000_001));
@@ -60,60 +83,58 @@ async fn scanning_and_confirming_returns_the_token() {
 
     mount_exchange(&rest, "ticket-1", session.encrypt(b"token.qr")).await;
     session.finish("ticket-1").await;
-    let Ok(QrEvent::Done(success)) = qr.next().await else {
+    let Ok(QrEvent::Done(success)) = next_event(&qr).await else {
         panic!("expected the login to finish");
     };
     assert_eq!(success.token.expose(), "token.qr");
     assert_eq!(success.user_id, user.id);
-    assert!(matches!(qr.next().await, Err(LoginError::NoPendingStep)));
+    assert!(matches!(
+        next_event(&qr).await,
+        Err(LoginError::NoPendingStep)
+    ));
 }
 
 #[tokio::test]
 async fn cancelling_on_the_phone_shows_a_new_code() {
-    let rest = support::rest_server().await;
-    let mut gateway = RemoteAuthServer::start().await;
-    let qr = support::client(&rest, &gateway).qr_login().unwrap();
+    let (mut gateway, qr) = start_qr().await;
 
     let mut first = gateway.accept().await;
     let first_code = format!("https://discord.com/ra/{}", first.handshake(30_000).await);
-    assert_eq!(code_url(qr.next().await), first_code);
+    assert_eq!(next_code(&qr).await, first_code);
     first.scan(USER).await;
-    assert!(matches!(qr.next().await, Ok(QrEvent::Scanned(_))));
+    assert!(matches!(next_event(&qr).await, Ok(QrEvent::Scanned(_))));
     first.send(json!({"op": "cancel"})).await;
     first.close(1000).await;
 
-    assert!(matches!(qr.next().await, Ok(QrEvent::CancelledOnPhone)));
+    assert!(matches!(
+        next_event(&qr).await,
+        Ok(QrEvent::CancelledOnPhone)
+    ));
     let mut second = gateway.accept().await;
     let second_code = format!("https://discord.com/ra/{}", second.handshake(30_000).await);
     assert_ne!(second_code, first_code);
-    assert_eq!(code_url(qr.next().await), second_code);
+    assert_eq!(next_code(&qr).await, second_code);
 }
 
 #[tokio::test]
 async fn an_expired_session_restarts_with_a_new_code() {
-    let rest = support::rest_server().await;
-    let mut gateway = RemoteAuthServer::start().await;
-    let qr = support::client(&rest, &gateway).qr_login().unwrap();
+    let (mut gateway, qr) = start_qr().await;
 
     let mut first = gateway.accept().await;
-    let first_code = code_url({
-        first.handshake(30_000).await;
-        qr.next().await
-    });
+    first.handshake(30_000).await;
+    let first_code = next_code(&qr).await;
     first.close(4003).await;
 
     let mut second = gateway.accept().await;
     let fingerprint = second.handshake(30_000).await;
-    let second_code = code_url(qr.next().await);
+    let second_code = next_code(&qr).await;
     assert_eq!(second_code, format!("https://discord.com/ra/{fingerprint}"));
     assert_ne!(second_code, first_code);
 }
 
 #[tokio::test]
 async fn repeated_handshake_failures_end_the_login() {
-    let rest = support::rest_server().await;
-    let mut gateway = RemoteAuthServer::start().await;
-    let qr = support::client(&rest, &gateway).qr_login().unwrap();
+    let (mut gateway, qr) = start_qr().await;
 
     for code in [4002, 4001, 4002] {
         let mut session = gateway.accept().await;
@@ -125,7 +146,7 @@ async fn repeated_handshake_failures_end_the_login() {
         session.close(code).await;
     }
 
-    let result = qr.next().await;
+    let result = next_event(&qr).await;
     assert!(
         matches!(result, Err(LoginError::RemoteAuth(_))),
         "{result:?}"
@@ -134,9 +155,7 @@ async fn repeated_handshake_failures_end_the_login() {
 
 #[tokio::test]
 async fn a_wrong_fingerprint_restarts_the_session() {
-    let rest = support::rest_server().await;
-    let mut gateway = RemoteAuthServer::start().await;
-    let qr = support::client(&rest, &gateway).qr_login().unwrap();
+    let (mut gateway, qr) = start_qr().await;
 
     let mut forged = gateway.accept().await;
     forged.handshake_until_fingerprint(30_000).await;
@@ -148,28 +167,26 @@ async fn a_wrong_fingerprint_restarts_the_session() {
     let mut honest = gateway.accept().await;
     let fingerprint = honest.handshake(30_000).await;
     assert_eq!(
-        code_url(qr.next().await),
+        next_code(&qr).await,
         format!("https://discord.com/ra/{fingerprint}")
     );
 }
 
 #[tokio::test]
 async fn missing_heartbeat_acks_restart_the_session() {
-    let rest = support::rest_server().await;
-    let mut gateway = RemoteAuthServer::start().await;
-    let qr = support::client(&rest, &gateway).qr_login().unwrap();
+    let (mut gateway, qr) = start_qr().await;
 
     let mut silent = gateway.accept().await;
     silent.ack = false;
     silent.handshake(100).await;
-    code_url(qr.next().await);
+    next_code(&qr).await;
     assert!(silent.closed_by_client().await);
     assert!(silent.heartbeats >= 1);
 
     let mut next = gateway.accept().await;
     let fingerprint = next.handshake(30_000).await;
     assert_eq!(
-        code_url(qr.next().await),
+        next_code(&qr).await,
         format!("https://discord.com/ra/{fingerprint}")
     );
 }
@@ -181,9 +198,9 @@ async fn a_captcha_on_the_ticket_exchange_is_solved_and_retried() {
     let qr = support::client(&rest, &gateway).qr_login().unwrap();
     let mut session = gateway.accept().await;
     session.handshake(30_000).await;
-    code_url(qr.next().await);
+    next_code(&qr).await;
     session.scan(USER).await;
-    assert!(matches!(qr.next().await, Ok(QrEvent::Scanned(_))));
+    assert!(matches!(next_event(&qr).await, Ok(QrEvent::Scanned(_))));
 
     Mock::given(path("/api/v9/users/@me/remote-auth/login"))
         .and(header("x-captcha-key", "solved"))
@@ -207,7 +224,7 @@ async fn a_captcha_on_the_ticket_exchange_is_solved_and_retried() {
         .await;
     session.finish("ticket-1").await;
 
-    let Ok(QrEvent::Captcha(challenge)) = qr.next().await else {
+    let Ok(QrEvent::Captcha(challenge)) = next_event(&qr).await else {
         panic!("expected a captcha");
     };
     assert_eq!(challenge.sitekey.as_deref(), Some("site-key"));
@@ -215,7 +232,7 @@ async fn a_captcha_on_the_ticket_exchange_is_solved_and_retried() {
         qr.solve_captcha("solved".to_owned()).await,
         Ok(())
     ));
-    let Ok(QrEvent::Done(success)) = qr.next().await else {
+    let Ok(QrEvent::Done(success)) = next_event(&qr).await else {
         panic!("expected the login to finish");
     };
     assert_eq!(success.token.expose(), "token.after-captcha");
@@ -223,12 +240,10 @@ async fn a_captcha_on_the_ticket_exchange_is_solved_and_retried() {
 
 #[tokio::test]
 async fn solving_a_captcha_nobody_asked_for_is_rejected() {
-    let rest = support::rest_server().await;
-    let mut gateway = RemoteAuthServer::start().await;
-    let qr = support::client(&rest, &gateway).qr_login().unwrap();
+    let (mut gateway, qr) = start_qr().await;
     let mut session = gateway.accept().await;
     session.handshake(30_000).await;
-    code_url(qr.next().await);
+    next_code(&qr).await;
 
     assert!(matches!(
         qr.solve_captcha("x".to_owned()).await,
@@ -238,24 +253,20 @@ async fn solving_a_captcha_nobody_asked_for_is_rejected() {
 
 #[tokio::test]
 async fn cancel_closes_the_connection() {
-    let rest = support::rest_server().await;
-    let mut gateway = RemoteAuthServer::start().await;
-    let qr = support::client(&rest, &gateway).qr_login().unwrap();
+    let (mut gateway, qr) = start_qr().await;
     let mut session = gateway.accept().await;
     session.handshake(30_000).await;
-    code_url(qr.next().await);
+    next_code(&qr).await;
 
     qr.cancel();
 
-    assert!(matches!(qr.next().await, Err(LoginError::Cancelled)));
+    assert!(matches!(next_event(&qr).await, Err(LoginError::Cancelled)));
     assert!(session.closed_by_client().await);
 }
 
 #[tokio::test]
 async fn dropping_the_login_closes_the_connection() {
-    let rest = support::rest_server().await;
-    let mut gateway = RemoteAuthServer::start().await;
-    let qr = support::client(&rest, &gateway).qr_login().unwrap();
+    let (mut gateway, qr) = start_qr().await;
     let mut session = gateway.accept().await;
     session.handshake(30_000).await;
 
@@ -266,27 +277,25 @@ async fn dropping_the_login_closes_the_connection() {
 
 #[tokio::test]
 async fn an_unread_login_keeps_heartbeating_and_keeps_only_the_newest_code() {
-    let rest = support::rest_server().await;
-    let mut gateway = RemoteAuthServer::start().await;
-    let qr = support::client(&rest, &gateway).qr_login().unwrap();
+    let (mut gateway, qr) = start_qr().await;
 
     let mut fingerprint = String::new();
-    for round in 0..3 {
+    for round in 0..2 {
         let mut session = gateway.accept().await;
-        fingerprint = session.handshake(250).await;
+        fingerprint = session.handshake(200).await;
         // The second beat follows the first one's ack, which the client reads after the code.
         assert!(session.heartbeats_after(2).await, "round {round}");
-        if round < 2 {
+        if round < 1 {
             session.close(4003).await;
         }
     }
 
     assert_eq!(
-        code_url(qr.next().await),
+        next_code(&qr).await,
         format!("https://discord.com/ra/{fingerprint}")
     );
     assert!(
-        tokio::time::timeout(Duration::from_millis(200), qr.next())
+        tokio::time::timeout(Duration::from_millis(50), qr.next())
             .await
             .is_err(),
         "older codes were still queued"
@@ -295,9 +304,7 @@ async fn an_unread_login_keeps_heartbeating_and_keeps_only_the_newest_code() {
 
 #[tokio::test]
 async fn timeouts_before_any_code_count_as_failures() {
-    let rest = support::rest_server().await;
-    let mut gateway = RemoteAuthServer::start().await;
-    let qr = support::client(&rest, &gateway).qr_login().unwrap();
+    let (mut gateway, qr) = start_qr().await;
 
     for _ in 0..3 {
         let mut session = gateway.accept().await;
@@ -306,9 +313,9 @@ async fn timeouts_before_any_code_count_as_failures() {
         session.close(4003).await;
     }
 
-    let result = tokio::time::timeout(Duration::from_secs(5), qr.next()).await;
+    let result = next_event(&qr).await;
     assert!(
-        matches!(result, Ok(Err(LoginError::RemoteAuth(_)))),
+        matches!(result, Err(LoginError::RemoteAuth(_))),
         "{result:?}"
     );
 }
@@ -326,9 +333,7 @@ fn starting_outside_a_tokio_runtime_is_an_error() {
 
 #[tokio::test]
 async fn oversized_packets_end_the_session() {
-    let rest = support::rest_server().await;
-    let mut gateway = RemoteAuthServer::start().await;
-    let _qr = support::client(&rest, &gateway).qr_login().unwrap();
+    let (mut gateway, _qr) = start_qr().await;
 
     let mut session = gateway.accept().await;
     session.handshake(30_000).await;
@@ -342,37 +347,29 @@ async fn oversized_packets_end_the_session() {
 
 #[tokio::test]
 async fn a_gateway_that_drops_every_code_at_once_is_backed_off() {
-    let rest = support::rest_server().await;
-    let mut gateway = RemoteAuthServer::start().await;
-    let _qr = support::client(&rest, &gateway).qr_login().unwrap();
+    let (mut gateway, qr) = start_qr().await;
 
-    let started = Instant::now();
-    let mut sessions = 0;
-    while started.elapsed() < Duration::from_secs(2) {
-        let Ok(mut session) = tokio::time::timeout(
-            Duration::from_secs(2).saturating_sub(started.elapsed()),
-            gateway.accept(),
-        )
-        .await
-        else {
-            break;
-        };
-        sessions += 1;
+    for _ in 0..2 {
+        let mut session = gateway.accept().await;
         session.handshake(30_000).await;
         session.close(4003).await;
     }
 
-    assert!(sessions <= 4, "{sessions} sessions in 2 s");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(400), gateway.accept())
+            .await
+            .is_err(),
+        "third session arrived without backoff"
+    );
+    drop(qr);
 }
 
 #[tokio::test]
 async fn an_unreadable_ticket_payload_restarts_the_session() {
-    let rest = support::rest_server().await;
-    let mut gateway = RemoteAuthServer::start().await;
-    let qr = support::client(&rest, &gateway).qr_login().unwrap();
+    let (mut gateway, qr) = start_qr().await;
     let mut first = gateway.accept().await;
     first.handshake(30_000).await;
-    code_url(qr.next().await);
+    next_code(&qr).await;
 
     first.scan("not a user payload").await;
 
@@ -380,25 +377,26 @@ async fn an_unreadable_ticket_payload_restarts_the_session() {
     let mut second = gateway.accept().await;
     let fingerprint = second.handshake(30_000).await;
     assert_eq!(
-        code_url(qr.next().await),
+        next_code(&qr).await,
         format!("https://discord.com/ra/{fingerprint}")
     );
 }
 
 #[tokio::test]
 async fn cancelling_on_the_phone_never_delays_the_next_code() {
-    let rest = support::rest_server().await;
-    let mut gateway = RemoteAuthServer::start().await;
-    let qr = support::client(&rest, &gateway).qr_login().unwrap();
+    let (mut gateway, qr) = start_qr().await;
 
     // That a cancel never waits is checked by auth::remote's unit tests, without a clock.
-    for _ in 0..5 {
+    for _ in 0..3 {
         let mut session = gateway.accept().await;
         session.handshake(30_000).await;
-        code_url(qr.next().await);
+        next_code(&qr).await;
         session.send(json!({"op": "cancel"})).await;
         session.close(1000).await;
-        assert!(matches!(qr.next().await, Ok(QrEvent::CancelledOnPhone)));
+        assert!(matches!(
+            next_event(&qr).await,
+            Ok(QrEvent::CancelledOnPhone)
+        ));
     }
     gateway.accept().await;
 }

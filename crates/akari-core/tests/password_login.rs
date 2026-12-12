@@ -1,63 +1,31 @@
+mod support;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use akari_core::auth::{LoginError, LoginStep, MfaChallenge, MfaMethod, NewLocation};
 use akari_core::model::Snowflake;
-use akari_core::properties::{Arch, ClientBuild, ClientProperties, DesktopOs, HostInfo};
-use akari_core::{DiscordClient, Endpoints, Secret, Token, TokenStore, TokenStoreError};
+use akari_core::{DiscordClient, Endpoints, Secret};
 use serde_json::{Value, json};
+use support::{HeldRespond, NoStore, NotifyRespond};
+use tokio::sync::Notify;
 use wiremock::matchers::{body_json, header, header_exists, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const USER_ID: &str = "100000000000000001";
 const PASSWORD: &str = "hunter2-secret";
 
-struct NoStore;
-
-impl TokenStore for NoStore {
-    fn load(
-        &self,
-        _: Snowflake<akari_core::model::UserMarker>,
-    ) -> Result<Option<Token>, TokenStoreError> {
-        Ok(None)
-    }
-    fn save(
-        &self,
-        _: Snowflake<akari_core::model::UserMarker>,
-        _: &Token,
-    ) -> Result<(), TokenStoreError> {
-        Ok(())
-    }
-    fn delete(&self, _: Snowflake<akari_core::model::UserMarker>) -> Result<(), TokenStoreError> {
-        Ok(())
-    }
-}
-
 async fn server() -> MockServer {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/v9/experiments"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"fingerprint": "fp.1"})))
-        .mount(&server)
-        .await;
-    server
+    support::rest_server().await
 }
 
 fn client(server: &MockServer) -> DiscordClient {
-    let host = HostInfo {
-        os: DesktopOs::MacOs,
-        os_version: "26.0.0".to_owned(),
-        kernel_release: "25.0.0".to_owned(),
-        arch: Arch::Arm64,
-        system_locale: "en-US".to_owned(),
-    };
-    let properties = ClientProperties::desktop(&host, &ClientBuild::current(DesktopOs::MacOs));
     let endpoints = Endpoints {
         api: format!("{}/api/v9/", server.uri()),
         allow_plaintext: true,
         ..Endpoints::default()
     };
-    DiscordClient::with_endpoints(properties, Arc::new(NoStore), endpoints)
+    DiscordClient::with_endpoints(support::properties(), Arc::new(NoStore), endpoints)
         .unwrap_or_else(|err| panic!("client setup failed: {err}"))
 }
 
@@ -530,6 +498,22 @@ async fn wrong_password_shows_discords_message_and_allows_another_try() {
 
 #[tokio::test]
 async fn account_states_are_typed_errors() {
+    let server = server().await;
+    Mock::given(path("/api/v9/auth/login"))
+        .respond_with(
+            ResponseTemplate::new(400).set_body_json(json!({"code": 20013, "message": "nope"})),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v9/auth/login"))
+        .respond_with(
+            ResponseTemplate::new(400).set_body_json(json!({"code": 20011, "message": "nope"})),
+        )
+        .mount(&server)
+        .await;
+    let client = client(&server);
+
     for (code, check) in [
         (
             20013,
@@ -540,15 +524,7 @@ async fn account_states_are_typed_errors() {
             matches!(err, LoginError::AccountScheduledForDeletion)
         }),
     ] {
-        let server = server().await;
-        Mock::given(path("/api/v9/auth/login"))
-            .respond_with(
-                ResponseTemplate::new(400).set_body_json(json!({"code": code, "message": "nope"})),
-            )
-            .mount(&server)
-            .await;
-
-        let err = client(&server)
+        let err = client
             .password_login()
             .submit("me@example.com", password())
             .await
@@ -611,15 +587,20 @@ async fn steps_out_of_order_are_rejected() {
 #[tokio::test]
 async fn a_second_call_while_one_runs_is_busy() {
     let server = server().await;
+    let (held, arrived, release) = HeldRespond::new(token_response("token.ok"));
     Mock::given(path("/api/v9/auth/login"))
-        .respond_with(token_response("token.ok").set_delay(Duration::from_millis(300)))
+        .respond_with(held)
         .mount(&server)
         .await;
     let login = client(&server).password_login();
 
     let (first, second) = tokio::join!(login.submit("me@example.com", password()), async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        login.submit("me@example.com", password()).await
+        tokio::time::timeout(support::gateway::WAIT, arrived.notified())
+            .await
+            .expect("first login request never arrived");
+        let second = login.submit("me@example.com", password()).await;
+        release.release();
+        second
     });
 
     expect_done(first.unwrap(), "token.ok");
@@ -629,15 +610,21 @@ async fn a_second_call_while_one_runs_is_busy() {
 #[tokio::test]
 async fn cancel_stops_a_running_request_and_the_flow() {
     let server = server().await;
+    let arrived = Arc::new(Notify::new());
     Mock::given(path("/api/v9/auth/login"))
-        .respond_with(token_response("token.ok").set_delay(Duration::from_secs(10)))
+        .respond_with(NotifyRespond {
+            arrived: arrived.clone(),
+            response: token_response("token.ok").set_delay(Duration::from_secs(10)),
+        })
         .mount(&server)
         .await;
     let login = client(&server).password_login();
     let started = Instant::now();
 
     let (result, ()) = tokio::join!(login.submit("me@example.com", password()), async {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::timeout(support::gateway::WAIT, arrived.notified())
+            .await
+            .expect("login request never arrived");
         login.cancel();
     });
 
@@ -722,15 +709,17 @@ async fn phone_verification_on_an_email_login_is_an_error_not_a_step() {
     );
 }
 
-async fn mount_captcha_on_mfa(server: &MockServer) {
+async fn mount_captcha_on_mfa(server: &MockServer) -> Arc<Notify> {
     mount_mfa_login(server).await;
+    let arrived = Arc::new(Notify::new());
     Mock::given(path("/api/v9/auth/mfa/totp"))
         .and(header("x-captcha-key", "slow"))
-        .respond_with(
-            ResponseTemplate::new(200)
+        .respond_with(NotifyRespond {
+            arrived: arrived.clone(),
+            response: ResponseTemplate::new(200)
                 .set_body_json(json!({"token": "token.slow"}))
                 .set_delay(Duration::from_secs(10)),
-        )
+        })
         .mount(server)
         .await;
     Mock::given(path("/api/v9/auth/mfa/totp"))
@@ -742,12 +731,13 @@ async fn mount_captcha_on_mfa(server: &MockServer) {
         .respond_with(captcha_response())
         .mount(server)
         .await;
+    arrived
 }
 
 #[tokio::test]
 async fn a_dropped_captcha_answer_keeps_the_step() {
     let server = server().await;
-    mount_captcha_on_mfa(&server).await;
+    let arrived = mount_captcha_on_mfa(&server).await;
     let login = client(&server).password_login();
     login.submit("me@example.com", password()).await.unwrap();
     let step = login
@@ -756,12 +746,14 @@ async fn a_dropped_captcha_answer_keeps_the_step() {
         .unwrap();
     assert!(matches!(step, LoginStep::Captcha(_)), "{step:?}");
 
-    let dropped = tokio::time::timeout(
-        Duration::from_millis(100),
-        login.solve_captcha("slow".to_owned()),
-    )
-    .await;
-    assert!(dropped.is_err(), "the slow answer should still be running");
+    tokio::select! {
+        res = login.solve_captcha("slow".to_owned()) => {
+            panic!("the slow answer should still be running, got {res:?}");
+        }
+        res = tokio::time::timeout(support::gateway::WAIT, arrived.notified()) => {
+            res.expect("slow captcha request never arrived");
+        }
+    }
 
     expect_done(
         login.solve_captcha("fast".to_owned()).await.unwrap(),
@@ -772,7 +764,7 @@ async fn a_dropped_captcha_answer_keeps_the_step() {
 #[tokio::test]
 async fn the_mfa_ticket_survives_a_dropped_captcha_answer() {
     let server = server().await;
-    mount_captcha_on_mfa(&server).await;
+    let arrived = mount_captcha_on_mfa(&server).await;
     let login = client(&server).password_login();
     login.submit("me@example.com", password()).await.unwrap();
     login
@@ -780,11 +772,14 @@ async fn the_mfa_ticket_survives_a_dropped_captcha_answer() {
         .await
         .unwrap();
 
-    let _ = tokio::time::timeout(
-        Duration::from_millis(100),
-        login.solve_captcha("slow".to_owned()),
-    )
-    .await;
+    tokio::select! {
+        res = login.solve_captcha("slow".to_owned()) => {
+            panic!("the slow answer should still be running, got {res:?}");
+        }
+        res = tokio::time::timeout(support::gateway::WAIT, arrived.notified()) => {
+            res.expect("slow captcha request never arrived");
+        }
+    }
     let step = login
         .submit_mfa(MfaMethod::Totp, Secret::new("654321".to_owned()))
         .await;

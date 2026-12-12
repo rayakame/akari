@@ -844,8 +844,7 @@ pub(crate) fn utc_minute(unix_millis: i64) -> String {
 mod tests {
     use akari_core::emoji::EmojiVersion;
     use akari_core::model::UserId;
-    use akari_core::properties::{Arch, ClientBuild, ClientProperties, DesktopOs, HostInfo};
-    use akari_core::{Account, Endpoints, Token, TokenStore, TokenStoreError};
+    use akari_core::{Account, Token, TokenStore, TokenStoreError};
     use serde_json::{Value, json};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -865,27 +864,16 @@ mod tests {
         include!("../../akari-core/tests/support/gateway.rs");
     }
 
-    struct NoTokens;
-
-    impl TokenStore for NoTokens {
-        fn load(&self, _: UserId) -> Result<Option<Token>, TokenStoreError> {
-            Ok(None)
-        }
-
-        fn save(&self, _: UserId, _: &Token) -> Result<(), TokenStoreError> {
-            Ok(())
-        }
-
-        fn delete(&self, _: UserId) -> Result<(), TokenStoreError> {
-            Ok(())
-        }
-    }
-
     fn reply() -> Value {
-        serde_json::from_str(include_str!(
-            "../../akari-core/tests/fixtures/message_reply.json"
-        ))
-        .unwrap()
+        static REPLY: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+        REPLY
+            .get_or_init(|| {
+                serde_json::from_str(include_str!(
+                    "../../akari-core/tests/fixtures/message_reply.json"
+                ))
+                .unwrap()
+            })
+            .clone()
     }
 
     // A reply like the fixture's, to another message.
@@ -908,27 +896,13 @@ mod tests {
     // An account that never connects, with `page` loaded into #general from a local server, as
     // `read` loads it.
     async fn loaded(page: Vec<Value>) -> (MockServer, Account) {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("GET"))
             .and(path(format!("/api/v9/channels/{GENERAL}/messages")))
             .respond_with(ResponseTemplate::new(200).set_body_json(Value::Array(page)))
             .mount(&server)
             .await;
-        let host = HostInfo {
-            os: DesktopOs::MacOs,
-            os_version: "26.0.0".to_owned(),
-            kernel_release: "25.0.0".to_owned(),
-            arch: Arch::Arm64,
-            system_locale: "en-US".to_owned(),
-        };
-        let properties = ClientProperties::desktop(&host, &ClientBuild::current(DesktopOs::MacOs));
-        let endpoints = Endpoints {
-            api: format!("{}/api/v9/", server.uri()),
-            allow_plaintext: true,
-            ..Endpoints::default()
-        };
-        let client =
-            DiscordClient::with_endpoints(properties, Arc::new(NoTokens), endpoints).unwrap();
+        let client = crate::tests::client(&server.uri(), None, Arc::new(OneAccount));
         let account = client
             .account(Token::new("t".to_owned()), UserId::new(1))
             .unwrap();
@@ -1184,43 +1158,43 @@ mod tests {
     }
 
     // A gateway that answers one login with the READY fixture, and a client for it and `api`.
-    async fn online(api: &MockServer) -> DiscordClient {
+    async fn online_at(api: &str) -> DiscordClient {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let mut ws = gateway::accept(&listener).await;
             assert_eq!(gateway::handshake(&mut ws).await["op"], 2);
-            let ready: Value =
-                serde_json::from_str(include_str!("../../akari-core/tests/fixtures/ready.json"))
-                    .unwrap();
+            static READY: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+            let ready = READY
+                .get_or_init(|| {
+                    serde_json::from_str(include_str!("../../akari-core/tests/fixtures/ready.json"))
+                        .unwrap()
+                })
+                .clone();
             gateway::send(&mut ws, ready).await;
             while let Some(Ok(_)) = futures_util::StreamExt::next(&mut ws).await {}
         });
-        let host = HostInfo {
-            os: DesktopOs::MacOs,
-            os_version: "26.0.0".to_owned(),
-            kernel_release: "25.0.0".to_owned(),
-            arch: Arch::Arm64,
-            system_locale: "en-US".to_owned(),
-        };
-        let properties = ClientProperties::desktop(&host, &ClientBuild::current(DesktopOs::MacOs));
-        let endpoints = Endpoints {
-            api: format!("{}/api/v9/", api.uri()),
-            gateway: format!("ws://{address}/"),
-            allow_plaintext: true,
-            ..Endpoints::default()
-        };
-        DiscordClient::with_endpoints(properties, Arc::new(OneAccount), endpoints).unwrap()
+        crate::tests::client(api, Some(format!("ws://{address}/")), Arc::new(OneAccount))
+    }
+
+    async fn online(api: &MockServer) -> DiscordClient {
+        online_at(&api.uri()).await
     }
 
     fn answered(id: u64, kind: u8) -> Value {
-        let mut message: Value = serde_json::from_str(include_str!(
-            "../../akari-core/tests/fixtures/message_create.json"
-        ))
-        .unwrap();
+        static MESSAGE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+        let mut message = MESSAGE
+            .get_or_init(|| {
+                let mut value: Value = serde_json::from_str(include_str!(
+                    "../../akari-core/tests/fixtures/message_create.json"
+                ))
+                .unwrap();
+                value.as_object_mut().unwrap().remove("nonce");
+                value
+            })
+            .clone();
         message["id"] = id.to_string().into();
         message["type"] = kind.into();
-        message.as_object_mut().unwrap().remove("nonce");
         message
     }
 
@@ -1287,8 +1261,9 @@ mod tests {
 
     #[tokio::test]
     async fn send_loads_around_the_target_then_sends_the_reply() {
+        let server = MockServer::builder().start().await;
         for no_mention in [false, true] {
-            let server = MockServer::start().await;
+            server.reset().await;
             pages(&server, 0).await;
             let client = online(&server).await;
 
@@ -1361,7 +1336,7 @@ mod tests {
 
     #[tokio::test]
     async fn edit_loads_the_message_then_saves_the_words_joined() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         own_seven(&server).await;
         let client = online(&server).await;
         let edit = SessionCommand::Edit {
@@ -1381,7 +1356,7 @@ mod tests {
 
     #[tokio::test]
     async fn delete_loads_the_message_then_deletes_it() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         own_seven(&server).await;
         let client = online(&server).await;
         let delete = SessionCommand::Delete {
@@ -1402,7 +1377,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_reply_whose_message_cant_be_loaded_sends_nothing() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("GET"))
             .and(path(format!("/api/v9/channels/{GENERAL}/messages")))
             .and(query_param("around", "7"))
@@ -1425,7 +1400,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_reply_the_core_refuses_fails_without_a_request() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         pages(&server, 6).await;
         let client = online(&server).await;
 
@@ -1447,7 +1422,7 @@ mod tests {
 
     #[tokio::test]
     async fn pins_lists_every_page_of_the_channels_pins() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let pins = format!("/api/v9/channels/{GENERAL}/messages/pins");
         Mock::given(method("GET"))
             .and(path(pins.clone()))
@@ -1478,8 +1453,9 @@ mod tests {
 
     #[tokio::test]
     async fn pin_and_unpin_load_the_message_then_ask_discord() {
+        let server = MockServer::builder().start().await;
         for pin in [true, false] {
-            let server = MockServer::start().await;
+            server.reset().await;
             let mut message = answered(7, 0);
             message["pinned"] = (!pin).into();
             Mock::given(method("GET"))
@@ -1515,7 +1491,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pin_discord_refuses_fails() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         pages(&server, 0).await;
         Mock::given(method("PUT"))
             .and(path(format!("/api/v9/channels/{GENERAL}/messages/pins/7")))
@@ -1550,12 +1526,14 @@ mod tests {
         let Ok(session) = session::open(&client, &Arc::new(OneAccount), false).await else {
             panic!("no session");
         };
-        crate::pins::lines(&session.account, Snowflake::new(channel)).await
+        let result = crate::pins::lines(&session.account, Snowflake::new(channel)).await;
+        session.account.close();
+        result
     }
 
     #[tokio::test]
     async fn each_pin_is_listed_after_its_pin_time() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let answer = ResponseTemplate::new(200).set_body_json(json!({
             "items": [pinned(8, "2026-10-02T09:30:00+00:00")], "has_more": false,
         }));
@@ -1584,7 +1562,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_page_is_listed_while_discord_has_more() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
 
         let lines = pins_answered(&server, GENERAL, one_a_page(|page| (100 + page, page < 11)))
             .await
@@ -1604,7 +1582,7 @@ mod tests {
     // As when the pins a page brought went while it loaded: no new row, but Discord's boundary moved.
     #[tokio::test]
     async fn a_page_that_adds_no_row_goes_on_while_discord_has_more() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
 
         let lines = pins_answered(&server, GENERAL, one_a_page(|page| (100, page < 3)))
             .await
@@ -1616,7 +1594,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_page_that_doesnt_move_back_from_where_it_was_asked_ends_the_listing() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let answer = ResponseTemplate::new(200).set_body_json(json!({
             "items": [pinned(100, "2026-10-02T09:30:00+00:00")], "has_more": true,
         }));
@@ -1629,7 +1607,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_channel_without_pins_says_so() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let answer =
             ResponseTemplate::new(200).set_body_json(json!({"items": [], "has_more": false}));
 
@@ -1640,9 +1618,12 @@ mod tests {
 
     #[tokio::test]
     async fn the_pins_of_a_channel_the_account_doesnt_know_arent_listed() {
-        let server = MockServer::start().await;
-
-        let lines = pins_answered(&server, 999, ResponseTemplate::new(500)).await;
+        let client = online_at("http://127.0.0.1:9").await;
+        let Ok(session) = session::open(&client, &Arc::new(OneAccount), false).await else {
+            panic!("no session");
+        };
+        let lines = crate::pins::lines(&session.account, Snowflake::new(999)).await;
+        session.account.close();
 
         assert_eq!(
             lines,
@@ -1652,7 +1633,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pins_listing_discord_failed_says_why_and_fails() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
 
         let lines = pins_answered(&server, GENERAL, ResponseTemplate::new(500)).await;
         let client = online(&server).await;
@@ -1726,7 +1707,7 @@ mod tests {
 
     #[tokio::test]
     async fn react_unreact_and_reactors_reach_the_message_as_typed() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         reacted(&server).await;
         let commands = [
             SessionCommand::React {
@@ -1805,9 +1786,8 @@ mod tests {
 
     #[tokio::test]
     async fn emoji_refuses_a_channel_the_user_doesnt_have() {
-        let server = MockServer::start().await;
         for (channel, known) in [(9, false), (GENERAL, true)] {
-            let client = online(&server).await;
+            let client = online_at("http://127.0.0.1:9").await;
 
             let code = run(&client, &Arc::new(OneAccount), emoji_command(channel)).await;
 
@@ -1831,8 +1811,7 @@ mod tests {
 
     #[tokio::test]
     async fn emoji_lists_the_quick_reactions_apart_from_the_recent_ones() {
-        let server = MockServer::start().await;
-        let client = online(&server).await;
+        let client = online_at("http://127.0.0.1:9").await;
         let session = session::open(&client, &Arc::new(OneAccount), false)
             .await
             .unwrap();
@@ -1859,8 +1838,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_emoji_search_keeps_to_the_limit_and_the_version() {
-        let server = MockServer::start().await;
-        let client = online(&server).await;
+        let client = online_at("http://127.0.0.1:9").await;
         let session = session::open(&client, &Arc::new(OneAccount), false)
             .await
             .unwrap();

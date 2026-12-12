@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
-use crate::support::gateway::{Logs, WAIT, accept, handshake, recv, send};
+use crate::support::gateway::{Logs, WAIT, accept, handshake, send};
 
 const TOKEN: &str = "gateway-log-test-token.secret";
 
@@ -51,11 +51,11 @@ async fn the_token_stays_out_of_the_logs() {
         "{event:?}"
     );
     send(&mut first, json!({"op": 7, "d": null})).await;
-    while recv(&mut first).await.is_some() {}
+    support::gateway::closed(&mut first).await;
     let mut resumed = accept(&listener).await;
     assert_eq!(handshake(&mut resumed).await["op"], 6);
     gateway.close();
-    while recv(&mut resumed).await.is_some() {}
+    support::gateway::closed(&mut resumed).await;
 
     let text = logs.text();
     assert!(text.contains("reconnecting"), "no logs were captured");

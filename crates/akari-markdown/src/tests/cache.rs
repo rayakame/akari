@@ -98,15 +98,12 @@ pub(crate) fn heap_size(doc: &crate::Document) -> usize {
 #[test]
 #[ignore = "prints the documents' estimated heap sizes, for the cache's capacity (D57)"]
 fn document_sizes() {
-    use super::corpus::{cases, corpus_dir, files};
     let mut sizes: Vec<(usize, String)> = Vec::new();
-    for (file, text) in files(&corpus_dir()) {
-        for case in cases(&file, &text) {
-            sizes.push((
-                heap_size(&parse(&case.input)),
-                format!("{file} / {}", case.name),
-            ));
-        }
+    for (file, case) in super::corpus::all_cases() {
+        sizes.push((
+            heap_size(&parse(&case.input)),
+            format!("{file} / {}", case.name),
+        ));
     }
     sizes.sort();
     let total: usize = sizes.iter().map(|(s, _)| s).sum();

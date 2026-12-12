@@ -207,9 +207,35 @@ mod tests {
     use std::io;
     use std::sync::Mutex;
 
+    use akari_core::properties::{Arch, ClientBuild, ClientProperties, DesktopOs, HostInfo};
+    use akari_core::{DiscordClient, Endpoints, TokenStore};
     use clap::CommandFactory as _;
 
     use super::*;
+
+    pub(crate) fn client(
+        api_root: &str,
+        gateway: Option<String>,
+        store: Arc<dyn TokenStore>,
+    ) -> DiscordClient {
+        let host = HostInfo {
+            os: DesktopOs::MacOs,
+            os_version: "26.0.0".to_owned(),
+            kernel_release: "25.0.0".to_owned(),
+            arch: Arch::Arm64,
+            system_locale: "en-US".to_owned(),
+        };
+        let properties = ClientProperties::desktop(&host, &ClientBuild::current(DesktopOs::MacOs));
+        let mut endpoints = Endpoints {
+            api: format!("{api_root}/api/v9/"),
+            allow_plaintext: true,
+            ..Endpoints::default()
+        };
+        if let Some(gateway) = gateway {
+            endpoints.gateway = gateway;
+        }
+        DiscordClient::with_endpoints(properties, store, endpoints).unwrap()
+    }
 
     fn warn() -> EnvFilter {
         EnvFilter::new("warn")

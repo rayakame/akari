@@ -6,9 +6,9 @@ use super::*;
 use crate::emoji::SkinTone;
 use crate::gateway::settings_proto::encode::{Wire, field};
 use crate::gateway::settings_proto::skin_tone_settings;
-use crate::gateway::{DispatchEvent, GatewayEvent, decode};
 use crate::model::Snowflake;
 use crate::state::apply::State;
+use crate::state::apply::tests::{dispatch, ready_value};
 use crate::state::{DEFAULT_LIMITS, Store, StoreEvent};
 
 const G1: u64 = 200_000_000_000_000_001;
@@ -24,20 +24,6 @@ const GROUP: u64 = 300_000_000_000_000_011;
 // 2026-10-01T12:00:00Z, the fixture's ended channel mute.
 const ENDED: i64 = 1_790_856_000_000;
 const LATER: &str = "2099-01-01T00:00:00.000000+00:00";
-
-fn dispatch(name: &str, data: &Value) -> DispatchEvent {
-    let payload = json!({"op": 0, "s": 1, "t": name, "d": data});
-    match decode(payload.to_string().as_bytes()) {
-        Ok(GatewayEvent::Dispatch { event, .. }) => event,
-        other => panic!("expected a dispatch, got {other:?}"),
-    }
-}
-
-fn ready_value() -> Value {
-    let ready: Value = serde_json::from_str(include_str!("../../../tests/fixtures/ready.json"))
-        .unwrap_or_else(|err| panic!("{err}"));
-    ready["d"].clone()
-}
 
 fn guild_create(id: u64, channel: u64, joined_at: &str) -> Value {
     let mut guild: Value =

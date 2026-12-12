@@ -285,11 +285,38 @@ mod tests {
         );
     }
 
+    struct TempPath(std::path::PathBuf, Option<std::path::PathBuf>);
+
+    impl TempPath {
+        fn in_temp(tag: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "akari-cli-{tag}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&path);
+            let _ = fs::remove_file(&path);
+            Self(path, None)
+        }
+    }
+
+    impl Drop for TempPath {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+            let _ = fs::remove_file(&self.0);
+            if let Some(parent) = &self.1 {
+                let _ = fs::remove_dir(parent);
+            }
+        }
+    }
+
     #[test]
     fn captures_are_private_files() {
-        let dir = std::env::temp_dir().join(format!("akari-cli-capture-{}", std::process::id()));
+        let dir = TempPath::in_temp("capture");
 
-        let path = save_capture(&dir, b"{\"op\":0}").unwrap();
+        let path = save_capture(&dir.0, b"{\"op\":0}").unwrap();
 
         assert_eq!(fs::read(&path).unwrap(), b"{\"op\":0}");
         assert_eq!(
@@ -297,22 +324,21 @@ mod tests {
             0o600
         );
         assert_eq!(
-            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            fs::metadata(&dir.0).unwrap().permissions().mode() & 0o777,
             0o700
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn captures_report_an_absolute_path() {
         let parent = Path::new(CAPTURES);
-        let dir = parent.join(format!("akari-cli-test-{}", std::process::id()));
+        let dir = TempPath(
+            parent.join(format!("akari-cli-test-{}", std::process::id())),
+            Some(parent.to_path_buf()),
+        );
 
-        let path = save_capture(&dir, b"{}");
+        let path = save_capture(&dir.0, b"{}").unwrap();
 
-        fs::remove_dir_all(&dir).unwrap();
-        let _ = fs::remove_dir(parent);
-        let path = path.unwrap();
         assert!(path.is_absolute(), "{}", path.display());
     }
 
@@ -330,25 +356,23 @@ mod tests {
 
     #[test]
     fn a_failed_capture_exits_non_zero() {
-        let file = std::env::temp_dir().join(format!("akari-cli-not-a-dir-{}", std::process::id()));
-        fs::write(&file, b"").unwrap();
+        let file = TempPath::in_temp("not-a-dir");
+        fs::write(&file.0, b"").unwrap();
 
-        let result = save_and_report(&file.join("captures"), b"{}");
+        let result = save_and_report(&file.0.join("captures"), b"{}");
 
-        fs::remove_file(&file).unwrap();
         assert_eq!(result, Err(ExitCode::FAILURE));
     }
 
     #[test]
     fn an_existing_captures_directory_becomes_private() {
-        let dir = std::env::temp_dir().join(format!("akari-cli-open-dir-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let dir = TempPath::in_temp("open-dir");
+        fs::create_dir_all(&dir.0).unwrap();
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o755)).unwrap();
 
-        save_capture(&dir, b"{}").unwrap();
+        save_capture(&dir.0, b"{}").unwrap();
 
-        let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-        fs::remove_dir_all(&dir).unwrap();
+        let mode = fs::metadata(&dir.0).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
     }
 

@@ -50,11 +50,29 @@ fn op_strategy() -> impl Strategy<Value = Op> {
 }
 
 fn sample_message(reactions: Vec<Reaction>) -> Arc<Message> {
-    let author: WireUser = serde_json::from_str(r#"{"id":"9","username":"a"}"#).unwrap();
+    static AUTHOR: std::sync::OnceLock<Arc<User>> = std::sync::OnceLock::new();
+    let author = AUTHOR
+        .get_or_init(|| {
+            Arc::new(User::from_wire(WireUser {
+                id: Snowflake::new(9),
+                username: "a".to_owned(),
+                discriminator: String::new(),
+                global_name: None,
+                avatar: None,
+                avatar_decoration_data: None,
+                primary_guild: None,
+                bot: false,
+                system: false,
+                banner: None,
+                accent_color: None,
+                public_flags: 0,
+            }))
+        })
+        .clone();
     let mut msg = Message::pending(
         Snowflake::new(10),
         Snowflake::new(1),
-        Arc::new(User::from_wire(author)),
+        author,
         String::new(),
         0,
     );

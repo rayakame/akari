@@ -2,19 +2,15 @@
 // tests racing a thread-local subscriber can hide the logs this test checks.
 mod support;
 
-use std::sync::Arc;
-use std::time::Duration;
-
 use akari_core::model::Snowflake;
-use akari_core::state::{StoreEvent, Subscription};
-use akari_core::{DiscordClient, Endpoints, MessageLoad, PinError, RequestError, Token};
+use akari_core::state::StoreEvent;
+use akari_core::{MessageLoad, PinError, RequestError};
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
-use tokio::time::timeout;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::support::gateway::{Logs, WAIT, accept, handshake, send};
+use crate::support::gateway::{Logs, WAIT, send, until};
+use crate::support::online_account;
 
 const ME: u64 = 100_000_000_000_000_001;
 const GENERAL: u64 = 300_000_000_000_000_002;
@@ -22,57 +18,21 @@ const TARGET: u64 = 400_000_000_000_000_081;
 const PINNED: u64 = 400_000_000_000_000_082;
 const PINNED_AT: &str = "2026-10-02T09:30:00.250000+00:00";
 
-async fn until(subscription: &Subscription, wanted: fn(&StoreEvent) -> bool) {
-    timeout(WAIT, async {
-        while let Some(event) = subscription.next().await {
-            if wanted(&event) {
-                return;
-            }
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("the event never arrived"));
-}
-
-async fn until_log(logs: &Logs, needle: &str, limit: Duration) {
-    timeout(limit, async {
-        while !logs.text().contains(needle) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("log line {needle:?} never appeared:\n{}", logs.text()));
-}
-
 fn message(id: u64, content: &str, pinned: bool, attachments: Value) -> Value {
-    json!({
-        "id": id.to_string(),
-        "type": 0,
-        "content": content,
-        "channel_id": GENERAL.to_string(),
-        "author": {"id": ME.to_string(), "username": "akari_tester", "global_name": null,
-                   "avatar": null, "discriminator": "0", "public_flags": 0},
-        "attachments": attachments, "embeds": [], "mentions": [], "mention_roles": [],
-        "pinned": pinned, "mention_everyone": false, "tts": false,
-        "timestamp": "2026-10-11T12:00:00.000000+00:00", "edited_timestamp": null,
-        "flags": 0, "components": []
-    })
+    let mut message = support::message_json(id, GENERAL, content);
+    message["author"] = json!({"id": ME.to_string(), "username": "akari_tester", "global_name": null,
+                               "avatar": null, "discriminator": "0", "public_flags": 0});
+    message["attachments"] = attachments;
+    message["pinned"] = pinned.into();
+    message
 }
 
-fn refusal(status: u16, code: u32, text: &str) -> ResponseTemplate {
-    ResponseTemplate::new(status).set_body_json(json!({"code": code, "message": text}))
-}
+use crate::support::refusal;
 
 #[tokio::test]
 async fn the_pin_logs_hold_ids_counts_and_kinds_only() {
     let logs = Logs::capture();
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap_or_else(|err| panic!("bind failed: {err}"));
-    let address = listener
-        .local_addr()
-        .unwrap_or_else(|err| panic!("no address: {err}"));
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
 
     let messages_path = format!("/api/v9/channels/{GENERAL}/messages");
     let pins_path = format!("/api/v9/channels/{GENERAL}/messages/pins");
@@ -155,30 +115,12 @@ async fn the_pin_logs_hold_ids_counts_and_kinds_only() {
         .mount(&server)
         .await;
 
-    let endpoints = Endpoints {
-        gateway: format!("ws://{address}/"),
-        api: format!("{}/api/v9/", server.uri()),
-        allow_plaintext: true,
-        ..Endpoints::default()
-    };
-    let client =
-        DiscordClient::with_endpoints(support::properties(), Arc::new(support::NoStore), endpoints)
-            .unwrap_or_else(|err| panic!("client setup failed: {err}"));
-    let account = client
-        .account(
-            Token::new("pin-log-test-token.secret".to_owned()),
-            Snowflake::new(ME),
-        )
-        .unwrap_or_else(|err| panic!("{err}"));
-    let subscription = account.store().subscribe();
-    account.connect().unwrap_or_else(|err| panic!("{err}"));
-    let mut ws = accept(&listener).await;
-    handshake(&mut ws).await;
-    let mut ready: Value = serde_json::from_str(include_str!("fixtures/ready.json"))
-        .unwrap_or_else(|err| panic!("{err}"));
-    ready["d"]["resume_gateway_url"] = format!("ws://{address}/resume").into();
-    send(&mut ws, ready).await;
-    until(&subscription, |event| matches!(event, StoreEvent::Ready)).await;
+    let (account, subscription, mut ws) = online_account(
+        &format!("{}/api/v9/", server.uri()),
+        "pin-log-test-token.secret",
+        ME,
+    )
+    .await;
 
     let channel = Snowflake::new(GENERAL);
     account
@@ -235,7 +177,7 @@ async fn the_pin_logs_hold_ids_counts_and_kinds_only() {
             matches!(event, StoreEvent::PinsUnreadChanged { .. })
         })
         .await;
-        until_log(&logs, expected, WAIT).await;
+        logs.wait_for(expected, WAIT).await;
     }
 
     account.close();

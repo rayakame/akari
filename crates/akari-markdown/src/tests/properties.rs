@@ -35,16 +35,21 @@ fn shown(doc: &Document, source: &str) -> String {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(ProptestConfig {
+        cases: 512,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
 
     #[test]
-    fn parsing_never_panics_and_stays_bounded(source in markdown()) {
-        assert_bounded(&source);
-    }
-
-    #[test]
-    fn ranges_are_on_char_boundaries_ordered_and_inside(source in markdown()) {
-        let doc = parse(&source);
+    fn parsing_never_panics_stays_bounded_and_produces_valid_ranges(source in markdown()) {
+        let (doc, steps) = crate::parse_with_steps(&source);
+        let bound = crate::STEPS_PER_BYTE * (source.len() as u64 + 1);
+        prop_assert!(
+            steps <= bound,
+            "parse: {steps} steps for {} bytes (bound {bound})",
+            source.len()
+        );
         for (what, span) in spans(&doc) {
             prop_assert!(span.start <= span.end && span.end as usize <= source.len(), "{what} {span:?}");
             prop_assert!(source.is_char_boundary(span.start as usize), "{what} {span:?}");
@@ -82,12 +87,8 @@ proptest! {
     }
 
     #[test]
-    fn the_whole_selection_maps_to_the_whole_source(source in markdown()) {
-        prop_assert_eq!(source_range(&source, 0..source.len()), 0..source.len());
-    }
-
-    #[test]
     fn a_source_range_holds_the_selection_and_is_stable(source in markdown(), a in 0usize..250, b in 0usize..250) {
+        prop_assert_eq!(source_range(&source, 0..source.len()), 0..source.len());
         let (a, b) = (a.min(b), a.max(b));
         let range = source_range(&source, a..b);
         let (start, end) = (a.min(source.len()), b.min(source.len()));

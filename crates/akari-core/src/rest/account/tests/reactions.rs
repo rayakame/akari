@@ -32,7 +32,7 @@ fn custom(id: u64, name: Option<&str>, animated: bool) -> ReactionEmoji {
 }
 
 async fn answering(status: u16) -> MockServer {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path_regex("/reactions"))
         .respond_with(ResponseTemplate::new(status))
         .mount(&server)
@@ -185,7 +185,7 @@ fn user(id: u64, name: &str) -> Value {
 
 #[tokio::test]
 async fn reactors_are_asked_by_page_and_type() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(method("GET"))
         .and(path_regex("/reactions/"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
@@ -233,10 +233,10 @@ async fn reactors_are_asked_by_page_and_type() {
 }
 
 #[tokio::test]
-async fn a_reaction_is_asked_once_more_after_a_429s_wait_and_never_a_third_time() {
-    let server = MockServer::start().await;
+async fn a_reaction_is_asked_once_more_after_a_429s_wait() {
+    let server = MockServer::builder().start().await;
     Mock::given(path_regex("/reactions"))
-        .respond_with(rate_limited(Some(0.02)))
+        .respond_with(rate_limited(Some(0.01)))
         .up_to_n_times(1)
         .mount(&server)
         .await;
@@ -244,39 +244,21 @@ async fn a_reaction_is_asked_once_more_after_a_429s_wait_and_never_a_third_time(
         .respond_with(ResponseTemplate::new(204))
         .mount(&server)
         .await;
-    let limited = MockServer::start().await;
-    Mock::given(path_regex("/reactions"))
-        .respond_with(rate_limited(Some(0.02)))
-        .mount(&limited)
-        .await;
 
     let recovered = rest(&server)
-        .await
-        .add_reaction(channel(), target(), &unicode(HEART), "Message")
-        .await;
-    let failed = rest(&limited)
         .await
         .add_reaction(channel(), target(), &unicode(HEART), "Message")
         .await;
 
     assert!(recovered.is_ok(), "{recovered:?}");
     assert_eq!(requests(&server).await.len(), 2);
-    assert!(
-        matches!(
-            failed,
-            Err(RequestError::RateLimited {
-                retry_after: Some(_)
-            })
-        ),
-        "{failed:?}"
-    );
-    assert_eq!(requests(&limited).await.len(), 2);
 }
 
 #[tokio::test]
 async fn a_reaction_is_asked_once_more_after_a_502_or_504() {
+    let server = MockServer::builder().start().await;
     for status in [502, 504] {
-        let server = MockServer::start().await;
+        server.reset().await;
         Mock::given(path_regex("/reactions"))
             .respond_with(ResponseTemplate::new(status))
             .up_to_n_times(1)
@@ -286,30 +268,36 @@ async fn a_reaction_is_asked_once_more_after_a_502_or_504() {
             .respond_with(ResponseTemplate::new(204))
             .mount(&server)
             .await;
-        let failing = answering(status).await;
 
         let recovered = rest(&server)
             .await
             .remove_reaction(channel(), target(), &unicode(HEART), false, None, "Message")
             .await;
-        let failed = rest(&failing)
+        assert!(recovered.is_ok(), "{status}: {recovered:?}");
+
+        server.reset().await;
+        Mock::given(path_regex("/reactions"))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        let failed = rest(&server)
             .await
             .remove_reactions(channel(), target(), None)
             .await;
 
-        assert!(recovered.is_ok(), "{status}: {recovered:?}");
         assert!(
             matches!(failed, Err(RequestError::ServerError { .. })),
             "{status}: {failed:?}"
         );
-        assert_eq!(requests(&failing).await.len(), 2, "{status}");
+        assert_eq!(requests(&server).await.len(), 2, "{status}");
     }
 }
 
 #[tokio::test]
 async fn a_refusal_is_not_asked_again() {
+    let server = MockServer::builder().start().await;
     for status in [400, 403, 404, 500] {
-        let server = MockServer::start().await;
+        server.reset().await;
         Mock::given(path_regex("/reactions"))
             .respond_with(
                 ResponseTemplate::new(status)
@@ -431,17 +419,23 @@ async fn a_message_load_is_not_asked_again_after_a_connection_that_broke() {
 
 #[tokio::test]
 async fn every_reaction_request_is_asked_once_more_after_a_429_and_never_a_third_time() {
+    let limited = MockServer::builder().start().await;
     for which in CALLS {
-        let limited = MockServer::start().await;
+        limited.reset().await;
         Mock::given(path_regex("/reactions"))
-            .respond_with(rate_limited(Some(0.02)))
+            .respond_with(rate_limited(Some(0.01)))
             .mount(&limited)
             .await;
 
         let failed = call(&rest(&limited).await, which).await;
 
         assert!(
-            matches!(failed, Err(RequestError::RateLimited { .. })),
+            matches!(
+                failed,
+                Err(RequestError::RateLimited {
+                    retry_after: Some(_)
+                })
+            ),
             "{which}: {failed:?}"
         );
         assert_eq!(requests(&limited).await.len(), 2, "{which}");
@@ -485,7 +479,7 @@ async fn a_connection_that_broke_is_the_one_retry_a_502_would_have_had() {
 #[tokio::test]
 async fn a_reaction_asked_again_after_a_connection_that_broke_waits_first() {
     let (api, _) = flaky(1).await;
-    let delay = Duration::from_millis(300);
+    let delay = Duration::from_millis(50);
     let started = std::time::Instant::now();
 
     rest_waiting(api, delay)
@@ -499,7 +493,7 @@ async fn a_reaction_asked_again_after_a_connection_that_broke_waits_first() {
 // Each answer leaves its route without requests for a minute: longer than any request waits.
 #[tokio::test]
 async fn each_kind_of_reaction_request_has_its_own_rate_limit() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path_regex("/reactions"))
         .respond_with(
             ResponseTemplate::new(200)

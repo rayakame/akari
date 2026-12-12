@@ -44,7 +44,9 @@ impl RemoteAuthServer {
                         headers = request.headers().clone();
                         Ok(response)
                     };
-                    if let Ok(ws) = tokio_tungstenite::accept_hdr_async(stream, callback).await {
+                    if let Ok(Ok(ws)) =
+                        timeout(WAIT, tokio_tungstenite::accept_hdr_async(stream, callback)).await
+                    {
                         let _ = sessions.send(Session::new(ws, headers));
                     }
                 });
@@ -98,35 +100,43 @@ impl Session {
     }
 
     pub async fn send(&mut self, packet: Value) {
-        self.ws
-            .send(Message::text(packet.to_string()))
+        timeout(WAIT, self.ws.send(Message::text(packet.to_string())))
             .await
+            .unwrap_or_else(|_| panic!("timed out sending remote auth packet after {WAIT:?}"))
             .unwrap_or_else(|err| panic!("send failed: {err}"));
     }
 
     pub async fn recv(&mut self) -> Option<Value> {
-        loop {
-            match self.incoming().await {
-                Incoming::Heartbeat => {}
-                Incoming::Packet(packet) => return Some(packet),
-                Incoming::Closed => return None,
+        timeout(WAIT, async {
+            loop {
+                match self.incoming().await {
+                    Incoming::Heartbeat => {}
+                    Incoming::Packet(packet) => return Some(packet),
+                    Incoming::Closed => return None,
+                }
             }
-        }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the client went quiet"))
     }
 
     /// Acks heartbeats until `count` more have come; false if the client closed first.
     pub async fn heartbeats_after(&mut self, count: usize) -> bool {
         let until = self.heartbeats + count;
-        while self.heartbeats < until {
-            match self.incoming().await {
-                Incoming::Heartbeat => {}
-                Incoming::Packet(packet) => {
-                    panic!("unexpected packet between heartbeats: {packet}")
+        timeout(WAIT, async {
+            while self.heartbeats < until {
+                match self.incoming().await {
+                    Incoming::Heartbeat => {}
+                    Incoming::Packet(packet) => {
+                        panic!("unexpected packet between heartbeats: {packet}")
+                    }
+                    Incoming::Closed => return false,
                 }
-                Incoming::Closed => return false,
             }
-        }
-        true
+            true
+        })
+        .await
+        .unwrap_or_else(|_| panic!("expected {count} heartbeats within {WAIT:?}"))
     }
 
     async fn incoming(&mut self) -> Incoming {
@@ -224,6 +234,14 @@ impl Session {
             code: CloseCode::from(code),
             reason: "".into(),
         };
-        let _ = self.ws.close(Some(frame)).await;
+        let _ = timeout(WAIT, self.ws.close(Some(frame))).await;
     }
+}
+
+pub async fn next_event(
+    qr: &akari_core::auth::QrLogin,
+) -> Result<akari_core::auth::QrEvent, akari_core::auth::LoginError> {
+    timeout(WAIT, qr.next())
+        .await
+        .unwrap_or_else(|_| panic!("timed out after {WAIT:?} waiting for QR login event"))
 }

@@ -132,41 +132,60 @@ pub(crate) fn deep_contexts() -> Vec<(String, String)> {
     ]
 }
 
-#[test]
-fn pathological_inputs_stay_linear() {
-    let mut problems = Vec::new();
-    for (before, after) in deep_contexts() {
-        for input in pathological_at(1) {
-            let full = format!("{before}{input}{after}");
-            problems.extend(over_bound(&full, steps(&full), "parse"));
-            problems.extend(over_bound(&full, reply_steps(&full), "reply"));
-        }
-    }
+fn assert_steps_grow_linearly(mode: &str, measure: fn(&str) -> u64) {
+    let cases: Vec<(String, String)> = pathological_at(1)
+        .into_iter()
+        .zip(pathological_at(2))
+        .collect();
+    let contexts = deep_contexts();
+    let pairs: Vec<_> = contexts
+        .iter()
+        .flat_map(|ctx| cases.iter().map(move |case| (ctx, case)))
+        .collect();
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |count| count.get().min(8))
+        .max(1);
+    let problems: Vec<String> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|worker| {
+                let pairs = &pairs;
+                scope.spawn(move || {
+                    let mut problems = Vec::new();
+                    for ((before, after), (once, twice)) in
+                        pairs.iter().skip(worker).step_by(workers)
+                    {
+                        let once = format!("{before}{once}{after}");
+                        let twice = format!("{before}{twice}{after}");
+                        let (a, b) = (measure(&once), measure(&twice));
+                        problems.extend(over_bound(&once, a, mode));
+                        problems.extend(over_bound(&twice, b, mode));
+                        if b * 10 > a * 22 + 100 {
+                            problems.push(format!(
+                                "{mode}: {a} steps, then {b} for twice the input: {:?}",
+                                once.chars().take(40).collect::<String>()
+                            ));
+                        }
+                    }
+                    problems
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap())
+            .collect()
+    });
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 #[test]
-fn steps_grow_linearly() {
-    let mut problems = Vec::new();
-    for (before, after) in deep_contexts() {
-        for (once, twice) in pathological_at(1).into_iter().zip(pathological_at(2)) {
-            let once = format!("{before}{once}{after}");
-            let twice = format!("{before}{twice}{after}");
-            for (mode, measure) in [
-                ("parse", steps as fn(&str) -> u64),
-                ("reply", reply_steps as fn(&str) -> u64),
-            ] {
-                let (a, b) = (measure(&once), measure(&twice));
-                if b * 10 > a * 22 + 100 {
-                    problems.push(format!(
-                        "{mode}: {a} steps, then {b} for twice the input: {:?}",
-                        once.chars().take(40).collect::<String>()
-                    ));
-                }
-            }
-        }
-    }
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
+fn steps_grow_linearly_parse() {
+    assert_steps_grow_linearly("parse", steps);
+}
+
+#[test]
+fn steps_grow_linearly_reply() {
+    assert_steps_grow_linearly("reply", reply_steps);
 }
 
 #[test]

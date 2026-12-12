@@ -61,12 +61,6 @@ fn changed(channel: u64, id: u64) -> String {
     format!("MessageReactionsChanged({channel}, {id})")
 }
 
-fn viewing(channel: u64) -> State {
-    let mut state = ready_state();
-    state.view_channel(Snowflake::new(channel), &mut Vec::new());
-    state
-}
-
 fn with_reactions(mut message: Value, reactions: Value) -> Value {
     message["reactions"] = reactions;
     message
@@ -79,12 +73,7 @@ fn wire_reaction(emoji: &str, normal: u32, me: bool) -> Value {
     })
 }
 
-fn page(messages: &[Value]) -> Vec<model::Message> {
-    messages
-        .iter()
-        .map(|message| serde_json::from_str(&message.to_string()).unwrap())
-        .collect()
-}
+use super::message_page as page;
 
 #[test]
 fn a_message_arrives_with_its_reactions_in_discords_order() {
@@ -513,15 +502,11 @@ fn starter_reactions(state: &State) -> Shown {
 
 fn forum_post() -> State {
     let mut state = ready_state();
-    let mut forum = fixture(include_str!(
-        "../../../../tests/fixtures/channel_guild_text.json"
-    ));
+    let mut forum = channel_guild_text_value();
     forum["id"] = FORUM.to_string().into();
     forum["type"] = 15.into();
     apply(&mut state, "CHANNEL_CREATE", forum);
-    let mut post = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut post = thread_create_value();
     post["id"] = POST.to_string().into();
     post["parent_id"] = FORUM.to_string().into();
     apply(&mut state, "THREAD_CREATE", post);
@@ -2890,18 +2875,14 @@ fn finish_post_batch_reconciles_active_own_reactions() {
     };
     let ready_with_forum = || {
         let mut ready = ready_value();
-        let mut forum = fixture(include_str!(
-            "../../../../tests/fixtures/channel_guild_text.json"
-        ));
+        let mut forum = channel_guild_text_value();
         forum["id"] = FORUM.to_string().into();
         forum["type"] = 15.into();
         ready["guilds"][0]["channels"]
             .as_array_mut()
             .unwrap()
             .push(forum);
-        let mut post = fixture(include_str!(
-            "../../../../tests/fixtures/thread_create.json"
-        ));
+        let mut post = thread_create_value();
         post["id"] = POST.to_string().into();
         post["parent_id"] = FORUM.to_string().into();
         ready["guilds"][0]["threads"]
@@ -3375,18 +3356,14 @@ fn optimistic_reactions_and_other_emojis_do_not_pollute_missed_or_block_preview_
     };
     let ready_with_forum = || {
         let mut ready = ready_value();
-        let mut forum = fixture(include_str!(
-            "../../../../tests/fixtures/channel_guild_text.json"
-        ));
+        let mut forum = channel_guild_text_value();
         forum["id"] = FORUM.to_string().into();
         forum["type"] = 15.into();
         ready["guilds"][0]["channels"]
             .as_array_mut()
             .unwrap()
             .push(forum);
-        let mut post = fixture(include_str!(
-            "../../../../tests/fixtures/thread_create.json"
-        ));
+        let mut post = thread_create_value();
         post["id"] = POST.to_string().into();
         post["parent_id"] = FORUM.to_string().into();
         ready["guilds"][0]["threads"]
@@ -3490,9 +3467,7 @@ fn search_first_message_reconciles_active_own_reactions() {
 
     // A forum search brings the post's first message without UP yet (me: false): optimistic wish
     // must stay visible on the card while PUT is in flight.
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut thread = thread_create_value();
     thread["id"] = POST.to_string().into();
     thread["parent_id"] = FORUM.to_string().into();
     let results: crate::model::ThreadSearchResults = serde_json::from_str(

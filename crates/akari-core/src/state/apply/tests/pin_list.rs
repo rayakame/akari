@@ -1984,9 +1984,7 @@ const TRIAGE: u64 = 300_000_000_000_000_021;
 fn a_threads_list_and_its_start_after_a_pin() -> (State, Value) {
     let mut state = ready_state();
     state.view_channel(id(GENERAL), &mut Vec::new());
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut thread = thread_create_value();
     thread.as_object_mut().unwrap().remove("member");
     apply(&mut state, "THREAD_CREATE", thread.clone());
     let ask = state
@@ -2113,9 +2111,7 @@ fn a_thread_its_starter_fetch_brings_with_a_newer_pin_time_says_the_list_fell_be
 fn a_pinned_message_that_started_a_thread_the_store_lacked_views_it() {
     const STARTED: u64 = 400_000_000_000_000_777;
     let mut state = ready_state();
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut thread = thread_create_value();
     thread.as_object_mut().unwrap().remove("member");
     thread["id"] = STARTED.to_string().into();
     let mut started = pin(STARTED, 3);
@@ -2136,9 +2132,7 @@ fn a_pinned_message_that_started_a_thread_the_store_lacked_views_it() {
 fn a_joined_thread_a_page_brings_is_listed_with_the_page() {
     const STARTED: u64 = 400_000_000_000_000_777;
     let mut state = ready_state();
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut thread = thread_create_value();
     thread["id"] = STARTED.to_string().into();
     thread["thread_metadata"]["archive_timestamp"] = iso(state.now_millis()).into();
     let mut started = pin(STARTED, 3);

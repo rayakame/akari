@@ -898,3 +898,27 @@ async fn a_peer_that_stops_reading_cannot_stall_the_connection() {
         "{event:?}"
     );
 }
+
+#[tokio::test]
+async fn a_socket_dropped_without_a_close_frame_is_lost_and_resumed() {
+    let mut fake = FakeGateway::start().await;
+    let gateway = start(&fake);
+    let connection = connected(&mut fake, &gateway, 60_000).await;
+
+    drop(connection);
+
+    let event = next(&gateway).await;
+    assert!(
+        matches!(
+            &event,
+            ConnectionEvent::Reconnecting {
+                reason: DisconnectReason::Transport(err),
+                ..
+            } if err.kind() == crate::TransportErrorKind::Protocol
+        ),
+        "{event:?}"
+    );
+    let mut resumed = fake.accept().await;
+    assert!(resumed.uri.starts_with("/resume?"), "{}", resumed.uri);
+    assert_eq!(resumed.handshake(60_000).await["op"], 6);
+}

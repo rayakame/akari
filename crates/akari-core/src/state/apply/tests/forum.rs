@@ -14,9 +14,7 @@ const BUG: u64 = 500_000_000_000_000_001;
 const STAFF: u64 = 500_000_000_000_000_002;
 
 fn forum() -> Value {
-    let mut forum = fixture(include_str!(
-        "../../../../tests/fixtures/channel_guild_text.json"
-    ));
+    let mut forum = channel_guild_text_value();
     forum["id"] = FORUM.to_string().into();
     forum["type"] = 15.into();
     forum["available_tags"] = json!([
@@ -34,9 +32,7 @@ fn forum() -> Value {
 }
 
 fn post(tags: &[u64]) -> Value {
-    let mut post = fixture(include_str!(
-        "../../../../tests/fixtures/channel_thread.json"
-    ));
+    let mut post = channel_thread_value();
     post["id"] = POST.to_string().into();
     post["parent_id"] = FORUM.to_string().into();
     post["applied_tags"] = tags.iter().map(u64::to_string).collect::<Vec<_>>().into();

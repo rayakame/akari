@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 
 use super::bounds::{deep_contexts, pathological_at};
-use super::corpus::{cases, corpus_dir, files};
+use super::corpus::all_cases;
 
 const STACK: usize = 256 * 1024;
 const PROBE: usize = 2048 * 1024;
@@ -24,10 +24,9 @@ fn read_dir(dir: &Path) -> Vec<String> {
 }
 
 fn inputs() -> Vec<String> {
-    let mut inputs: Vec<String> = files(&corpus_dir())
-        .iter()
-        .flat_map(|(name, text)| cases(name, text))
-        .map(|case| case.input)
+    let mut inputs: Vec<String> = all_cases()
+        .into_iter()
+        .map(|(_, case)| case.input)
         .collect();
     for (before, after) in deep_contexts() {
         for input in pathological_at(1) {
@@ -88,7 +87,31 @@ fn parse_all(inputs: Vec<String>, stack: usize, pad_kb: usize) {
 
 #[test]
 fn every_input_parses_on_a_256_kb_stack() {
-    parse_all(inputs(), STACK, 0);
+    let all = inputs();
+    let workers = thread::available_parallelism()
+        .map_or(4, |count| count.get().min(8))
+        .max(1);
+    thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|worker| {
+                let all = &all;
+                thread::Builder::new()
+                    .stack_size(STACK)
+                    .spawn_scoped(scope, move || {
+                        padded(0, &mut || {
+                            for input in all.iter().skip(worker).step_by(workers) {
+                                crate::parse(input);
+                                crate::source_range(input, 0..input.len());
+                            }
+                        });
+                    })
+                    .unwrap()
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+    });
 }
 
 fn with_local_fuzz_corpus() -> Vec<String> {

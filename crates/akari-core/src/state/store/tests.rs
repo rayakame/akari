@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::gateway::{GatewayEvent, decode};
 use crate::model::{self, Permissions, Snowflake};
+use crate::state::apply::tests::{dispatch, guild_create_value, ready_value, thread_create_value};
 use crate::state::{PostCount, wall_millis};
 
 const G1: u64 = 200_000_000_000_000_001;
@@ -14,23 +15,8 @@ const G3: u64 = 200_000_000_000_000_003;
 const GENERAL: u64 = 300_000_000_000_000_002;
 const WAIT: Duration = Duration::from_secs(5);
 
-fn dispatch(name: &str, data: &Value) -> DispatchEvent {
-    let payload = json!({"op": 0, "s": 1, "t": name, "d": data});
-    match decode(payload.to_string().as_bytes()) {
-        Ok(GatewayEvent::Dispatch { event, .. }) => event,
-        other => panic!("expected a dispatch, got {other:?}"),
-    }
-}
-
-fn fixture(json: &str) -> Value {
-    serde_json::from_str(json).unwrap()
-}
-
 fn ready() -> DispatchEvent {
-    dispatch(
-        "READY",
-        &fixture(include_str!("../../../tests/fixtures/ready.json"))["d"],
-    )
+    dispatch("READY", &ready_value())
 }
 
 fn ready_store() -> Store {
@@ -64,6 +50,12 @@ async fn next(subscription: &Subscription) -> Option<String> {
         .map(|event| describe(&event))
 }
 
+async fn next_batch(subscription: &Subscription, max: usize) -> Vec<StoreEvent> {
+    tokio::time::timeout(WAIT, subscription.next_batch(max))
+        .await
+        .expect("no event batch arrived")
+}
+
 fn message_create(template: &model::Message, id: u64) -> DispatchEvent {
     let mut message = template.clone();
     message.id = Snowflake::new(id);
@@ -71,10 +63,16 @@ fn message_create(template: &model::Message, id: u64) -> DispatchEvent {
 }
 
 fn message_template() -> model::Message {
-    let mut message: model::Message =
-        serde_json::from_str(include_str!("../../../tests/fixtures/message_create.json")).unwrap();
-    message.channel_id = Snowflake::new(GENERAL);
-    message
+    static MESSAGE: std::sync::OnceLock<model::Message> = std::sync::OnceLock::new();
+    MESSAGE
+        .get_or_init(|| {
+            let mut message: model::Message =
+                serde_json::from_str(include_str!("../../../tests/fixtures/message_create.json"))
+                    .unwrap();
+            message.channel_id = Snowflake::new(GENERAL);
+            message
+        })
+        .clone()
 }
 
 #[tokio::test]
@@ -206,7 +204,7 @@ fn snapshots_never_change_and_reads_stay_consistent() {
         window_ids
     );
 
-    let guild = fixture(include_str!("../../../tests/fixtures/guild_create.json"));
+    let guild = guild_create_value();
     let readers: Vec<_> = (0..4)
         .map(|_| {
             let store = store.clone();
@@ -353,10 +351,7 @@ fn a_later_ready_is_diffed_outside_the_lock() {
 }
 
 fn guild_create() -> DispatchEvent {
-    dispatch(
-        "GUILD_CREATE",
-        &fixture(include_str!("../../../tests/fixtures/guild_create.json")),
-    )
+    dispatch("GUILD_CREATE", &guild_create_value())
 }
 
 #[test]
@@ -533,8 +528,8 @@ async fn next_batch_returns_buffered_events_in_order_up_to_max() {
         store.apply(rename(GENERAL, name));
     }
 
-    let first = subscription.next_batch(3).await;
-    let second = subscription.next_batch(3).await;
+    let first = next_batch(&subscription, 3).await;
+    let second = next_batch(&subscription, 3).await;
 
     let names = |batch: &[StoreEvent]| -> Vec<String> {
         batch
@@ -559,7 +554,7 @@ async fn next_batch_waits_for_the_first_event() {
     let (batch, ()) = tokio::join!(
         tokio::time::timeout(WAIT, subscription.next_batch(10)),
         async {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::task::yield_now().await;
             store.apply(rename(GENERAL, "late"));
         }
     );
@@ -576,8 +571,8 @@ async fn next_batch_of_zero_takes_one() {
     store.apply(rename(GENERAL, "a"));
     store.apply(rename(GENERAL, "b"));
 
-    assert_eq!(subscription.next_batch(0).await.len(), 1);
-    assert_eq!(subscription.next_batch(0).await.len(), 1);
+    assert_eq!(next_batch(&subscription, 0).await.len(), 1);
+    assert_eq!(next_batch(&subscription, 0).await.len(), 1);
 }
 
 #[tokio::test]
@@ -588,9 +583,9 @@ async fn next_batch_is_empty_once_finished_and_drained() {
     store.apply(rename(GENERAL, "b"));
     store.finish();
 
-    assert_eq!(subscription.next_batch(10).await.len(), 2);
-    assert!(subscription.next_batch(10).await.is_empty());
-    assert!(subscription.next_batch(10).await.is_empty());
+    assert_eq!(next_batch(&subscription, 10).await.len(), 2);
+    assert!(next_batch(&subscription, 10).await.is_empty());
+    assert!(next_batch(&subscription, 10).await.is_empty());
 }
 
 #[tokio::test]
@@ -602,7 +597,7 @@ async fn next_batch_lowers_the_backlog() {
     }
     assert_eq!(subscription.buffered(), 4);
 
-    let _ = subscription.next_batch(3).await;
+    let _ = next_batch(&subscription, 3).await;
 
     assert_eq!(subscription.buffered(), 1);
 }
@@ -632,7 +627,7 @@ impl HasId<model::GuildMarker> for Guild {
 
 // The fixture's user owns G1 and is a moderator there; both would show every channel.
 fn ready_as_member(general_overwrites: Value) -> DispatchEvent {
-    let mut data = fixture(include_str!("../../../tests/fixtures/ready.json"))["d"].clone();
+    let mut data = ready_value();
     let guild = &mut data["guilds"][0];
     guild["properties"]["owner_id"] = "100000000000000099".into();
     for channel in guild["channels"].as_array_mut().unwrap() {
@@ -711,7 +706,7 @@ fn ready_with_threads(
     threads: Vec<Value>,
     edit: impl FnOnce(&mut Value),
 ) -> DispatchEvent {
-    let mut data = fixture(include_str!("../../../tests/fixtures/ready.json"))["d"].clone();
+    let mut data = ready_value();
     let guild = &mut data["guilds"][0];
     guild["properties"]["owner_id"] = "100000000000000099".into();
     for channel in guild["channels"].as_array_mut().unwrap() {
@@ -730,7 +725,7 @@ fn ready_with_threads(
 
 #[test]
 fn muted_channels_includes_muted_threads() {
-    let mut data = fixture(include_str!("../../../tests/fixtures/ready.json"))["d"].clone();
+    let mut data = ready_value();
     data["guilds"][0]["threads"][0]["member"]["muted"] = true.into();
     let store = Store::new(DEFAULT_LIMITS);
     store.apply(dispatch("READY", &data));
@@ -745,7 +740,7 @@ fn muted_channels_includes_muted_threads() {
 
 #[test]
 fn a_ready_without_the_member_keeps_a_threads_own_mute() {
-    let mut data = fixture(include_str!("../../../tests/fixtures/ready.json"))["d"].clone();
+    let mut data = ready_value();
     data["guilds"][0]["threads"][0]["member"]["muted"] = true.into();
     let store = Store::new(DEFAULT_LIMITS);
     store.apply(dispatch("READY", &data));
@@ -1078,20 +1073,17 @@ fn a_private_thread_is_listed_only_when_joined() {
 #[test]
 fn guild_list_reads_join_dates_from_the_current_member() {
     let store = ready_store();
-    store.apply(dispatch(
-        "GUILD_CREATE",
-        &fixture(include_str!("../../../tests/fixtures/guild_create.json")),
-    ));
+    store.apply(dispatch("GUILD_CREATE", &guild_create_value()));
 
     assert_eq!(ids(&store.guild_list()), [G3, G1]);
 }
 
 // Synthetic IDs, small and unique per guild; snowflake values don't matter here.
 fn generated_guild(guild: u64, channels: u64, roles: u64, threads: u64) -> Value {
-    let mut data = fixture(include_str!("../../../tests/fixtures/guild_create.json"));
+    let mut data = guild_create_value();
     let channel = data["channels"][0].clone();
     let role = data["roles"][0].clone();
-    let thread = fixture(include_str!("../../../tests/fixtures/thread_create.json"));
+    let thread = thread_create_value();
     let base = guild * 1_000_000;
     data["id"] = guild.to_string().into();
     data["properties"]["id"] = guild.to_string().into();
@@ -1137,7 +1129,7 @@ fn generated_guild(guild: u64, channels: u64, roles: u64, threads: u64) -> Value
 }
 
 fn generated_ready(guilds: u64, channels: u64, roles: u64, threads: u64) -> DispatchEvent {
-    let mut data = fixture(include_str!("../../../tests/fixtures/ready.json"))["d"].clone();
+    let mut data = ready_value();
     let member = data["merged_members"][0][0].clone();
     data["guilds"] = (1..=guilds)
         .map(|guild| generated_guild(guild, channels, roles, threads))
@@ -1231,7 +1223,7 @@ fn report_write_lock_hold_times() {
 #[test]
 fn a_window_opened_between_prepare_and_swap_is_dropped_with_its_channel() {
     let store = ready_store();
-    let mut data = fixture(include_str!("../../../tests/fixtures/ready.json"))["d"].clone();
+    let mut data = ready_value();
     data["guilds"][0]["channels"]
         .as_array_mut()
         .unwrap()
@@ -1271,7 +1263,7 @@ const DM: u64 = 300_000_000_000_000_010;
 // The fixture's user owns guild 1 and holds an administrator role; slowmode applies only to a
 // plain member.
 fn member_ready(slowmode: u32, roles: Value, member_roles: &[&str]) -> DispatchEvent {
-    let mut data = fixture(include_str!("../../../tests/fixtures/ready.json"))["d"].clone();
+    let mut data = ready_value();
     let guild = &mut data["guilds"][0];
     guild["properties"]["owner_id"] = "100000000000000099".into();
     guild["channels"][1]["rate_limit_per_user"] = slowmode.into();
@@ -1319,7 +1311,7 @@ fn bypass_slowmode_owners_and_admins_are_exempt_and_managers_arent() {
     );
     let admin = slowmode_store(json!([]), &["500000000000000002"]);
     let owner = Store::new(DEFAULT_LIMITS);
-    let mut data = fixture(include_str!("../../../tests/fixtures/ready.json"))["d"].clone();
+    let mut data = ready_value();
     data["guilds"][0]["channels"][1]["rate_limit_per_user"] = 30.into();
     owner.apply(dispatch("READY", &data));
 
@@ -1334,7 +1326,7 @@ fn bypass_slowmode_owners_and_admins_are_exempt_and_managers_arent() {
 fn the_limit_reads_the_current_user() {
     assert_eq!(Store::new(DEFAULT_LIMITS).message_length_limit(), 2000);
     assert_eq!(ready_store().message_length_limit(), 2000);
-    let mut data = fixture(include_str!("../../../tests/fixtures/ready.json"))["d"].clone();
+    let mut data = ready_value();
     data["user"]["premium_type"] = 2.into();
     let nitro = Store::new(DEFAULT_LIMITS);
     nitro.apply(dispatch("READY", &data));
@@ -1423,7 +1415,7 @@ fn a_send_into_a_channel_without_a_window_is_refused_and_starts_no_cooldown() {
 }
 
 fn ready_of(guilds: &[u64], edit: impl FnOnce(&mut Value)) -> DispatchEvent {
-    let mut data = fixture(include_str!("../../../tests/fixtures/ready.json"))["d"].clone();
+    let mut data = ready_value();
     let member = data["merged_members"][0][0].clone();
     data["guilds"] = guilds
         .iter()
@@ -1556,7 +1548,9 @@ fn a_restore_is_refused_while_a_ready_is_prepared() {
         let store = store.clone();
         thread::spawn(move || store.apply(ready_of(&[1, 2], |_| {})))
     };
-    parked.recv_timeout(WAIT).unwrap();
+    parked
+        .recv_timeout(WAIT)
+        .expect("READY never reached the build");
 
     let restored = store.restore(cached(ready_of(&[1, 3], |_| {})));
     release.send(()).unwrap();
@@ -1750,7 +1744,7 @@ fn a_rail_read_takes_no_permission_check() {
 
 #[test]
 fn a_mute_ending_restores_the_guilds_dot() {
-    let mut ready = fixture(include_str!("../../../tests/fixtures/ready.json"))["d"].clone();
+    let mut ready = ready_value();
     ready["user_guild_settings"]["entries"][0]["muted"] = true.into();
     ready["user_guild_settings"]["entries"][0]["mute_config"] =
         json!({"end_time": "2030-03-17T17:46:40.000000+00:00", "selected_time_window": 3600});
@@ -1834,7 +1828,7 @@ fn badge_batches_read_in_the_order_given() {
 
 #[test]
 fn message_requests_and_spam_stay_out_of_the_dm_list() {
-    let mut ready = fixture(include_str!("../../../tests/fixtures/ready.json"))["d"].clone();
+    let mut ready = ready_value();
     ready["private_channels"][0]["is_spam"] = true.into();
     ready["private_channels"][1]["is_message_request"] = true.into();
     let store = Store::new(DEFAULT_LIMITS);
@@ -1851,7 +1845,7 @@ fn message_requests_and_spam_stay_out_of_the_dm_list() {
 
 #[test]
 fn a_notification_flags_change_builds_badges_off_the_lock() {
-    let mut ready = fixture(include_str!("../../../tests/fixtures/ready.json"))["d"].clone();
+    let mut ready = ready_value();
     // GENERAL then shows unread only without USE_NEW_NOTIFICATIONS: G1 notifies mentions only.
     ready["user_guild_settings"]["entries"][0]["flags"] = 0.into();
     ready["user_guild_settings"]["entries"][0]["channel_overrides"][1]["flags"] = 0.into();
@@ -1884,7 +1878,7 @@ fn a_notification_flags_change_builds_badges_off_the_lock() {
 }
 
 fn ready_where(edit: impl FnOnce(&mut Value)) -> Ready {
-    let mut data = fixture(include_str!("../../../tests/fixtures/ready.json"))["d"].clone();
+    let mut data = ready_value();
     edit(&mut data);
     match dispatch("READY", &data) {
         DispatchEvent::Ready(ready) => *ready,
@@ -2016,7 +2010,7 @@ async fn mark_unread_during_ready_preparation_emits_badge_change_on_swap() {
     store.replace(prepared);
 
     assert!(!store.channel_badge(general()).unread);
-    let events = subscription.next_batch(1000).await;
+    let events = next_batch(&subscription, 1000).await;
     assert!(
         events.iter().any(|event| matches!(
             event,
@@ -2194,7 +2188,7 @@ async fn a_fetched_thread_survives_a_later_ready() {
     store.apply(ready());
 
     assert!(store.channel(fetched_id()).is_some());
-    let events = subscription.next_batch(1000).await;
+    let events = next_batch(&subscription, 1000).await;
     assert!(!events.iter().any(|event| matches!(
         event,
         StoreEvent::ChannelRemoved { channel_id, .. } if *channel_id == fetched_id()
@@ -2286,7 +2280,7 @@ async fn a_thread_fetched_between_readys_build_and_diff_isnt_reported_removed() 
     applying.join().unwrap();
 
     assert!(store.channel(fetched_id()).is_some());
-    let events = subscription.next_batch(1000).await;
+    let events = next_batch(&subscription, 1000).await;
     assert!(!events.iter().any(|event| matches!(
         event,
         StoreEvent::ChannelRemoved { channel_id, .. } if *channel_id == fetched_id()
@@ -2347,7 +2341,7 @@ async fn a_thread_kept_during_swap_keeps_its_window_and_emits_no_channel_removed
         store.latest_message(fetched_id()).is_some(),
         "kept thread latest message must survive swap"
     );
-    let events = subscription.next_batch(1000).await;
+    let events = next_batch(&subscription, 1000).await;
     assert!(!events.iter().any(|event| matches!(
         event,
         StoreEvent::ChannelRemoved { channel_id, .. } if *channel_id == fetched_id()

@@ -4,17 +4,6 @@ use super::*;
 const SYNCED: u64 = 300_000_000_000_000_031;
 const LATEST: u64 = 400_000_000_000_000_060;
 
-fn thread_object(id: u64) -> Value {
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
-    let object = thread.as_object_mut().unwrap();
-    object.remove("member");
-    object.remove("newly_created");
-    thread["id"] = id.to_string().into();
-    thread
-}
-
 fn in_thread(id: u64, thread: u64, content: &str) -> Value {
     let mut message = message(id, thread);
     message["mentions"] = json!([]);

@@ -17,19 +17,11 @@ const CHANNEL: u64 = 300_000_000_000_000_077;
 #[tokio::test]
 async fn the_load_log_holds_numbers_and_the_channel_only() {
     let logs = Logs::capture();
-    let server = MockServer::start().await;
-    let page = json!([{
-        "id": "400000000000000077",
-        "type": 0,
-        "content": "secret-content-77",
-        "channel_id": CHANNEL.to_string(),
-        "author": {"id": "100000000000004242", "username": "Mira-Name", "global_name": "Mira-Global",
-                   "avatar": null, "discriminator": "0", "public_flags": 0},
-        "attachments": [], "embeds": [], "mentions": [], "mention_roles": [],
-        "pinned": false, "mention_everyone": false, "tts": false,
-        "timestamp": "2026-10-11T12:00:00.000000+00:00", "edited_timestamp": null,
-        "flags": 0, "components": []
-    }]);
+    let server = MockServer::builder().start().await;
+    let mut message = support::message_json(400_000_000_000_000_077, CHANNEL, "secret-content-77");
+    message["author"] = json!({"id": "100000000000004242", "username": "Mira-Name", "global_name": "Mira-Global",
+                               "avatar": null, "discriminator": "0", "public_flags": 0});
+    let page = json!([message]);
     Mock::given(path(format!("/api/v9/channels/{CHANNEL}/messages")))
         .respond_with(ResponseTemplate::new(200).set_body_json(page))
         .mount(&server)

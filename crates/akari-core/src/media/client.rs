@@ -384,10 +384,16 @@ mod tests {
 
     use super::*;
 
+    const WAIT: Duration = Duration::from_secs(5);
+
     async fn queued(permits: &Arc<Permits>, count: usize) {
-        while permits.waiting() < count {
-            tokio::task::yield_now().await;
-        }
+        tokio::time::timeout(WAIT, async {
+            while permits.waiting() < count {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {count} waiters"));
     }
 
     #[test]
@@ -426,7 +432,10 @@ mod tests {
 
         drop(held);
         for task in tasks {
-            task.await.unwrap();
+            tokio::time::timeout(WAIT, task)
+                .await
+                .expect("waiter task never finished")
+                .unwrap();
         }
 
         assert_eq!(*order.lock().unwrap(), ["third", "second", "first"]);
@@ -446,7 +455,7 @@ mod tests {
 
         drop(held);
 
-        let again = tokio::time::timeout(Duration::from_secs(1), permits.acquire()).await;
+        let again = tokio::time::timeout(WAIT, permits.acquire()).await;
         assert!(again.is_ok(), "the slot came back");
     }
 
@@ -472,7 +481,10 @@ mod tests {
             .collect();
 
         for task in tasks {
-            task.await.unwrap();
+            tokio::time::timeout(WAIT, task)
+                .await
+                .expect("permit task never finished")
+                .unwrap();
         }
 
         let (now, most) = *running.lock().unwrap();
@@ -485,7 +497,7 @@ mod tests {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(method("GET"))
             .and(path("/attachments/1/2/file.bin"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(b"downloaded".as_slice()))

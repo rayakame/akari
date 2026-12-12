@@ -995,7 +995,6 @@ fn edited_after(message: &Message, update: &MessageUpdate) -> bool {
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
-    use serde_json::json;
 
     use super::*;
     use crate::model;
@@ -1008,46 +1007,98 @@ mod tests {
         Timestamp::from_unix_millis(BASE_MILLIS + i64::from(minute) * 60_000)
     }
 
-    fn edit_json(minute: Option<u8>) -> serde_json::Value {
-        match minute {
-            Some(minute) => {
-                serde_json::Value::String(format!("2026-10-08T12:{:02}:00+00:00", minute))
-            }
-            None => serde_json::Value::Null,
+    const EDIT_BASE_MILLIS: i64 = 1_791_460_800_000; // 2026-10-08T12:00:00+00:00
+
+    fn edit_ts(minute: u8) -> Timestamp {
+        Timestamp::from_unix_millis(EDIT_BASE_MILLIS + i64::from(minute) * 60_000)
+    }
+
+    fn wire_author() -> model::User {
+        model::User {
+            id: UserId::new(7),
+            username: "user7".to_owned(),
+            discriminator: String::new(),
+            global_name: None,
+            avatar: None,
+            avatar_decoration_data: None,
+            primary_guild: None,
+            bot: false,
+            system: false,
+            banner: None,
+            accent_color: None,
+            public_flags: 0,
         }
     }
 
+    fn user7() -> Arc<User> {
+        static USER7: std::sync::OnceLock<Arc<User>> = std::sync::OnceLock::new();
+        USER7
+            .get_or_init(|| Arc::new(User::from_wire(wire_author())))
+            .clone()
+    }
+
     fn wire_message(id: u64, pinned: bool, edited: Option<u8>) -> model::Message {
-        let value = json!({
-            "id": id.to_string(),
-            "channel_id": CH.get().to_string(),
-            "type": 0,
-            "content": format!("m{id}"),
-            "timestamp": "2026-10-08T12:00:00+00:00",
-            "edited_timestamp": edit_json(edited),
-            "pinned": pinned,
-            "author": {"id": "7", "username": "user7", "avatar": null},
-        });
-        serde_json::from_str(&value.to_string()).unwrap()
+        model::Message {
+            id: MessageId::new(id),
+            channel_id: CH,
+            guild_id: None,
+            author: wire_author(),
+            member: None,
+            content: format!("m{id}"),
+            timestamp: Timestamp::from_unix_millis(EDIT_BASE_MILLIS),
+            edited_timestamp: edited.map(edit_ts),
+            tts: false,
+            mention_everyone: false,
+            mentions: Vec::new(),
+            mention_roles: Vec::new(),
+            attachments: Vec::new(),
+            embeds: Vec::new(),
+            reactions: Vec::new(),
+            sticker_items: Vec::new(),
+            pinned,
+            webhook_id: None,
+            kind: MessageType::Default,
+            flags: 0,
+            message_reference: None,
+            referenced_message: None,
+            nonce: None,
+            call: None,
+            role_subscription_data: None,
+            purchase_notification: None,
+            actor: None,
+            application: None,
+            thread: None,
+        }
     }
 
     fn stored_message(id: u64, pinned: bool, edited: Option<u8>) -> Arc<Message> {
         Arc::new(Message::from_wire(
             wire_message(id, pinned, edited).into(),
-            &mut |user| Arc::new(User::from_wire(user)),
+            &mut |_| user7(),
         ))
     }
 
     fn pin_update(id: u64, pinned: bool, edited: Option<Option<u8>>) -> MessageUpdate {
-        let mut object = json!({
-            "id": id.to_string(),
-            "channel_id": CH.get().to_string(),
-            "pinned": pinned,
-        });
-        if let Some(edited) = edited {
-            object["edited_timestamp"] = edit_json(edited);
+        MessageUpdate {
+            id: MessageId::new(id),
+            channel_id: CH,
+            guild_id: None,
+            kind: None,
+            author: None,
+            webhook_id: None,
+            content: None,
+            edited_timestamp: edited.map(|inner| inner.map(edit_ts)),
+            mention_everyone: None,
+            mentions: None,
+            mention_roles: None,
+            attachments: None,
+            embeds: None,
+            sticker_items: None,
+            pinned: Some(pinned),
+            flags: None,
+            call: None,
+            thread: None,
         }
-        serde_json::from_str(&object.to_string()).unwrap()
     }
 
     #[derive(Debug, Clone)]
@@ -1239,16 +1290,11 @@ mod tests {
                             .get(&CH)
                             .and_then(|list| list.items.iter().find(|p| p.message.id == MessageId::new(u64::from(id))))
                             .and_then(|pin| pin.message.edited_timestamp);
-                        let update: MessageUpdate = serde_json::from_str(
-                            &json!({
-                                "id": id.to_string(),
-                                "channel_id": CH.get().to_string(),
-                                "content": format!("edited-{id}-{at:?}"),
-                                "edited_timestamp": edit_json(at),
-                            })
-                            .to_string(),
-                        )
-                        .unwrap();
+                        let update = MessageUpdate {
+                            content: Some(format!("edited-{id}-{at:?}")),
+                            pinned: None,
+                            ..pin_update(u64::from(id), false, Some(at))
+                        };
                         windows.update_pins(&update, None, &users, &mut events);
                         let after = windows
                             .pins

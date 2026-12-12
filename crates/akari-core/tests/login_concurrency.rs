@@ -1,11 +1,14 @@
 mod support;
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use akari_core::Secret;
 use akari_core::auth::{LoginError, LoginStep, MfaMethod, QrEvent};
+use akari_core::{DiscordClient, Endpoints, Secret};
 use serde_json::json;
-use support::remote_auth::RemoteAuthServer;
+use support::NotifyRespond;
+use support::remote_auth::{RemoteAuthServer, next_event};
+use tokio::sync::Notify;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -43,7 +46,7 @@ async fn password_login_finishes_while_the_qr_code_waits() {
     let qr = client.qr_login().unwrap();
     let mut session = gateway.accept().await;
     session.handshake(30_000).await;
-    assert!(matches!(qr.next().await, Ok(QrEvent::Code { .. })));
+    assert!(matches!(next_event(&qr).await, Ok(QrEvent::Code { .. })));
 
     let password = client.password_login();
     let step = password
@@ -58,7 +61,7 @@ async fn password_login_finishes_while_the_qr_code_waits() {
     assert!(matches!(step, LoginStep::Done(ref s) if s.token.expose() == "token.password"));
 
     qr.cancel();
-    assert!(matches!(qr.next().await, Err(LoginError::Cancelled)));
+    assert!(matches!(next_event(&qr).await, Err(LoginError::Cancelled)));
     assert!(session.closed_by_client().await);
 }
 
@@ -74,9 +77,9 @@ async fn qr_login_finishes_while_a_password_login_is_cancelled() {
     let qr_side = async {
         let mut session = gateway.accept().await;
         session.handshake(30_000).await;
-        assert!(matches!(qr.next().await, Ok(QrEvent::Code { .. })));
+        assert!(matches!(next_event(&qr).await, Ok(QrEvent::Code { .. })));
         session.scan(&format!("{USER_ID}:0:0:tester")).await;
-        assert!(matches!(qr.next().await, Ok(QrEvent::Scanned(_))));
+        assert!(matches!(next_event(&qr).await, Ok(QrEvent::Scanned(_))));
         Mock::given(path("/api/v9/users/@me/remote-auth/login"))
             .respond_with(
                 ResponseTemplate::new(200)
@@ -85,7 +88,7 @@ async fn qr_login_finishes_while_a_password_login_is_cancelled() {
             .mount(&rest)
             .await;
         session.finish("ticket-1").await;
-        let done = qr.next().await;
+        let done = next_event(&qr).await;
         password.cancel();
         done
     };
@@ -103,13 +106,15 @@ async fn qr_login_finishes_while_a_password_login_is_cancelled() {
 
 #[tokio::test]
 async fn a_new_login_works_after_one_was_cancelled_mid_fingerprint() {
-    let rest = MockServer::start().await;
+    let rest = MockServer::builder().start().await;
+    let arrived = Arc::new(Notify::new());
     Mock::given(path("/api/v9/experiments"))
-        .respond_with(
-            ResponseTemplate::new(200)
+        .respond_with(NotifyRespond {
+            arrived: arrived.clone(),
+            response: ResponseTemplate::new(200)
                 .set_body_json(json!({"fingerprint": "fp.slow"}))
                 .set_delay(Duration::from_secs(10)),
-        )
+        })
         .up_to_n_times(1)
         .mount(&rest)
         .await;
@@ -118,14 +123,22 @@ async fn a_new_login_works_after_one_was_cancelled_mid_fingerprint() {
         .mount(&rest)
         .await;
     mount_password_login(&rest, Duration::ZERO).await;
-    let gateway = RemoteAuthServer::start().await;
-    let client = support::client(&rest, &gateway);
+    let endpoints = Endpoints {
+        api: format!("{}/api/v9/", rest.uri()),
+        allow_plaintext: true,
+        ..Endpoints::default()
+    };
+    let client =
+        DiscordClient::with_endpoints(support::properties(), Arc::new(support::NoStore), endpoints)
+            .unwrap();
 
     let first = client.password_login();
     let (result, ()) = tokio::join!(
         first.submit("me@example.com", Secret::new("pw".to_owned())),
         async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::timeout(support::gateway::WAIT, arrived.notified())
+                .await
+                .expect("fingerprint request never arrived");
             first.cancel();
         }
     );

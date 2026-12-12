@@ -2,18 +2,14 @@
 // tests racing a thread-local subscriber can hide the logs this test checks.
 mod support;
 
-use std::sync::Arc;
-
 use akari_core::model::Snowflake;
-use akari_core::state::{StoreEvent, Subscription};
-use akari_core::{DiscordClient, EditError, Endpoints, MessageLoad, RequestError, Token};
+use akari_core::{EditError, MessageLoad, RequestError};
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
-use tokio::time::timeout;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::support::gateway::{Logs, WAIT, accept, handshake, send};
+use crate::support::gateway::Logs;
+use crate::support::online_account;
 
 const ME: u64 = 100_000_000_000_000_001;
 const GENERAL: u64 = 300_000_000_000_000_002;
@@ -27,31 +23,12 @@ const LIMITED: u64 = 400_000_000_000_000_077;
 const THROTTLED: u64 = 400_000_000_000_000_078;
 const REMOVED: u64 = 400_000_000_000_000_079;
 
-async fn until(subscription: &Subscription, wanted: fn(&StoreEvent) -> bool) {
-    timeout(WAIT, async {
-        while let Some(event) = subscription.next().await {
-            if wanted(&event) {
-                return;
-            }
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("the event never arrived"));
-}
-
 fn mine(id: u64, content: &str, edited: Option<&str>) -> Value {
-    json!({
-        "id": id.to_string(),
-        "type": 0,
-        "content": content,
-        "channel_id": GENERAL.to_string(),
-        "author": {"id": ME.to_string(), "username": "akari_tester", "global_name": null,
-                   "avatar": null, "discriminator": "0", "public_flags": 0},
-        "attachments": [], "embeds": [], "mentions": [], "mention_roles": [],
-        "pinned": false, "mention_everyone": false, "tts": false,
-        "timestamp": "2026-10-11T12:00:00.000000+00:00", "edited_timestamp": edited,
-        "flags": 0, "components": []
-    })
+    let mut message = support::message_json(id, GENERAL, content);
+    message["author"] = json!({"id": ME.to_string(), "username": "akari_tester", "global_name": null,
+                               "avatar": null, "discriminator": "0", "public_flags": 0});
+    message["edited_timestamp"] = edited.into();
+    message
 }
 
 async fn answer(server: &MockServer, verb: &str, message: u64, response: ResponseTemplate) {
@@ -64,9 +41,7 @@ async fn answer(server: &MockServer, verb: &str, message: u64, response: Respons
         .await;
 }
 
-fn refusal(status: u16, code: u32, message: &str) -> ResponseTemplate {
-    ResponseTemplate::new(status).set_body_json(json!({"code": code, "message": message}))
-}
+use crate::support::refusal;
 
 fn limited(code: Option<u32>, message: &str) -> ResponseTemplate {
     ResponseTemplate::new(429).set_body_json(
@@ -78,13 +53,7 @@ fn limited(code: Option<u32>, message: &str) -> ResponseTemplate {
 #[tokio::test]
 async fn the_edit_and_delete_logs_hold_ids_and_kinds_only() {
     let logs = Logs::capture();
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap_or_else(|err| panic!("bind failed: {err}"));
-    let address = listener
-        .local_addr()
-        .unwrap_or_else(|err| panic!("no address: {err}"));
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     let page: Vec<Value> = [
         BLOCKED, TAKEN, REFUSED, KEPT, FORBIDDEN, GONE, LIMITED, THROTTLED, REMOVED,
     ]
@@ -131,30 +100,12 @@ async fn the_edit_and_delete_logs_hold_ids_and_kinds_only() {
         limited(None, "leak-rate-limit"),
     )
     .await;
-    let endpoints = Endpoints {
-        gateway: format!("ws://{address}/"),
-        api: format!("{}/api/v9/", server.uri()),
-        allow_plaintext: true,
-        ..Endpoints::default()
-    };
-    let client =
-        DiscordClient::with_endpoints(support::properties(), Arc::new(support::NoStore), endpoints)
-            .unwrap_or_else(|err| panic!("client setup failed: {err}"));
-    let account = client
-        .account(
-            Token::new("edit-log-test-token.secret".to_owned()),
-            Snowflake::new(ME),
-        )
-        .unwrap_or_else(|err| panic!("{err}"));
-    let subscription = account.store().subscribe();
-    account.connect().unwrap_or_else(|err| panic!("{err}"));
-    let mut ws = accept(&listener).await;
-    handshake(&mut ws).await;
-    let mut ready: Value = serde_json::from_str(include_str!("fixtures/ready.json"))
-        .unwrap_or_else(|err| panic!("{err}"));
-    ready["d"]["resume_gateway_url"] = format!("ws://{address}/resume").into();
-    send(&mut ws, ready).await;
-    until(&subscription, |event| matches!(event, StoreEvent::Ready)).await;
+    let (account, _subscription, _ws) = online_account(
+        &format!("{}/api/v9/", server.uri()),
+        "edit-log-test-token.secret",
+        ME,
+    )
+    .await;
     account
         .load_messages(Snowflake::new(GENERAL), MessageLoad::Latest { limit: 50 })
         .await
