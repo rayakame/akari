@@ -29,6 +29,14 @@ The host passes a directory to `DiscordClient::with_cache` (FFI: the constructor
 with SQLite's `-wal` and `-shm` beside it (and a `-journal` if a file was ever left outside WAL
 mode).
 
+The files hold message text from DMs and private servers, so only their user may read them. On
+Unix systems the core takes the group's and others' permission bits away from the directory and
+from every file each time it opens one, which also covers caches written before; the owner's own
+bits stay as they are, so a directory the user made read-only stays read-only. The core creates
+the database itself with mode 0600 before SQLite opens it, so SQLite never creates it with the
+umask's mode, and SQLite gives its `-wal` and `-shm` files the database's mode. A file whose mode
+can't be changed is logged (`akari_core::cache`) and used anyway.
+
 | App | Directory |
 |---|---|
 | macOS | `Application Support/Akari/Cache` in the app's container, excluded from backups so message text doesn't spread into Time Machine or iCloud |

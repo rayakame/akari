@@ -89,8 +89,8 @@ pub struct DiscordClient {
 impl DiscordClient {
     /// A client for Discord's production service. The first client starts Akari's
     /// background runtime. Fails on platforms Discord has no desktop client for. With
-    /// `cache_directory`, each account's state is kept there in a file of its own; without
-    /// it nothing is written. With `image_directory`, each account's images are kept in a
+    /// `cache_directory`, each account's state is kept there in a file of its own, the
+    /// directory and files readable by the user only; without it nothing is written. With `image_directory`, each account's images are kept in a
     /// directory of its own there (a caches directory the system may purge); without it
     /// accounts have no images.
     #[uniffi::constructor(default(image_directory = None))]
