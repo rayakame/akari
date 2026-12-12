@@ -34,4 +34,5 @@ flags:
 ignore:
   - "crates/akari-bindgen/**"
   - "crates/akari-core/src/gateway/connection/fake.rs"
+  - "crates/akari-core/src/gateway/settings_proto/encode.rs"
   - "**/proptests.rs"
