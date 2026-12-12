@@ -15,7 +15,13 @@ final class EmojiTests {
         locale: Locale(identifier: "en_US"), timeZone: TimeZone(identifier: "Europe/Berlin")!,
         calendar: Calendar(identifier: .gregorian))
     let now = Date(timeIntervalSince1970: 1_800_000_000 - 300)
-    let window = TestWindow.make(size: NSSize(width: 600, height: 400))
+    let window: NSWindow
+    private let windowLifetime: WindowLifetime
+
+    init() {
+        window = TestWindow.make(size: NSSize(width: 600, height: 400))
+        windowLifetime = WindowLifetime(window)
+    }
 
     func text(_ content: String) -> NSAttributedString {
         let message = row(1, at: now, content: content).message
@@ -45,7 +51,7 @@ final class EmojiTests {
     }
 
     func emojiLayers(_ view: MessageTextView) -> [ImageLayerView] {
-        MessageMenuAreaTests.views(ImageLayerView.self, in: view.emojiOverlay)
+        descendantViews(ImageLayerView.self, in: view.emojiOverlay)
     }
 
     func lineFragment(_ view: MessageTextView, at character: Int) throws -> NSRect {

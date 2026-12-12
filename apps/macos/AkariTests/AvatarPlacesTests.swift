@@ -21,7 +21,7 @@ final class AvatarPlacesTests {
         windows.append(window)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
-        return MessageMenuAreaTests.views(ImageLayerView.self, in: host)
+        return descendantViews(ImageLayerView.self, in: host)
     }
 
     func ray(_ avatar: ImageKey = .avatar(2)) -> User {
@@ -87,10 +87,11 @@ final class AvatarPlacesTests {
         window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
-        let layers = MessageMenuAreaTests.views(ImageLayerView.self, in: host)
+        let layers = descendantViews(ImageLayerView.self, in: host)
         if settle {
             try await eventually { layers.allSatisfy { $0.imageLayer.contents != nil || $0.failed } }
-            try await Task.sleep(for: .milliseconds(30))
+            CATransaction.flush()
+            await nextMainTurns()
             host.layoutSubtreeIfNeeded()
         }
         let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -150,25 +151,19 @@ final class AvatarPlacesTests {
     func railClicks<Icon: View>(source: FakeImageSource, settle: Bool = true, @ViewBuilder icon: @escaping (Bool, Bool) -> Icon) async throws -> Int {
         var clicks = 0
         let cache = ImageCache(source: source)
-        let window = TestWindow.hide(
-            ThreadBrowserWindowsTests.KeyWindow(
-                contentRect: NSRect(origin: NSPoint(x: 100, y: 100), size: NSSize(width: 72, height: 60)), styleMask: [.titled],
-                backing: .buffered, defer: false))
-        window.isReleasedWhenClosed = false
-        window.animationBehavior = .none
-        windows.append(window)
         let host = NSHostingView(
             rootView: RailItem(selected: false, help: "Lab", icon: icon) { clicks += 1 }
                 .environment(\.imageCache, cache))
-        window.contentView = host
-        window.orderFrontRegardless()
-        defer { window.orderOut(nil) }
-        host.layoutSubtreeIfNeeded()
-        let layers = MessageMenuAreaTests.views(ImageLayerView.self, in: host)
+        let window = TestWindow.key(size: NSSize(width: 72, height: 60), content: host)
+        windows.append(window)
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        let layers = descendantViews(ImageLayerView.self, in: host)
         if settle {
             try await eventually { layers.allSatisfy { $0.imageLayer.contents != nil || $0.failed } }
         }
-        try settleEvents(in: window)
         let center = host.convert(NSPoint(x: host.bounds.midX, y: host.bounds.midY), to: nil)
         let event = { (type: NSEvent.EventType) in
             NSEvent.mouseEvent(
@@ -177,11 +172,16 @@ final class AvatarPlacesTests {
                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
         }
         try await Presses.one {
-            window.sendEvent(try #require(event(.leftMouseDown)))
-            try await Task.sleep(for: .milliseconds(30))
-            window.sendEvent(try #require(event(.leftMouseUp)))
+            try settleEvents(in: window)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(try #require(event(type)))
+                for _ in 0..<3 {
+                    pumpMainRunLoop()
+                    await Task.yield()
+                }
+            }
         }
-        try await Task.sleep(for: .milliseconds(100))
+        try await eventually { clicks > 0 }
         return clicks
     }
 
@@ -214,7 +214,6 @@ final class AvatarPlacesTests {
         let failed = try await serverIcon(
             GuildIcon(name: "Lab", icon: Self.labIcon, highlighted: false),
             source: FakeImageSource.failing())
-        try await Task.sleep(for: .milliseconds(50))
         #expect(!same(failed.center, failed.outside))
     }
 

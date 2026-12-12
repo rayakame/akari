@@ -185,7 +185,7 @@ struct ReplyJumpScrollTests {
         list.show(MessageTableState(rows: rows))
         #expect(list.controller.isPinnedToBottom)
 
-        try cell(300).replyLine.content.performClick(nil)
+        try cell(300).replyLine.content.click()
         #expect(actions.calls.last == "jump to target of 300")
         list.show(MessageTableState(rows: rows, messageJump: jump(to: 120, 1)))
 
@@ -201,7 +201,7 @@ struct ReplyJumpScrollTests {
         let reply = replyRow(300, by: author(3, "Kim"), at: list.noon + 300 * 120, to: 46, .notLoaded)
         list.show(MessageTableState(rows: list.page + [reply]))
 
-        try cell(300).spine.performClick(nil)
+        try cell(300).spine.click()
         #expect(actions.calls.last == "jump to target of 300")
         list.show(
             MessageTableState(
@@ -326,7 +326,7 @@ struct ReplyReturnBarTests {
 
         #expect(host.fittingSize == other.fittingSize)
         #expect(host.fittingSize.height == JumpBar.height + JumpBar.margin)
-        let areas = BrowserButtonTests().handAreas(in: JumpBar(.reply) {}, size: NSSize(width: 500, height: 40))
+        let areas = handAreas(in: JumpBar(.reply) {}, size: NSSize(width: 500, height: 40))
         #expect(areas.contains { $0.contains(NSPoint(x: 400, y: 18)) }, "\(areas)")
         #expect(!areas.contains { $0.contains(NSPoint(x: 60, y: 18)) }, "\(areas)")
     }
@@ -371,7 +371,7 @@ struct ReplyScreenTests {
         let session = screens.formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         let table = try await screens.shown(account.formattedStore.newest(of: channel), in: host)
         let reply = try cell(message(40), in: table)
         #expect(!reply.replyLine.isHidden)
@@ -379,7 +379,7 @@ struct ReplyScreenTests {
         #expect(reply.replyLine.content.shownText.string == "test 5")
         #expect(try offCenter(message(5), in: table) < -100, "the answered message is far above")
 
-        reply.replyLine.content.performClick(nil)
+        reply.replyLine.content.click()
 
         try await screens.waitUntil(host) { abs(try offCenter(message(5), in: table)) <= 0.5 }
         let list = try #require(session.messages)
@@ -395,13 +395,13 @@ struct ReplyScreenTests {
         let session = screens.formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         let table = try await screens.shown(account.formattedStore.newest(of: channel), in: host)
         let list = try #require(session.messages)
         list.composer.startReply(
             to: try #require(list.rows.first { $0.message.id == message(5) }), shift: false)
-        try await screens.waitUntil(host) { !screens.views(ReplyBarView.self, in: host).isEmpty }
-        let bar = try #require(screens.views(ReplyBarView.self, in: host).first)
+        try await screens.waitUntil(host) { !descendantViews(ReplyBarView.self, in: host).isEmpty }
+        let bar = try #require(descendantViews(ReplyBarView.self, in: host).first)
 
         bar.onJump()
 
@@ -417,7 +417,7 @@ struct ReplyScreenTests {
         let session = await screens.splitSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         try await screens.waitUntil(host) {
             screens.tables(in: host).count == 2
                 && screens.tables(in: host).allSatisfy { table in
@@ -439,7 +439,7 @@ struct ReplyScreenTests {
         }
         #expect(lines[0].1.width > lines[1].1.width, "the split is narrower")
 
-        lines[1].0.replyLine.content.performClick(nil)
+        lines[1].0.replyLine.content.click()
 
         let split = try #require(session.split)
         try await screens.waitUntil(host) { split.messageJump != nil }
@@ -453,14 +453,14 @@ struct ReplyScreenTests {
         let session = await screens.splitSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
-        try await screens.waitUntil(host) { screens.views(ComposerTextView.self, in: host).count == 2 }
+        defer { screens.close(window, session) }
+        try await screens.waitUntil(host) { descendantViews(ComposerTextView.self, in: host).count == 2 }
         let main = try #require(session.messages)
         let split = try #require(session.split)
         main.composer.startReply(to: try #require(main.rows.last), shift: false)
         split.composer.startReply(to: try #require(split.rows.last), shift: false)
-        try await screens.waitUntil(host) { screens.views(ReplyBarView.self, in: host).count == 2 }
-        let composers = screens.views(ComposerTextView.self, in: host).sorted {
+        try await screens.waitUntil(host) { descendantViews(ReplyBarView.self, in: host).count == 2 }
+        let composers = descendantViews(ComposerTextView.self, in: host).sorted {
             $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX
         }
 
@@ -495,12 +495,10 @@ struct ReplyWayBackScreenTests {
 
     // The bar's button: the one hand area of SwiftUI's over the list.
     func button(in host: NSView, over table: MessageTableView) throws -> NSRect {
-        func areas(_ view: NSView) -> [CursorArea.Area] {
-            ((view as? CursorArea.Area).map { [$0] } ?? []) + view.subviews.flatMap(areas)
-        }
         let scroll = try #require(table.enclosingScrollView)
         let list = scroll.convert(scroll.bounds, to: nil)
-        let found = areas(host).filter { $0.cursor == .pointingHand }.map { $0.convert($0.bounds, to: nil) }
+        let found = descendantViews(CursorArea.Area.self, in: host)
+            .filter { $0.cursor == .pointingHand }.map { $0.convert($0.bounds, to: nil) }
             .filter { list.contains(NSPoint(x: $0.midX, y: $0.midY)) && $0.height <= JumpBar.height }
         try #require(found.count == 1, "\(found)")
         return found[0]
@@ -525,7 +523,7 @@ struct ReplyWayBackScreenTests {
         let session = screens.formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         let table = try await screens.shown(account.formattedStore.newest(of: channel), in: host)
         let list = try #require(session.messages)
         try #require(!list.atPresent)
@@ -534,7 +532,7 @@ struct ReplyWayBackScreenTests {
         let index = try #require(controller.timeline.items.firstIndex { $0.id == .message(message(40)) })
         let reply = try #require(table.view(atColumn: 0, row: index, makeIfNecessary: true) as? MessageCell)
 
-        reply.replyLine.content.performClick(nil)
+        reply.replyLine.content.click()
 
         try await screens.waitUntil(host) { list.replyReturn == message(40) }
         #expect(list.messageJump?.messageId == message(5))
@@ -589,7 +587,7 @@ struct ReplyActionTests {
     func aClickStartsAReplyWithThePing() throws {
         try list.hover(target)
 
-        try #require(list.bar.button(.reply)).performClick(nil)
+        try #require(list.bar.button(.reply)).click()
 
         let reply = try #require(messages.composer.reply)
         #expect(reply.messageId.rawValue == target)
@@ -602,7 +600,7 @@ struct ReplyActionTests {
         list.shift = true
         try list.hover(target)
 
-        try #require(list.bar.button(.reply)).performClick(nil)
+        try #require(list.bar.button(.reply)).click()
 
         let reply = try #require(messages.composer.reply)
         #expect(!reply.mention && reply.showsToggle)

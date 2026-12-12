@@ -103,14 +103,14 @@ struct PostBarTests {
         #expect(cell.follow.symbol == "bell.fill")
         #expect(cell.follow.toolTip == "Add this post to your channel list and receive notifications about it.")
 
-        cell.follow.performClick(nil)
+        cell.follow.click()
         #expect(actions.calls.last == "follow true")
 
         list.show(state(2, bar: bar(following: true)))
         cell = try barCell()
         #expect(cell.follow.label == "Following")
         #expect(cell.follow.symbol == "checkmark")
-        cell.follow.performClick(nil)
+        cell.follow.click()
         #expect(actions.calls.last == "follow false")
     }
 
@@ -127,24 +127,23 @@ struct PostBarTests {
         list.controller.actions = actions
         list.show(state(2, bar: bar()))
         let cell = try barCell()
-        let gate = AsyncStream<Void>.makeStream()
+        let gate = Gate()
+        defer { gate.fire() }
         var waited: [Duration] = []
         cell.wait = { duration in
             waited.append(duration)
-            for await _ in gate.stream { break }
+            await gate.wait()
         }
         #expect(cell.copy.label.isEmpty)
         #expect(cell.copy.toolTip == "Copy Link")
 
-        cell.copy.performClick(nil)
+        cell.copy.click()
 
         #expect(actions.calls.last == "copy link")
         #expect(cell.copy.label == "Copied")
         #expect(cell.copy.symbol == "checkmark")
-        gate.continuation.yield()
-        for _ in 0..<100 where cell.copy.label == "Copied" {
-            await Task.yield()
-        }
+        gate.fire()
+        try await waitUntil("Copied label reset") { cell.copy.label.isEmpty }
         #expect(cell.copy.label.isEmpty)
         #expect(cell.copy.symbol == "link")
         #expect(waited == [.seconds(2)])
@@ -223,7 +222,7 @@ struct PostBarTests {
         list.show(state(2, bar: bar()))
         let cell = try barCell()
         cell.wait = { _ in try await Task.sleep(for: .seconds(60)) }
-        cell.copy.performClick(nil)
+        cell.copy.click()
 
         cell.prepareForReuse()
         cell.show(bar(following: true), hasReplies: true)

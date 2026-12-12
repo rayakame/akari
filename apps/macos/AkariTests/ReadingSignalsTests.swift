@@ -7,7 +7,8 @@ import Testing
 @MainActor
 final class ReadingSignalsTests {
     let session: SessionModel
-    let window = TestWindow.make(size: NSSize(width: 400, height: 300))
+    let window: NSWindow
+    private let windowLifetime: WindowLifetime
     let center = NotificationCenter()
     let workspace = NotificationCenter()
     var active = true
@@ -16,10 +17,13 @@ final class ReadingSignalsTests {
     var reducesMotion = false
 
     init() {
-        session = SessionModel(
+        window = TestWindow.make(size: NSSize(width: 400, height: 300))
+        let session = SessionModel(
             userId: UserId(rawValue: 1), account: CrowdedAccount(),
             memory: AccountMemory(defaults: MemoryDefaults())
         ) { _ in }
+        self.session = session
+        windowLifetime = WindowLifetime(window) { [session] in session.close() }
         session.start()
         session.open(.guild(CrowdedStore.guildIds[0]))
     }
@@ -55,11 +59,8 @@ final class ReadingSignalsTests {
     }
 
     func keyDown(in window: NSWindow) throws -> NSEvent {
-        try #require(
-            NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                windowNumber: window.windowNumber, context: nil, characters: "a",
-                charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+        let event = AkariTests.keyDown("a", keyCode: 0, windowNumber: window.windowNumber)
+        return try #require(event)
     }
 
     // A right click: a left one would make the window key and bring it on screen.
@@ -109,16 +110,12 @@ final class ReadingSignalsTests {
         let channel = try #require(session.messages?.channelId)
         leaveAndComeBack()
         let other = TestWindow.make(size: NSSize(width: 200, height: 100))
+        defer { other.close() }
 
         signals.handle(try click(in: other))
         #expect(session.reading.isEmpty)
 
-        let key = try #require(
-            NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                windowNumber: window.windowNumber, context: nil, characters: "a",
-                charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
-        signals.handle(key)
+        signals.handle(try keyDown(in: window))
         #expect(session.reading == [channel])
     }
 
@@ -174,6 +171,7 @@ final class ReadingSignalsTests {
         #expect(signals.isMonitoring)
         let channel = try #require(session.messages?.channelId)
         let other = TestWindow.make(size: NSSize(width: 200, height: 100))
+        defer { other.close() }
 
         leaveAndComeBack()
         NSApp.sendEvent(try rightClick(in: other))
@@ -266,6 +264,12 @@ struct ReadingBesideTheBrowserTests {
     func aPanelAttachedAboveTheWindowIsOfItsFamily() {
         let (window, shield, panel) = windows()
         let other = TestWindow.make(size: NSSize(width: 50, height: 50))
+        defer {
+            panel.close()
+            shield.close()
+            window.close()
+            other.close()
+        }
 
         #expect(panel.isFamily(of: window) && shield.isFamily(of: window) && window.isFamily(of: window))
         #expect(!other.isFamily(of: window) && !window.isFamily(of: panel))
@@ -275,19 +279,28 @@ struct ReadingBesideTheBrowserTests {
     @Test
     func thePanelsKeyAndClicksAreTheWindows() throws {
         let tests = ReadingSignalsTests()
-        let (window, _, panel) = windows()
+        let (window, shield, panel) = windows()
+        defer {
+            panel.close()
+            shield.close()
+            window.close()
+        }
         let center = NotificationCenter()
-        var (active, key) = (true, true)
+        final class WindowState {
+            var active = true
+            var key = true
+        }
+        let state = WindowState()
         let signals = ReadingSignals(
             session: tests.session, window: window, center: center, workspace: NotificationCenter(),
-            isActive: { active }, isKey: { _ in key }, isVisible: { _ in true })
+            isActive: { state.active }, isKey: { _ in state.key }, isVisible: { _ in true })
         let channel = try #require(tests.session.messages?.channelId)
 
-        (active, key) = (false, false)
+        (state.active, state.key) = (false, false)
         center.post(name: NSApplication.didResignActiveNotification, object: nil)
         center.post(name: NSWindow.didResignKeyNotification, object: window)
         #expect(tests.session.reading.isEmpty)
-        (active, key) = (true, true)
+        (state.active, state.key) = (true, true)
         center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
         center.post(name: NSWindow.didBecomeKeyNotification, object: panel)
         #expect(tests.session.reading.isEmpty, "not before a click or a key")

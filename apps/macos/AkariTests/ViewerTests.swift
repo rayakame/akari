@@ -24,6 +24,8 @@ nonisolated final class ViewerAccount: Account, @unchecked Sendable {
         fatalError("a fake has no Rust object")
     }
 
+    override func close() {}
+
     override func originalUrl(key: ImageKey) async throws -> String {
         if let gate = linkGate.withLock({ $0 }) {
             await gate.wait()
@@ -77,48 +79,30 @@ nonisolated final class WrittenSave: PendingSave, @unchecked Sendable {
 // pointer, keys, the strip, the top bar and its actions; nothing it asked outlives it.
 @MainActor @Suite(.timeLimit(.minutes(1)))
 final class ViewerTests {
-    final class KeyWindow: OutOfSightWindow {
-        override var isKeyWindow: Bool { true }
-        override var canBecomeKey: Bool { true }
-    }
+    typealias KeyWindow = KeyOutOfSightWindow
 
     let window: KeyWindow
+    private let windowLifetime: WindowLifetime
     let account = ViewerAccount()
     let source = FakeImageSource.stalling()
     let cache: ImageCache
     let viewer = MediaViewer()
     let notifications = NotificationCenter()
-    let pasteboard = NSPasteboard(name: NSPasteboard.Name("akari.viewer.tests.\(UUID().uuidString)"))
+    let board = PrivatePasteboard()
+    var pasteboard: NSPasteboard { board.pasteboard }
     var opened: [URL] = []
     var keyed: [NSWindow] = []
 
     init() {
-        window = TestWindow.hide(
-            KeyWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800), styleMask: [.titled],
-                backing: .buffered, defer: false))
-        window.isReleasedWhenClosed = false
-        window.animationBehavior = .none
-        window.contentView = NSView()
-        window.orderFrontRegardless()
+        window = TestWindow.key(size: NSSize(width: 1280, height: 800), content: NSView())
         cache = ImageCache(source: source)
+        let viewer = self.viewer
+        windowLifetime = WindowLifetime(window) { [viewer] in viewer.close() }
         viewer.pasteboard = pasteboard
         viewer.reducesMotion = { true }
         viewer.focus = WindowFocus(
             makeKey: { [weak self] in self?.keyed.append($0) }, notifications: notifications)
         viewer.openURL = { [weak self] in self?.opened.append($0) }
-    }
-
-    deinit {
-        nonisolated(unsafe) let window = window
-        nonisolated(unsafe) let viewer = viewer
-        DispatchQueue.main.async {
-            MainActor.assumeIsolated {
-                viewer.close()
-                window.contentView = nil
-                window.close()
-            }
-        }
     }
 
     func item(_ raw: UInt64, _ name: String = "a.png", kind: AttachmentKind = .image, width: UInt32 = 4000, height: UInt32 = 3000)
@@ -152,12 +136,7 @@ final class ViewerTests {
 
     func key(_ code: UInt16, _ characters: String) throws {
         let panel = try #require(viewer.panel)
-        panel.sendEvent(
-            try #require(
-                NSEvent.keyEvent(
-                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                    windowNumber: panel.windowNumber, context: nil, characters: characters,
-                    charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)))
+        panel.sendEvent(try #require(keyDown(characters, keyCode: code, windowNumber: panel.windowNumber)))
     }
 
     /// A press and release at `point` (the viewer's top-left coordinates), handed to what's hit.
@@ -412,10 +391,10 @@ final class ViewerTests {
         _ = try open([first])
         let browser = try #require(try view().topBar.buttons.first { $0.label == "Open in Browser" })
 
-        browser.performClick(nil)
+        browser.click()
         viewer.close()
         gate.fire()
-        try await Task.sleep(for: .milliseconds(100))
+        await quiet(for: .milliseconds(100))
 
         #expect(opened.isEmpty)
     }
@@ -465,7 +444,7 @@ final class ViewerTests {
 
         #expect(strip.items.count == 3)
         #expect(strip.items.map(\.dimmed) == [false, true, true])
-        strip.items[2].performClick(nil)
+        strip.items[2].click()
         #expect(model.index == 2)
         #expect(strip.items.map(\.dimmed) == [true, true, false])
         #expect(strip.items[2].accessibilityLabel() == "Item 3 of 3 (current)")
@@ -482,6 +461,7 @@ final class ViewerTests {
         let first = item(1)
         account.links.withLock { $0[first.key] = "https://cdn.discordapp.com/attachments/10/1/a.png" }
         let destination = FileManager.default.temporaryDirectory.appendingPathComponent("viewer-save-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: destination) }
         viewer.chooseSaveURL = { _ in destination }
         _ = try open([first])
         let actions = try view().actions
@@ -494,7 +474,6 @@ final class ViewerTests {
         #expect(account.saves.withLock { $0.map(\.1) } == [destination.path])
         await actions.copyImage()
         #expect(pasteboard.canReadObject(forClasses: [NSImage.self]))
-        try? FileManager.default.removeItem(at: destination)
     }
 
     // Save asks where with the system's save panel over the viewer: a sandboxed app gets it only
@@ -506,9 +485,7 @@ final class ViewerTests {
         let actions = try view().actions
         let saving = Task { await actions.save() }
 
-        for _ in 0..<100 where panel.attachedSheet == nil {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { panel.attachedSheet != nil }
         let sheet = try #require(panel.attachedSheet as? NSSavePanel, "the save panel")
         #expect(sheet.nameFieldStringValue == "photo.png")
         panel.endSheet(sheet, returnCode: .cancel)
@@ -579,13 +556,13 @@ final class ViewerTests {
         #expect(chrome.allSatisfy { !$0.isHidden })
 
         let zoom = try #require(view.topBar.buttons.first)
-        zoom.performClick(nil)
+        zoom.click()
         #expect(view.stage.zoomed)
         #expect(view.stage.offset == .zero, "around the middle")
         #expect(!view.topBar.actionBar.isHidden)
         #expect(view.topBar.author.isHidden)
         #expect(zoom.label == "Zoom Out")
-        zoom.performClick(nil)
+        zoom.click()
         #expect(!view.stage.zoomed)
         #expect(zoom.label == "Zoom In")
     }
@@ -821,7 +798,7 @@ final class ViewerTests {
 
         try click(at: NSPoint(x: view.stage.mediaFrame.midX, y: view.stage.mediaFrame.midY))
         try await eventually { failing.requests.withLock { $0.contains { CGFloat($0.width) > fitted } } }
-        try await Task.sleep(for: .milliseconds(100))
+        await quiet(for: .milliseconds(100))
         #expect(picture.hasImage)
         #expect(!picture.failed)
 
@@ -951,7 +928,7 @@ final class ViewerTests {
 
         func clickOpenInBrowser() throws {
             let browser = try #require(try view().topBar.buttons.first { $0.label == "Open in Browser" })
-            browser.performClick(nil)
+            browser.click()
         }
 
         try clickOpenInBrowser()

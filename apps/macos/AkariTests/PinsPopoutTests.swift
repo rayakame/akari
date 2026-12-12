@@ -223,29 +223,9 @@ final class PinsPopoutTests {
             width: width, height: frame.height + 2 * PinsLayout.messageInset + 2 - PinsLayout.rowTop)
     }
 
-    private func pumpRunLoop() {
-        RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.002))
-    }
-
     // SwiftUI takes a press and its release over a few run loop turns.
     func click(_ rect: NSRect, in view: ShownView) async throws {
-        try settleEvents(in: view.window)
-        let location = view.host.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
-        try await Presses.one {
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                view.window.sendEvent(
-                    try #require(
-                        NSEvent.mouseEvent(
-                            with: type, location: location, modifierFlags: [],
-                            timestamp: ProcessInfo.processInfo.systemUptime,
-                            windowNumber: view.window.windowNumber, context: nil, eventNumber: 0,
-                            clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)))
-                for _ in 0..<3 {
-                    pumpRunLoop()
-                    await Task.yield()
-                }
-            }
-        }
+        try await view.click(at: NSPoint(x: rect.midX, y: rect.midY))
     }
 
     // Each test closes what it opened, as the app does: a list or a spinner left in a window keeps
@@ -261,15 +241,8 @@ final class PinsPopoutTests {
         _ what: String = "", _ condition: () throws -> Bool,
         sourceLocation: SourceLocation = #_sourceLocation
     ) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while ContinuousClock.now < deadline {
-            shown?.host.layoutSubtreeIfNeeded()
-            if try condition() {
-                return
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        Issue.record("not within 5 s: \(what)", sourceLocation: sourceLocation)
+        try await AkariTests.waitUntil(
+            what, layingOut: shown?.host, condition, sourceLocation: sourceLocation)
     }
 
     @Test
@@ -647,7 +620,8 @@ final class PinsPopoutTests {
             PinnedPreview(row: initial, now: sameDay).environment(\.imageCache, cache1)
                 .frame(width: size.width, height: size.height))
         view.host.layoutSubtreeIfNeeded()
-        #expect(try #require(previews(in: view).first) === preview)
+        let first = try #require(previews(in: view).first)
+        #expect(first === preview)
         #expect(preview.cell.images == nil)
         #expect(visibleLabels().contains(expectedDayAfter))
 
@@ -832,29 +806,28 @@ struct PinsButtonTests {
 
     // At a fixed scale, as a screen of either kind draws it.
     func drawn(unread: Bool, scale: CGFloat) throws -> NSBitmapImageRep {
-        let window = ScaledWindow.make(scale: scale)
-        window.appearance = NSAppearance(named: .darkAqua)
-        let host = NSHostingView(
-            rootView: PinsButton(selected: false, unread: unread) {}
-                .frame(width: 48, height: 48)
-                .background(Color(nsColor: Palette.chat))
-                .ignoresSafeArea())
-        window.setContentSize(NSSize(width: 48, height: 48))
-        window.contentView = host
-        host.layoutSubtreeIfNeeded()
-        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: rep)
-        return rep
+        try ScaledWindow.with(scale: scale, size: NSSize(width: 48, height: 48)) { window in
+            let host = NSHostingView(
+                rootView: PinsButton(selected: false, unread: unread) {}
+                    .frame(width: 48, height: 48)
+                    .background(Color(nsColor: Palette.chat))
+                    .ignoresSafeArea())
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            return rep
+        }
     }
 
     // The ring is the header's color between the dot and the pin, also where it covers the pin:
     // every pixel wholly inside the ring's band, whatever the scale.
     @Test(arguments: [1, 2] as [CGFloat])
     func theDotsRingCoversThePin(scale: CGFloat) throws {
-        let plain = try drawn(unread: false, scale: scale)
-        let dot = try drawn(unread: true, scale: scale)
-        let brightness = { (rep: NSBitmapImageRep, x: Int, y: Int) in
-            rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)?.brightnessComponent ?? 0
+        let plain = Rendered(rep: try drawn(unread: false, scale: scale), scale: scale)
+        let dot = Rendered(rep: try drawn(unread: true, scale: scale), scale: scale)
+        let brightness = { (rendered: Rendered, x: Int, y: Int) in
+            rendered.pixel(x, y)?.brightnessComponent ?? 0
         }
         let header = brightness(plain, Int(4 * scale), Int(4 * scale))
         let middle = 34 + PinsButton.dotRing + 1 - PinsButton.dotRing - PinsButton.dot / 2

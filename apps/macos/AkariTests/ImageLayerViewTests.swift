@@ -11,7 +11,13 @@ import os
 @MainActor @Suite(.timeLimit(.minutes(1)))
 final class ImageLayerViewTests {
     let images = TestImages()
-    let window = TestWindow.make(size: NSSize(width: 300, height: 200))
+    let window: NSWindow
+    private let windowLifetime: WindowLifetime
+
+    init() {
+        window = TestWindow.make(size: NSSize(width: 300, height: 200))
+        windowLifetime = WindowLifetime(window)
+    }
 
     var scale: CGFloat { window.backingScaleFactor }
 
@@ -104,14 +110,16 @@ final class ImageLayerViewTests {
             }
             return ImageFile(path: png.path, width: 80, height: 80, animated: false, fromDisk: false)
         }
-        let view = shown(ImageCache(source: source), size: 80 / scale)
+        let cache = ImageCache(source: source)
+        let view = shown(cache, size: 80 / scale)
         view.show(ImageLayerView.Content(key: .avatar(1)))
         view.layoutSubtreeIfNeeded()
         try await eventually { view.hasImage }
 
         view.setFrameSize(NSSize(width: 200, height: 200))
         try await eventually { source.count == 2 }
-        try await Task.sleep(for: .milliseconds(100))
+        try await eventually { cache.inflightCount == 0 }
+        await nextMainTurns(3)
 
         #expect(view.hasImage)
         #expect(!view.failed)
@@ -205,6 +213,7 @@ final class ImageLayerViewTests {
         let first = Gate()
         let second = Gate()
         let asks = OSAllocatedUnfairLock(initialState: 0)
+        let answered = OSAllocatedUnfairLock(initialState: 0)
         let still = try images.png("still", pixels: 80)
         let animated = images.animated
         let source = FakeImageSource { request in
@@ -215,6 +224,7 @@ final class ImageLayerViewTests {
                 count += 1
                 return count
             }
+            defer { answered.withLock { $0 += 1 } }
             if ask == 1 {
                 await first.wait()
                 throw ImageError.Unavailable
@@ -231,10 +241,13 @@ final class ImageLayerViewTests {
         view.animates = true
         try await eventually { asks.withLock { $0 } == 2 }
         first.fire()
-        try await Task.sleep(for: .milliseconds(50))
+        try await eventually { answered.withLock { $0 } == 1 }
+        await quiet(for: .milliseconds(50))
         view.animates = false
         second.fire()
-        try await Task.sleep(for: .milliseconds(100))
+        try await eventually { answered.withLock { $0 } == 2 }
+        // The animation decodes off the main actor before a player could start.
+        await quiet(for: .milliseconds(100))
 
         #expect(view.player == nil)
     }
@@ -276,6 +289,12 @@ final class ImageLayerViewTests {
         let cache = ImageCache(source: source)
         let one = ScaledWindow.make(scale: 1)
         let two = ScaledWindow.make(scale: 2)
+        defer {
+            one.contentView = nil
+            one.close()
+            two.contentView = nil
+            two.close()
+        }
         let view = ImageLayerView()
         view.images = cache
         view.frame = NSRect(x: 10, y: 10, width: 40, height: 40)
@@ -380,9 +399,10 @@ final class ImageLayerViewTests {
         try await eventually { source.count == 1 }
         view.show(ImageLayerView.Content(key: .avatar(2)))
 
-        try await eventually { source.cancelled.withLock { $0 } == 1 }
+        try await eventually { source.cancelled.withLock { $0 } == 1 && source.count == 2 }
         #expect(source.count == 2)
         view.show(ImageLayerView.Content(key: .avatar(2)))
+        await nextMainTurns(3)
         #expect(source.count == 2, "the same content asks nothing more")
     }
 
@@ -503,16 +523,16 @@ final class ImageLayerViewTests {
         try await eventually { view.imageLayer.contents != nil }
         let shown = view.imageLayer.image
 
-        let lines = try await imageLog {
+        let refused = "animation avatar (user 1) not started, the still stays: over the size cap"
+        let lines = try await imageLog(until: { $0.contains(refused) }) {
             view.animates = true
             try await eventually { source.count == 2 }
-            try await Task.sleep(for: .milliseconds(50))
         }
 
         #expect(view.player == nil)
         #expect(view.imageLayer.image === shown)
         // The log is the app's: other suites' lines may land in it too.
-        #expect(lines.contains("animation avatar (user 1) not started, the still stays: over the size cap"))
+        #expect(lines.contains(refused))
     }
 
     @Test
@@ -523,7 +543,7 @@ final class ImageLayerViewTests {
 
         view.animates = true
         try await eventually { source.count == 1 }
-        try await Task.sleep(for: .milliseconds(50))
+        await quiet(for: .milliseconds(50))
 
         #expect(view.player == nil)
         #expect(source.count == 1)
@@ -541,6 +561,20 @@ final class ScaledWindow: OutOfSightWindow {
                 backing: .buffered, defer: false))
         window.scale = scale
         return window
+    }
+
+    static func with<T>(
+        scale: CGFloat, size: NSSize, appearance: NSAppearance.Name? = .darkAqua,
+        _ body: (ScaledWindow) throws -> T
+    ) rethrows -> T {
+        let window = make(scale: scale)
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        window.appearance = appearance.flatMap { NSAppearance(named: $0) }
+        window.setContentSize(size)
+        return try body(window)
     }
 
     override var backingScaleFactor: CGFloat { scale }

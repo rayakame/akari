@@ -9,6 +9,7 @@ import Testing
 final class MessageListFixture {
     let controller: MessageTableController
     let window: NSWindow
+    private let windowLifetime: WindowLifetime
     let actions = MessageTableTests.RecordingActions()
     let noon = berlinTime(2026, 10, 10, 12, 0)
     private(set) var state = MessageTableState(rows: [])
@@ -21,6 +22,7 @@ final class MessageListFixture {
             calendar: { berlin }, now: { berlinTime(2026, 10, 10, 15, 0) }, pointer: { nil },
             build: build)
         window = TestWindow.make(size: NSSize(width: width, height: height), style: [.titled, .resizable])
+        windowLifetime = WindowLifetime(window)
         window.contentView = controller.scrollView
         controller.actions = actions
         window.layoutIfNeeded()

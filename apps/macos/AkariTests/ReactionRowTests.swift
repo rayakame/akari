@@ -156,8 +156,8 @@ struct ReactionRowViewTests {
         row.onPill = { clicked.append("\($0.name)\($0.mine ? " mine" : "")") }
         row.onAdd = { added.append($0) }
 
-        row.pills[1].performClick(nil)
-        row.add.performClick(nil)
+        row.pills[1].click()
+        row.add.click()
 
         #expect(clicked == [":tada: mine"])
         #expect(added.first === row.add)
@@ -388,6 +388,10 @@ struct ReactionRowViewTests {
     @Test(arguments: [NSAppearance.Name.darkAqua, .aqua])
     func aPressedPillHasThePressedLookUntilItIsReleased(_ name: NSAppearance.Name) throws {
         let window = TestWindow.make(size: NSSize(width: 400, height: 40))
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         window.appearance = NSAppearance(named: name)
         let row = view(reactions(pill("👍")))
         window.contentView?.addSubview(row)
@@ -396,6 +400,7 @@ struct ReactionRowViewTests {
         row.onPill = { _ in pressed = drawn(thumbs) }
         let inside = thumbs.convert(NSPoint(x: 10, y: 10), to: nil)
 
+        try settleEvents(in: window)
         NSApp.postEvent(try mouse(.leftMouseUp, at: inside, in: window), atStart: false)
         thumbs.mouseDown(with: try mouse(.leftMouseDown, at: inside, in: window))
 
@@ -409,6 +414,10 @@ struct ReactionRowViewTests {
     @Test
     func aPillThatOnlyShowsTakesNoPress() throws {
         let window = TestWindow.make(size: NSSize(width: 400, height: 40))
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         let row = view(reactions(pill("👍"), toggles: false))
         window.contentView?.addSubview(row)
         let thumbs = row.pills[0]
@@ -621,9 +630,19 @@ struct ReactionRowViewTests {
         EmojiGlyphView.draw(
             emoji, in: NSRect(x: 4, y: 4, width: 20, height: 20), context: context, flipped: true)
         var (left, right, top, bottom) = (side, -1, side, -1)
-        for y in 0..<side {
-            for x in 0..<side where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.02 {
-                (left, right, top, bottom) = (min(left, x), max(right, x), min(top, y), max(bottom, y))
+        if let data = rep.bitmapData, rep.samplesPerPixel == 4, rep.bitsPerPixel == 32 {
+            let bpr = rep.bytesPerRow
+            for y in 0..<side {
+                let row = y * bpr
+                for x in 0..<side where data[row + x * 4 + 3] > 5 {
+                    (left, right, top, bottom) = (min(left, x), max(right, x), min(top, y), max(bottom, y))
+                }
+            }
+        } else {
+            for y in 0..<side {
+                for x in 0..<side where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.02 {
+                    (left, right, top, bottom) = (min(left, x), max(right, x), min(top, y), max(bottom, y))
+                }
             }
         }
         try #require(right >= left && bottom >= top, "nothing drawn")
@@ -675,9 +694,19 @@ struct ReactionRowViewTests {
         EmojiGlyphView.draw("😀", in: NSRect(x: 0, y: 0, width: 20, height: 20), context: context, flipped: true)
 
         var (left, right, top, bottom) = (side, -1, side, -1)
-        for y in 0..<side {
-            for x in 0..<side where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.2 {
-                (left, right, top, bottom) = (min(left, x), max(right, x), min(top, y), max(bottom, y))
+        if let data = rep.bitmapData, rep.samplesPerPixel == 4, rep.bitsPerPixel == 32 {
+            let bpr = rep.bytesPerRow
+            for y in 0..<side {
+                let row = y * bpr
+                for x in 0..<side where data[row + x * 4 + 3] > 51 {
+                    (left, right, top, bottom) = (min(left, x), max(right, x), min(top, y), max(bottom, y))
+                }
+            }
+        } else {
+            for y in 0..<side {
+                for x in 0..<side where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.2 {
+                    (left, right, top, bottom) = (min(left, x), max(right, x), min(top, y), max(bottom, y))
+                }
             }
         }
         #expect(left <= 2 && right >= side - 3, "the face is as wide as the box: \(left)…\(right)")
@@ -704,13 +733,26 @@ struct ReactionRowViewTests {
         rep.size = NSSize(width: 20, height: 20)
         glyph.cacheDisplay(in: glyph.bounds, to: rep)
 
+        let rendered = Rendered(rep: rep, scale: 2)
         var brightnesses: [CGFloat] = []
-        for y in 0..<side {
-            for x in 0..<side {
-                if let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
-                    color.alphaComponent > 0.5
-                {
-                    brightnesses.append(color.brightnessComponent)
+        if let data = rep.bitmapData, rep.samplesPerPixel == 4, rep.bitsPerPixel == 32 {
+            let bpr = rep.bytesPerRow
+            for y in 0..<side {
+                let row = y * bpr
+                for x in 0..<side where data[row + x * 4 + 3] > 127 {
+                    if let color = rendered.color(CGFloat(x) / 2, CGFloat(y) / 2) {
+                        brightnesses.append(color.brightnessComponent)
+                    }
+                }
+            }
+        } else {
+            for y in 0..<side {
+                for x in 0..<side {
+                    if let color = rendered.color(CGFloat(x) / 2, CGFloat(y) / 2),
+                        color.alphaComponent > 0.5
+                    {
+                        brightnesses.append(color.brightnessComponent)
+                    }
                 }
             }
         }

@@ -27,10 +27,7 @@ struct StarterJumpTests {
     }
 
     func shownJumps() -> [StarterJumpButton] {
-        func jumps(in view: NSView) -> [StarterJumpButton] {
-            ((view as? StarterJumpButton).map { [$0] } ?? []) + view.subviews.flatMap { jumps(in: $0) }
-        }
-        return jumps(in: list.table).filter { !$0.isHiddenOrHasHiddenAncestor }
+        descendantViews(StarterJumpButton.self, in: list.table).filter { !$0.isHiddenOrHasHiddenAncestor }
     }
 
     func label(_ text: String, in view: NSView) -> NSTextField? {
@@ -126,7 +123,7 @@ struct StarterJumpTests {
         try list.hover(31)
         list.actions.calls = []
 
-        try #require(shownJumps().first).performClick(nil)
+        try #require(shownJumps().first).click()
 
         #expect(list.actions.calls == ["jump to original of 31"])
     }
@@ -167,7 +164,7 @@ struct StarterJumpScreenTests {
         let session = await screens.splitSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         try await screens.waitUntil(host) {
             let tables = screens.tables(in: host)
             return tables.count == 2 && (try? self.cell(starter, in: tables[1])) != nil
@@ -181,7 +178,7 @@ struct StarterJumpScreenTests {
         starterCell.isHovered = true
         let jump = try #require(starterCell.jump)
         #expect(!jump.isHidden)
-        jump.performClick(nil)
+        jump.click()
 
         try await screens.waitUntil(host) { abs(try offCenter(original, in: parent)) <= 0.5 }
         #expect(session.messages?.messageJump?.messageId == original)

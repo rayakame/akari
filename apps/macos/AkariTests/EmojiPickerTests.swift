@@ -11,8 +11,13 @@ struct ChildWindowsViewTests {
     func aPanelHoldsAnAppKitViewOverItsShieldAndGoesWithTearDown() throws {
         let window = TestWindow.make(size: NSSize(width: 600, height: 400))
         let windows = ChildWindows(keyable: true)
+        defer {
+            windows.tearDown(refocus: false)
+            window.close()
+        }
         var keyed: [NSWindow] = []
-        windows.focus = WindowFocus(makeKey: { keyed.append($0) }, keyWindow: { keyed.last })
+        windows.focus = WindowFocus(
+            makeKey: { keyed.append($0) }, keyWindow: { keyed.last }, notifications: NotificationCenter())
         let view = NSView()
         let frame = NSRect(x: window.frame.minX + 20, y: window.frame.minY + 20, width: 200, height: 100)
 
@@ -35,7 +40,6 @@ struct ChildWindowsViewTests {
         windows.tearDown(refocus: false)
         #expect(windows.panel == nil)
         #expect(window.childWindows?.isEmpty != false)
-        window.close()
     }
 
     @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
@@ -43,14 +47,16 @@ struct ChildWindowsViewTests {
         let window = TestWindow.make(size: NSSize(width: 600, height: 400))
         window.appearance = NSAppearance(named: name)
         let windows = ChildWindows(keyable: true)
-        windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil })
+        defer {
+            windows.tearDown(refocus: false)
+            window.close()
+        }
+        windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil }, notifications: NotificationCenter())
         let frame = NSRect(x: window.frame.minX + 20, y: window.frame.minY + 20, width: 200, height: 100)
 
         windows.show(NSView(), at: frame, in: window, dimmed: false)
 
         #expect(windows.panel?.effectiveAppearance.name == name)
-        windows.tearDown(refocus: false)
-        window.close()
     }
 
     @Test
@@ -58,7 +64,12 @@ struct ChildWindowsViewTests {
         let first = TestWindow.make(size: NSSize(width: 600, height: 400))
         let second = TestWindow.make(size: NSSize(width: 600, height: 400), at: NSPoint(x: 700, y: 0))
         let windows = ChildWindows(keyable: true)
-        windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil })
+        defer {
+            windows.tearDown(refocus: false)
+            first.close()
+            second.close()
+        }
+        windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil }, notifications: NotificationCenter())
         let view = NSView()
         let frame = NSRect(x: first.frame.minX + 20, y: first.frame.minY + 20, width: 200, height: 100)
         windows.show(view, at: frame, in: first, dimmed: false)
@@ -70,9 +81,6 @@ struct ChildWindowsViewTests {
         #expect(first.childWindows?.isEmpty != false)
         #expect(windows.shield?.frame == second.frame)
         #expect(second.childWindows?.contains { $0 === windows.shield } == true)
-        windows.tearDown(refocus: false)
-        first.close()
-        second.close()
     }
 }
 
@@ -81,20 +89,13 @@ struct ChildWindowsViewTests {
 @MainActor
 final class PickerHarness {
     static let faces = ["😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "🙃", "😉"]
+    static let faceEmojis = faces.map(pickerEmoji)
 
-    let account = ReactionsAccount([], people: [:])
-    let reactions: ReactionsModel
-    let model: EmojiPickerModel
-    let view: EmojiPickerView
-    let window: NSWindow
-    let notifications = NotificationCenter()
-    /// Another window a test keeps alive with the picker.
-    var extra: NSWindow?
-
-    init(
+    static func makeModel(
         found: [String: [PickerEmoji]] = [:], icons: [GuildId: ImageKey] = [:], tone: SkinTone = .default
-    ) throws {
-        let faces = Self.faces.map(pickerEmoji)
+    ) throws -> (account: ReactionsAccount, reactions: ReactionsModel, model: EmojiPickerModel) {
+        let account = ReactionsAccount([], people: [:])
+        let faces = Self.faceEmojis
         account.reactionsStore.picker.withLock { picker in
             picker.tone = tone
             picker.recent = faces
@@ -115,16 +116,47 @@ final class PickerHarness {
             picker.found = found
             picker.icons = icons
         }
-        reactions = ReactionsModel(store: account.reactionsStore, account: account)
-        model = try #require(
+        let reactions = ReactionsModel(store: account.reactionsStore, account: account)
+        let model = try #require(
             reactions.openPicker(
                 for: row(2, at: berlinTime(2026, 10, 10, 12, 0)), from: .picker))
+        return (account, reactions, model)
+    }
+
+    let account: ReactionsAccount
+    let reactions: ReactionsModel
+    let model: EmojiPickerModel
+    let view: EmojiPickerView
+    let window: NSWindow
+    let notifications = NotificationCenter()
+    /// Another window a test keeps alive with the picker.
+    var extra: NSWindow?
+
+    init(
+        found: [String: [PickerEmoji]] = [:], icons: [GuildId: ImageKey] = [:], tone: SkinTone = .default
+    ) throws {
+        let made = try Self.makeModel(found: found, icons: icons, tone: tone)
+        account = made.account
+        reactions = made.reactions
+        model = made.model
         view = EmojiPickerView(model: model, notifications: notifications)
         view.refuse = {}
         window = TestWindow.make(size: EmojiPickerView.size)
         window.contentView = view
         window.layoutIfNeeded()
-        view.layoutSubtreeIfNeeded()
+    }
+
+    deinit {
+        nonisolated(unsafe) let window = window
+        nonisolated(unsafe) let extra = extra
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                extra?.contentView = nil
+                extra?.close()
+                window.contentView = nil
+                window.close()
+            }
+        }
     }
 
     var grid: EmojiGridView { view.grid }
@@ -555,7 +587,7 @@ struct EmojiPickerViewTests {
     func aStripButtonShowsItsSectionsTopAndLightsUp() throws {
         let strip = picker.view.strip
 
-        strip.buttons[4].performClick(nil)
+        strip.buttons[4].click()
 
         #expect(picker.model.selection == picker.at(4, 0))
         #expect(picker.clip.bounds.minY == picker.grid.layout.sections[4].top)
@@ -573,7 +605,7 @@ struct EmojiPickerViewTests {
         let flags = try #require(strip.buttons.last)
         #expect(!strip.scrollView.documentVisibleRect.contains(flags.frame), "below what the strip shows")
 
-        flags.performClick(nil)
+        flags.click()
 
         #expect(picker.model.selection == picker.at(picker.model.sections.count - 1, 0))
         #expect(strip.lit == strip.buttons.count - 1)
@@ -909,7 +941,7 @@ struct EmojiPickerViewTests {
         picker.type("zzz")
         try await eventually { picker.model.foundNothing }
 
-        picker.view.strip.buttons[1].performClick(nil)
+        picker.view.strip.buttons[1].click()
 
         #expect(picker.view.field.text.stringValue.isEmpty)
         #expect(picker.view.field.clearButton.isHidden)
@@ -923,7 +955,7 @@ struct EmojiPickerViewTests {
         #expect(!picker.view.field.clearButton.isHidden)
         #expect(picker.model.query == ":")
 
-        picker.view.strip.buttons[1].performClick(nil)
+        picker.view.strip.buttons[1].click()
 
         #expect(picker.model.query.isEmpty)
         #expect(picker.view.field.text.stringValue.isEmpty)
@@ -936,7 +968,7 @@ struct EmojiPickerViewTests {
         picker.type("wa")
         #expect(!picker.view.field.clearButton.isHidden)
 
-        picker.view.strip.buttons[1].performClick(nil)
+        picker.view.strip.buttons[1].click()
 
         #expect(picker.model.query.isEmpty)
         #expect(picker.view.field.text.stringValue.isEmpty)
@@ -951,7 +983,7 @@ struct EmojiPickerViewTests {
 
         picker.window.makeFirstResponder(nil)
 
-        picker.view.field.clearButton.performClick(nil)
+        picker.view.field.clearButton.click()
 
         #expect(picker.model.query.isEmpty)
         #expect(picker.model.sections.first?.kind == .recent)
@@ -1089,7 +1121,7 @@ struct SkinToneSelectorTests {
     var list: SkinToneListView { picker.view.toneList }
 
     func open() {
-        picker.view.toneButton.performClick(nil)
+        picker.view.toneButton.click()
     }
 
     @Test
@@ -1125,7 +1157,7 @@ struct SkinToneSelectorTests {
     func aChoiceShowsEveryEmojiOfOnePersonInItsTone() throws {
         open()
 
-        list.choices[5].performClick(nil)
+        list.choices[5].click()
 
         #expect(list.isHidden)
         #expect(picker.account.reactionsStore.picker.withLock { $0.tone } == .dark)
@@ -1261,12 +1293,15 @@ struct EmojiPickerPresenterTests {
     // Closed, it hands the key back to the session's window.
     @Test
     func thePanelIsAKeyDialogWithTheFieldFocusedAndEscapeClosesIt() throws {
-        let picker = try PickerHarness()
+        let picker = try PickerHarness.makeModel()
         let window = TestWindow.make(size: NSSize(width: 1000, height: 700))
+        defer { window.close() }
         window.orderFront(nil)
         let presenter = EmojiPickerPresenter()
+        defer { presenter.close() }
         var keyed: [NSWindow] = []
-        presenter.windows.focus = WindowFocus(makeKey: { keyed.append($0) }, keyWindow: { keyed.last })
+        presenter.windows.focus = WindowFocus(
+            makeKey: { keyed.append($0) }, keyWindow: { keyed.last }, notifications: NotificationCenter())
         var closed = 0
         presenter.onClose = { closed += 1 }
 
@@ -1283,26 +1318,23 @@ struct EmojiPickerPresenterTests {
         #expect((panel.firstResponder as? NSTextView)?.delegate === view.field.text)
         #expect(presenter.windows.shield != nil, "a press outside closes it")
 
-        let escape = try #require(
-            NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                windowNumber: panel.windowNumber, context: nil, characters: "\u{1b}",
-                charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        let escape = try #require(escapeKey(windowNumber: panel.windowNumber))
         panel.sendEvent(escape)
 
         #expect(presenter.windows.panel == nil)
         #expect(!picker.model.isOpen)
         #expect(closed == 1)
         #expect(keyed == [panel, window])
-        window.close()
     }
 
     @Test
     func aPressOnTheShieldClosesIt() throws {
-        let picker = try PickerHarness()
+        let picker = try PickerHarness.makeModel()
         let window = TestWindow.make(size: NSSize(width: 1000, height: 700))
+        defer { window.close() }
         let presenter = EmojiPickerPresenter()
-        presenter.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil })
+        defer { presenter.close() }
+        presenter.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil }, notifications: NotificationCenter())
         presenter.show(
             picker.model, beside: NSRect(x: 600, y: 500, width: 100, height: 34), on: .left, in: window,
             images: nil, motion: .default)
@@ -1312,16 +1344,17 @@ struct EmojiPickerPresenterTests {
 
         #expect(presenter.windows.panel == nil)
         #expect(!picker.model.isOpen)
-        window.close()
     }
 
     // The session's window (after ⌘`, an alert on it) or another window taking the key closes it
     // and keeps the key; the panel taking it back, or another app coming forward, doesn't.
     @Test
     func anotherWindowTakingTheKeyClosesItAndKeepsTheKey() async throws {
-        let picker = try PickerHarness()
+        let picker = try PickerHarness.makeModel()
         let window = TestWindow.make(size: NSSize(width: 1000, height: 700))
+        defer { window.close() }
         let presenter = EmojiPickerPresenter()
+        defer { presenter.close() }
         var keyed: [NSWindow] = []
         let notifications = NotificationCenter()
         presenter.windows.focus = WindowFocus(
@@ -1339,9 +1372,7 @@ struct EmojiPickerPresenterTests {
 
         take(panel)
         notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
-        await withCheckedContinuation { continuation in
-            DispatchQueue.main.async { continuation.resume() }
-        }
+        await nextMainTurns(1)
         #expect(presenter.windows.panel === panel && picker.model.isOpen)
         notifications.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
 
@@ -1352,29 +1383,30 @@ struct EmojiPickerPresenterTests {
         #expect(panel.parent == nil)
         #expect(keyed == [panel, panel, window], "nothing took the key from the session's window")
 
-        let again = try PickerHarness()
+        let again = try PickerHarness.makeModel()
         presenter.show(
             again.model, beside: NSRect(x: 600, y: 500, width: 100, height: 34), on: .left, in: window,
             images: nil, motion: .default)
         let reopened = try #require(presenter.windows.panel)
         let other = TestWindow.make(size: NSSize(width: 300, height: 200))
+        defer { other.close() }
         take(other)
         try await eventually { presenter.windows.panel == nil }
         #expect(!again.model.isOpen)
         #expect(closed == 2)
         #expect(keyed == [panel, panel, window, reopened, other], "nothing took the key from the other")
-        window.close()
-        other.close()
     }
 
     // Zoom, Fill and the tile commands reach the session's window while the picker has the key.
     @Test
     func theShieldFollowsItsWindowsSize() throws {
-        let picker = try PickerHarness()
+        let picker = try PickerHarness.makeModel()
         let window = TestWindow.make(size: NSSize(width: 1000, height: 700))
+        defer { window.close() }
         window.orderFront(nil)
         let presenter = EmojiPickerPresenter()
-        presenter.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil })
+        defer { presenter.close() }
+        presenter.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil }, notifications: NotificationCenter())
         presenter.show(
             picker.model, beside: NSRect(x: 600, y: 500, width: 100, height: 34), on: .left, in: window,
             images: nil, motion: .default)
@@ -1389,18 +1421,18 @@ struct EmojiPickerPresenterTests {
 
         window.setFrame(window.frame.insetBy(dx: -120, dy: -80), display: true)
         #expect(shield.frame == window.frame, "grown on every side, as zoomed")
-        presenter.close()
-        window.close()
     }
 
     // A theme chosen in the View menu while the picker is open.
     @Test
     func thePanelTakesItsWindowsNewLook() throws {
-        let picker = try PickerHarness()
+        let picker = try PickerHarness.makeModel()
         let window = TestWindow.make(size: NSSize(width: 1000, height: 700))
+        defer { window.close() }
         window.appearance = NSAppearance(named: .darkAqua)
         let presenter = EmojiPickerPresenter()
-        presenter.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil })
+        defer { presenter.close() }
+        presenter.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil }, notifications: NotificationCenter())
         presenter.show(
             picker.model, beside: NSRect(x: 600, y: 500, width: 100, height: 34), on: .left, in: window,
             images: nil, motion: .default)
@@ -1415,16 +1447,16 @@ struct EmojiPickerPresenterTests {
         #expect(presenter.windows.shield?.effectiveAppearance.name == .aqua)
         #expect(view.layer?.backgroundColor == view.resolved(Palette.surfaceHigh))
         #expect(view.layer?.backgroundColor != dark)
-        presenter.close()
-        window.close()
     }
 
     @Test
     func aPickThatClosesTakesThePanelAway() async throws {
-        let picker = try PickerHarness()
+        let picker = try PickerHarness.makeModel()
         let window = TestWindow.make(size: NSSize(width: 1000, height: 700))
+        defer { window.close() }
         let presenter = EmojiPickerPresenter()
-        presenter.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil })
+        defer { presenter.close() }
+        presenter.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil }, notifications: NotificationCenter())
         var closed = 0
         presenter.onClose = { closed += 1 }
         presenter.show(
@@ -1436,8 +1468,7 @@ struct EmojiPickerPresenterTests {
 
         #expect(presenter.windows.panel == nil)
         #expect(closed == 1)
-        try await eventually { picker.made == [":grinning: from picker"] }
-        window.close()
+        try await eventually { picker.account.made.withLock { $0 } == [":grinning: from picker"] }
     }
 }
 
@@ -1450,7 +1481,7 @@ struct EmojiPickerListTests {
 
     init() {
         list.actions.picking = ReactionsModel(store: account.reactionsStore, account: account)
-        list.controller.emojiPicker.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil })
+        list.controller.emojiPicker.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil }, notifications: NotificationCenter())
     }
 
     func show(_ second: ReactionRow? = nil) {
@@ -1470,38 +1501,31 @@ struct EmojiPickerListTests {
 
     func escape() throws {
         let panel = try #require(presenter.windows.panel)
-        panel.sendEvent(
-            try #require(
-                NSEvent.keyEvent(
-                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                    windowNumber: panel.windowNumber, context: nil, characters: "\u{1b}",
-                    charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
+        panel.sendEvent(try #require(escapeKey(windowNumber: panel.windowNumber)))
     }
 
     // The list in a split's left pane: room for the picker on both sides of the bar.
     @Test
     func addReactionInTheBarOpensThePickerLeftOfTheBar() throws {
-        let pane = BarList(width: 1600, height: 560)
-        pane.actions.picking = list.actions.picking
-        pane.controller.emojiPicker.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil })
+        list.window.setContentSize(NSSize(width: 1600, height: 560))
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 1600, height: 560))
-        pane.window.contentView = content
-        pane.controller.scrollView.frame = NSRect(x: 0, y: 0, width: 800, height: 560)
-        content.addSubview(pane.controller.scrollView)
-        pane.actions.bars[2] = ([.addReaction, .more], [.copyLink, .addReaction, .more])
-        showHigh(pane)
-        try pane.hover(2)
-        let bar = pane.window.convertToScreen(pane.bar.convert(pane.bar.bounds, to: nil))
-        #expect(bar.maxX + 8 + EmojiPickerView.size.width <= pane.window.frame.maxX - 8)
+        list.window.contentView = content
+        list.controller.scrollView.frame = NSRect(x: 0, y: 0, width: 800, height: 560)
+        content.addSubview(list.controller.scrollView)
+        list.actions.bars[2] = ([.addReaction, .more], [.copyLink, .addReaction, .more])
+        showHigh(list)
+        try list.hover(2)
+        let bar = list.window.convertToScreen(list.bar.convert(list.bar.bounds, to: nil))
+        #expect(bar.maxX + 8 + EmojiPickerView.size.width <= list.window.frame.maxX - 8)
 
-        try #require(pane.bar.button(.addReaction)).performClick(nil)
+        try #require(list.bar.button(.addReaction)).click()
 
-        #expect(pane.actions.calls.contains("picker for 2 from picker"))
-        let panel = try #require(pane.controller.emojiPicker.windows.panel)
+        #expect(list.actions.calls.contains("picker for 2 from picker"))
+        let panel = try #require(list.controller.emojiPicker.windows.panel)
         #expect(panel.frame.maxX == bar.minX - 8)
         #expect(panel.frame.maxY == bar.maxY)
-        #expect(pane.controller.emojiPicker.model?.location == .picker)
-        pane.controller.emojiPicker.close()
+        #expect(list.controller.emojiPicker.model?.location == .picker)
+        list.controller.emojiPicker.close()
     }
 
     /// Message 2 at the top of what shows: room under it for the picker's top to be its opener's.
@@ -1518,7 +1542,7 @@ struct EmojiPickerListTests {
     func closingWithThePointerStillOnItsRowUnlightsAddReaction() throws {
         show()
         try list.hover(2)
-        try #require(list.bar.button(.addReaction)).performClick(nil)
+        try #require(list.bar.button(.addReaction)).click()
 
         try escape()
 
@@ -1556,7 +1580,7 @@ struct EmojiPickerListTests {
         show()
         try list.hover(2)
         let add = try #require(list.bar.button(.addReaction))
-        add.performClick(nil)
+        add.click()
 
         list.actions.quick[2] = [QuickReaction(emoji: .unicode("💯"), mine: true)]
         show(reactions(pill("💯", mine: true)))
@@ -1569,7 +1593,7 @@ struct EmojiPickerListTests {
     func whileItsOpenItsRowStaysLitWithItsBarAndOtherRowsDontHover() throws {
         show()
         try list.hover(2)
-        try #require(list.bar.button(.addReaction)).performClick(nil)
+        try #require(list.bar.button(.addReaction)).click()
 
         try list.hover(3)
 
@@ -1595,7 +1619,7 @@ struct EmojiPickerListTests {
 
         let add = try #require(list.bar.button(.addReaction))
         list.bar.onPress(true)
-        add.performClick(nil)
+        add.click()
 
         #expect(presenter.windows.panel != nil)
         #expect(list.bar.items.map(\.action) == [.addReaction, .more])
@@ -1617,7 +1641,7 @@ struct EmojiPickerListTests {
         #expect(button.minX - 8 - 432 >= list.window.frame.minX + 8)
         try list.hover(1)
 
-        add.performClick(nil)
+        add.click()
 
         #expect(list.actions.calls.contains("picker for 2 from inlineButton"))
         let panel = try #require(presenter.windows.panel)
@@ -1698,7 +1722,7 @@ struct EmojiPickerListTests {
         cell.layoutSubtreeIfNeeded()
         let button = screen(cell.react)
 
-        cell.react.performClick(nil)
+        cell.react.click()
 
         #expect(list.actions.calls.contains("picker for 1 from forumToolbar"))
         let panel = try #require(presenter.windows.panel)
@@ -1710,7 +1734,7 @@ struct EmojiPickerListTests {
     func theOpenPickerTakesTheListsNewMotionPolicy() throws {
         show()
         try list.hover(2)
-        try #require(list.bar.button(.addReaction)).performClick(nil)
+        try #require(list.bar.button(.addReaction)).click()
         let view = try #require(presenter.view)
         var state = list.controller.state
         state.motion = MotionPolicy(settings: displayDefaults(), reduceMotion: true)
@@ -1729,7 +1753,7 @@ struct EmojiPickerListTests {
         try list.hover(2)
         let add = try #require((try list.cell(of: 2) as? MessageCell)?.reactions?.add)
 
-        add.performClick(nil)
+        add.click()
 
         #expect(add.isSelected)
         #expect(!list.bar.isHidden)
@@ -1737,7 +1761,7 @@ struct EmojiPickerListTests {
         presenter.close()
         try list.hover(2)
 
-        try #require(list.bar.button(.addReaction)).performClick(nil)
+        try #require(list.bar.button(.addReaction)).click()
 
         #expect(list.bar.button(.addReaction)?.isSelected == true)
         #expect(!add.isSelected)
@@ -1761,11 +1785,11 @@ struct EmojiPickerListTests {
         let table = HandingTable()
         let own = BarList(width: 1000, height: 560, table: table)
         own.actions.picking = ReactionsModel(store: account.reactionsStore, account: account)
-        own.controller.emojiPicker.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil })
+        own.controller.emojiPicker.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil }, notifications: NotificationCenter())
         let one = reactions(pill("👍"))
         own.show((1...3).map { row($0, by: author(2, "Ray"), at: own.noon + Double($0) * 10).reacting(one) })
         let cell = try #require(try own.cell(of: 2) as? MessageCell)
-        try #require(cell.reactions?.add).performClick(nil)
+        try #require(cell.reactions?.add).click()
         #expect(cell.reactions?.add.isSelected == true)
 
         table.handing = cell
@@ -1786,7 +1810,7 @@ struct EmojiPickerListTests {
     func theRowLeavingTheListClosesThePicker() throws {
         show()
         try list.hover(2)
-        try #require(list.bar.button(.addReaction)).performClick(nil)
+        try #require(list.bar.button(.addReaction)).click()
         let model = try #require(presenter.model)
 
         list.show([row(1, by: author(2, "Ray"), at: list.noon, content: "first")])
@@ -1799,7 +1823,7 @@ struct EmojiPickerListTests {
     func theListGoingClosesThePicker() throws {
         show()
         try list.hover(2)
-        try #require(list.bar.button(.addReaction)).performClick(nil)
+        try #require(list.bar.button(.addReaction)).click()
 
         list.controller.dismantle()
 
@@ -1811,7 +1835,7 @@ struct EmojiPickerListTests {
         account.reactionsStore.picker.withLock { $0.recent = [pickerEmoji("🔥")] }
         show()
         try list.hover(2)
-        try #require(list.bar.button(.addReaction)).performClick(nil)
+        try #require(list.bar.button(.addReaction)).click()
         let view = try #require(presenter.view)
         try list.hover(3)
 
@@ -1836,7 +1860,7 @@ struct EmojiPickerListTests {
         list.window.layoutIfNeeded()
         let index = try #require(list.controller.timeline.items.firstIndex { $0.id == .postBar })
         let cell = try #require(list.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? PostBarCell)
-        cell.react.performClick(nil)
+        cell.react.click()
         #expect(presenter.windows.panel != nil)
         #expect(presenter.model?.location == .forumToolbar)
 
@@ -1898,12 +1922,12 @@ struct EmojiPickerListTests {
         let add1 = try #require((try list.cell(of: 1) as? MessageCell)?.reactions?.add)
         let add2 = try #require((try list.cell(of: 2) as? MessageCell)?.reactions?.add)
 
-        add2.performClick(nil)
+        add2.click()
         #expect(add2.isSelected)
         #expect(!add1.isSelected)
         #expect(list.hovered == [2])
 
-        add1.performClick(nil)
+        add1.click()
         #expect(!add2.isSelected)
         #expect(add1.isSelected)
         #expect(list.hovered == [1])

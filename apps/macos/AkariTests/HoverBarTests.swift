@@ -13,6 +13,7 @@ final class BarList {
     let notifications: NotificationCenter
     let controller: MessageTableController
     let window: NSWindow
+    private let windowLifetime: WindowLifetime
     let noon = berlinTime(2026, 10, 10, 12, 0)
     var shift = false
     // Synthesized presses don't hold the mouse's button: a test says when it is down.
@@ -45,16 +46,25 @@ final class BarList {
         window =
             scale.map { ScaledWindow.make(scale: $0) }
             ?? TestWindow.make(size: NSSize(width: width, height: height), style: [.titled, .resizable])
-        window.setContentSize(NSSize(width: width, height: height))
+        windowLifetime = WindowLifetime(window) { [controller] in
+            controller.emojiPicker.close()
+            controller.expressionPopout.close()
+        }
+        if scale != nil {
+            window.setContentSize(NSSize(width: width, height: height))
+        }
         window.contentView = controller.scrollView
         controller.actions = actions
-        controller.modifiers = { [unowned self] in shift ? .shift : [] }
-        controller.leftButtonDown = { [unowned self] in buttonDown }
-        controller.popUp = { [unowned self] menu, point, view in
-            notifications.post(name: NSMenu.didBeginTrackingNotification, object: menu)
-            popped.append(
-                (menu.items.map(\.title), view, point, controller.hoverBar.button(.more)?.isSelected == true))
-            notifications.post(name: NSMenu.didEndTrackingNotification, object: menu)
+        controller.modifiers = { [weak self] in self?.shift == true ? .shift : [] }
+        controller.leftButtonDown = { [weak self] in self?.buttonDown == true }
+        controller.popUp = { [weak self, weak controller] menu, point, view in
+            guard let self else {
+                return
+            }
+            self.notifications.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+            self.popped.append(
+                (menu.items.map(\.title), view, point, controller?.hoverBar.button(.more)?.isSelected == true))
+            self.notifications.post(name: NSMenu.didEndTrackingNotification, object: menu)
         }
         window.layoutIfNeeded()
     }
@@ -93,8 +103,18 @@ final class BarList {
         ])
     }
 
+    private static let cachedForty: [MessageListModel.Row] = {
+        let noon = berlinTime(2026, 10, 10, 12, 0)
+        return (1...UInt64(40)).map { raw in
+            row(raw, by: author(raw % 3 == 0 ? 2 : 1), at: noon + Double(raw) * 120)
+        }
+    }()
+
     func many(_ count: Int, longText: Bool = false) -> [MessageListModel.Row] {
-        (1...UInt64(count)).map { raw in
+        if count == 40, !longText {
+            return Self.cachedForty
+        }
+        return (1...UInt64(count)).map { raw in
             row(
                 raw, by: author(raw % 3 == 0 ? 2 : 1), at: noon + Double(raw) * 120,
                 content: longText ? String(repeating: "words that wrap ", count: 12) : nil)
@@ -148,7 +168,7 @@ final class BarList {
             return nil
         }
         actions.calls = []
-        button.performClick(nil)
+        button.click()
         let call = try #require(actions.calls.last)
         return call.split(separator: " ").compactMap { UInt64($0) }.first
     }
@@ -397,6 +417,7 @@ struct HoverBarTests {
         }
 
         #expect(!button.isPressed && button.layer?.backgroundColor == nil)
+        try settleEvents(in: list.window)
         NSApp.postEvent(try list.mouse(.leftMouseUp, [], at: inside), atStart: false)
         button.mouseDown(with: try list.mouse(.leftMouseDown, [], at: inside))
 
@@ -414,6 +435,7 @@ struct HoverBarTests {
     func pressing(
         _ button: NSButton, at point: NSPoint, in list: BarList, during: @escaping @MainActor () -> Void
     ) throws {
+        try settleEvents(in: list.window)
         let place = list.table.convert(point, to: nil)
         let number = list.window.windowNumber
         let down = try list.mouse(.leftMouseDown, [], at: point)
@@ -945,18 +967,15 @@ struct HoverBarTests {
 
         #expect(list.bar.items.map(\.action) == [.retry, .delete])
         list.actions.calls = []
-        list.bar.buttons[0].performClick(nil)
-        list.bar.buttons[1].performClick(nil)
+        list.bar.buttons[0].click()
+        list.bar.buttons[1].click()
         #expect(list.actions.calls == ["retry 6", "delete 6"])
 
         // The line under the message keeps its own links.
-        func buttons(_ view: NSView) -> [NSButton] {
-            ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap(buttons)
-        }
-        let line = buttons(try list.cell(of: 6))
+        let line = descendantViews(NSButton.self, in: try list.cell(of: 6))
         list.actions.calls = []
-        try #require(line.first { $0.title == "Retry" }).performClick(nil)
-        try #require(line.first { $0.title == "Delete" }).performClick(nil)
+        try #require(line.first { $0.title == "Retry" }).click()
+        try #require(line.first { $0.title == "Delete" }).click()
         #expect(list.actions.calls == ["retry 6", "delete 6"])
     }
 
@@ -970,14 +989,14 @@ struct HoverBarTests {
 
         list.actions.calls = []
         for button in list.bar.buttons.dropLast() {
-            button.performClick(nil)
+            button.click()
         }
         #expect(list.actions.calls == ["copyLink 2 shift", "markUnread 2 shift", "create thread from 2 shift"])
 
         // The bar was read with Shift; the click reads the key again.
         list.shift = false
         list.actions.calls = []
-        list.bar.buttons[0].performClick(nil)
+        list.bar.buttons[0].click()
         #expect(list.actions.calls == ["copyLink 2"])
     }
 
@@ -1307,7 +1326,7 @@ struct HoverBarTests {
             open = menu
         }
         try list.hover(2)
-        try #require(list.bar.button(.more)).performClick(nil)
+        try #require(list.bar.button(.more)).click()
         #expect(list.bar.button(.more)?.isSelected == true)
         var rows = list.rows
 
@@ -1332,7 +1351,7 @@ struct HoverBarTests {
         }
         try list.hover(2)
         let more = try #require(list.bar.button(.more))
-        more.performClick(nil)
+        more.click()
         var rows = list.rows
 
         rows[1] = row(2, by: author(2, "Ray"), at: list.noon + 10, content: "second, edited")
@@ -1362,7 +1381,7 @@ struct HoverBarTests {
         }
         let more = try #require(list.bar.button(.more))
         list.bar.onPress(true)
-        more.performClick(nil)
+        more.click()
         list.bar.onPress(false)
 
         #expect(itemsWhileOpen == BarList.plain)
@@ -1492,8 +1511,22 @@ struct HoverBarTests {
         let list = BarList(clock: clock)
         var rows = list.many(80)
         let due = Int64(start.timeIntervalSince1970) + 61
+        list.show(rows)
+        let times = TimestampText(
+            locale: clock.locale, timeZone: clock.calendar.timeZone, calendar: clock.calendar)
+        let textWidth = list.table.tableColumns[0].width - 88
+        let candidate = (1...160).first { count in
+            let message = row(
+                40, by: rows[39].message.author, at: rows[39].message.timestamp,
+                content: "x" + String(repeating: "a", count: count) + " <t:\(due):R>").message
+            let before = TextMeasurer.shared.height(
+                MessageText.build(message, revealed: [], now: start, times: times).text, width: textWidth)
+            let after = TextMeasurer.shared.height(
+                MessageText.build(message, revealed: [], now: start + 2, times: times).text, width: textWidth)
+            return after > before + 10
+        }
         let height = { list.table.rect(ofRow: list.index(of: 40)).height }
-        let grows = (1...160).contains { count in
+        let checkCount = { (count: Int) -> Bool in
             clock.now = start
             rows[39] = row(
                 40, by: rows[39].message.author, at: rows[39].message.timestamp,
@@ -1504,6 +1537,7 @@ struct HoverBarTests {
             list.controller.refreshTimes()
             return height() > before + 10
         }
+        let grows = candidate.map(checkCount) == true || (1...160).contains(where: checkCount)
         try #require(grows, "no text wraps when its time turns to seconds")
         clock.now = start
         list.controller.refreshTimes()
@@ -1528,6 +1562,10 @@ struct HoverBarTests {
         let pointer = MessageTableTests.Pointer()
         let noon = berlinTime(2026, 10, 10, 12, 0)
         let window = TestWindow.make(size: NSSize(width: 900, height: 400), style: [.titled, .resizable])
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 400))
         window.contentView = container
         let panes = (0..<2).map { index -> (MessageTableController, MessageTableTests.RecordingActions) in
@@ -1562,7 +1600,7 @@ struct HoverBarTests {
             #expect(over.tableView.visibleRect.contains(over.hoverBar.frame))
         }
         panes[0].1.calls = []
-        channel.hoverBar.buttons[0].performClick(nil)
+        channel.hoverBar.buttons[0].click()
         #expect(panes[0].1.calls == ["create thread from 3"])
         #expect(!panes[1].1.calls.contains { $0.hasPrefix("create") })
     }
@@ -1577,7 +1615,7 @@ struct HoverBarTests {
         let more = try #require(list.bar.button(.more))
         let context = try #require(try list.cell(of: 2).menu(for: try list.menuEvent(on: 2)))
 
-        more.performClick(nil)
+        more.click()
 
         let popped = try #require(list.popped.first)
         #expect(popped.titles == ["Create Thread", "", "Copy Text", "Mark Unread"])
@@ -1687,10 +1725,21 @@ struct HoverBarTests {
             NSGraphicsContext.restoreGraphicsState()
             var xs: [Int] = []
             var ys: [Int] = []
-            for y in 0..<rep.pixelsHigh {
-                for x in 0..<rep.pixelsWide where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 {
-                    xs.append(x)
-                    ys.append(y)
+            if let data = rep.bitmapData, rep.samplesPerPixel == 4, rep.bitsPerPixel == 32 {
+                let bpr = rep.bytesPerRow
+                for y in 0..<rep.pixelsHigh {
+                    let row = y * bpr
+                    for x in 0..<rep.pixelsWide where data[row + x * 4 + 3] > 127 {
+                        xs.append(x)
+                        ys.append(y)
+                    }
+                }
+            } else {
+                for y in 0..<rep.pixelsHigh {
+                    for x in 0..<rep.pixelsWide where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 {
+                        xs.append(x)
+                        ys.append(y)
+                    }
                 }
             }
             let (left, right) = (try #require(xs.min()), try #require(xs.max()))
@@ -1899,15 +1948,9 @@ struct RealMenuTests {
     }
 
     func keyWindow() -> NSWindow {
-        let key = TestWindow.hide(
-            MessageTableTests.KeyWindow(
-                contentRect: NSRect(origin: .zero, size: NSSize(width: 600, height: 400)),
-                styleMask: [.titled, .resizable], backing: .buffered, defer: false))
-        key.contentView = list.controller.scrollView
-        key.orderFront(nil)
-        key.layoutIfNeeded()
-        key.displayIfNeeded()
-        return key
+        TestWindow.key(
+            size: NSSize(width: 600, height: 400), style: [.titled, .resizable],
+            content: list.controller.scrollView, display: true)
     }
 
     // What the list shows while each menu tracks; every menu is cancelled once seen.
@@ -1983,10 +2026,10 @@ struct RealMenuTests {
         try list.hover(2)
         let more = try #require(list.bar.button(.more))
 
-        let popped = try tracking {
+        let popped = tracking {
             // The pointer leaves while the menu is open.
             list.pointer.location = nil
-            more.performClick(nil)
+            more.click()
         }
 
         #expect(popped.map(\.titles) == [["Create Thread", "", "Copy Text"]])
@@ -2061,11 +2104,9 @@ struct OptionClickTests {
 
     @Test
     func aButtonKeepsItsClick() throws {
-        func buttons(_ view: NSView) -> [NSButton] {
-            ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap(buttons)
-        }
         list.actions.marksUnread.insert(4)
-        let retry = try #require(buttons(try list.cell(of: 4)).first { $0.title == "Retry" })
+        let retry = try #require(
+            descendantViews(NSButton.self, in: try list.cell(of: 4)).first { $0.title == "Retry" })
         let onRetry = list.table.convert(NSPoint(x: retry.bounds.midX, y: retry.bounds.midY), from: retry)
         #expect(try list.box(of: 4).contains(onRetry), "in a box whose message can be marked")
         #expect(!list.controller.optionClick(try list.click(.option, at: onRetry)))
@@ -2132,6 +2173,7 @@ struct OptionClickTests {
     @Test
     func aClickInAnotherWindowIsNotTheLists() throws {
         let other = TestWindow.make(size: NSSize(width: 600, height: 400), style: [.titled, .resizable])
+        defer { other.close() }
         let point = list.table.convert(try middle(of: 2), to: nil)
         let events = try [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp].map { type in
             try #require(
@@ -2171,6 +2213,10 @@ struct OptionClickTests {
                 styleMask: [.titled, .resizable], backing: .buffered, defer: false))
         window.contentView = list.controller.scrollView
         window.layoutIfNeeded()
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         let point = list.table.convert(try middle(of: 2), to: nil)
         func send(_ type: NSEvent.EventType, _ flags: NSEvent.ModifierFlags) throws {
             NSApp.sendEvent(
@@ -2234,6 +2280,8 @@ struct MessageBridgeTests {
         required init(unsafeFromHandle handle: UInt64) {
             fatalError("a fake has no Rust object")
         }
+
+        override func close() {}
 
         override func markUnread(channelId: ChannelId, messageId: MessageId) async throws -> MarkOutcome {
             marked.withLock { $0.append("\(channelId.rawValue) \(messageId.rawValue)") }

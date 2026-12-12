@@ -44,6 +44,17 @@ final class TimeRefreshTests {
         var shows = true
     }
 
+    private struct WrappingKey: Hashable {
+        let column: Int
+        let dueOffset: Int64
+        let fireOffset: Int
+        let stillOffset: Int?
+        let prefix: String
+    }
+
+    private static var cachedRewrapWindowWidth: [NSScroller.Style: Int] = [:]
+    private static var cachedWrappingCount: [WrappingKey: Int] = [:]
+
     let clock = Clock()
     let center = NotificationCenter()
     let timers = Timers()
@@ -51,6 +62,7 @@ final class TimeRefreshTests {
     let table = MessageTableTests.CountingTableView()
     let controller: MessageTableController
     let window: NSWindow
+    private let windowLifetime: WindowLifetime
 
     init() {
         controller = MessageTableController(
@@ -61,6 +73,7 @@ final class TimeRefreshTests {
             onScreen: { [screen] _ in screen.shows })
         controller.liveScrollQuiet = MessageTableTests.noQuietTime
         window = TestWindow.make(size: NSSize(width: 600, height: 400), style: [.titled, .resizable])
+        windowLifetime = WindowLifetime(window)
         window.contentView = controller.scrollView
         window.layoutIfNeeded()
     }
@@ -178,19 +191,41 @@ final class TimeRefreshTests {
             locale: clock.locale, timeZone: clock.calendar.timeZone, calendar: clock.calendar)
         let column = columnUnderRows()
         let width = column - 88
-        return try #require(
-            (1...160).lazy.map { prefix + String(repeating: "a", count: $0) + " <t:\(due):R>" }
-                .first { content in
-                    let message = row(1, at: self.clock.now, content: content).message
-                    let height = { (now: Date) in
-                        TextMeasurer.shared.height(
-                            MessageText.build(message, revealed: [], now: now, times: times)
-                                .text, width: width)
-                    }
-                    return height(self.clock.now) < height(fire)
-                        && height(still ?? fire) == height(fire)
-                },
+        let make = { (count: Int) in prefix + String(repeating: "a", count: count) + " <t:\(due):R>" }
+        let heightAt = { (count: Int, now: Date) -> CGFloat in
+            let message = row(1, at: self.clock.now, content: make(count)).message
+            return TextMeasurer.shared.height(
+                MessageText.build(message, revealed: [], now: now, times: times).text, width: width)
+        }
+        let matches = { (count: Int) -> Bool in
+            let atFire = heightAt(count, fire)
+            return heightAt(count, self.clock.now) < atFire && heightAt(count, still ?? fire) == atFire
+        }
+        let key = WrappingKey(
+            column: Int((column * 2).rounded()),
+            dueOffset: due - seconds(clock.now),
+            fireOffset: Int((fire.timeIntervalSince(clock.now) * 1000).rounded()),
+            stillOffset: still.map { Int(($0.timeIntervalSince(clock.now) * 1000).rounded()) },
+            prefix: prefix)
+        if let cached = Self.cachedWrappingCount[key], matches(cached) {
+            return make(cached)
+        }
+        let oneLine = heightAt(1, fire)
+        var lo = 1
+        var hi = 160
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if heightAt(mid, fire) > oneLine {
+                hi = mid
+            } else {
+                lo = mid + 1
+            }
+        }
+        let hit = try #require(
+            (lo...160).first(where: matches) ?? (1..<lo).first(where: matches),
             "no text grows at \(fire) and stays so at \(still ?? fire) in a column of \(column)")
+        Self.cachedWrappingCount[key] = hit
+        return make(hit)
     }
 
     func scroll(toRowOf raw: UInt64) {
@@ -486,13 +521,26 @@ final class TimeRefreshTests {
                 startsGroup: true, width: width)
         }
         let later = clock.now + 120
-        let wrapping = try #require(
-            (1...160).lazy.map { "x" + String(repeating: "a", count: $0) + " <t:\(due):R>" }
-                .first { content in
-                    let message = row(1, at: self.clock.now, content: content).message
-                    return height(message, self.clock.now) != height(message, later)
-                },
+        let make = { (count: Int) in "x" + String(repeating: "a", count: count) + " <t:\(due):R>" }
+        let heightAt = { (count: Int, now: Date) in
+            height(row(1, at: self.clock.now, content: make(count)).message, now)
+        }
+        let differs = { (count: Int) in heightAt(count, self.clock.now) != heightAt(count, later) }
+        let oneLine = heightAt(1, later)
+        var lo = 1
+        var hi = 160
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if heightAt(mid, later) > oneLine {
+                hi = mid
+            } else {
+                lo = mid + 1
+            }
+        }
+        let wrappingCount = try #require(
+            (lo...160).first(where: differs) ?? (1..<lo).first(where: differs),
             "no text is higher or lower at \(later) in a column of \(width)")
+        let wrapping = make(wrappingCount)
         var rows = (1...80).map { raw in
             row(UInt64(raw), by: author(UInt64(raw % 2 + 1)), at: clock.now + Double(raw) * 30)
         }
@@ -584,6 +632,7 @@ final class TimeRefreshTests {
             window.layoutIfNeeded()
             #expect(timers.active.count == 1)
             window.contentView = nil
+            window.close()
             gone = controller
         }
 
@@ -594,7 +643,7 @@ final class TimeRefreshTests {
     // The observers run on the main queue.
     func post(_ name: Notification.Name) async {
         center.post(name: name, object: nil)
-        try? await Task.sleep(for: .milliseconds(50))
+        await quiet(for: .milliseconds(50))
         window.layoutIfNeeded()
     }
 
@@ -611,13 +660,8 @@ final class TimeRefreshTests {
 
     func texts(in cell: NSView) -> [String] {
         cell.layoutSubtreeIfNeeded()
-        return fields(in: cell).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
-    }
-
-    func fields(in view: NSView) -> [NSTextField] {
-        view.subviews.flatMap { subview in
-            (subview as? NSTextField).map { [$0] } ?? fields(in: subview)
-        }
+        return descendantViews(NSTextField.self, in: cell)
+            .filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
     }
 
     var dividers: Int {
@@ -690,13 +734,32 @@ final class TimeRefreshTests {
         // As `columnUnderRows`, at every width.
         controller.scrollView.autohidesScrollers = false
         var width: CGFloat = 0
-        for windowWidth in stride(from: 300, through: 1000, by: 2) {
-            window.setContentSize(NSSize(width: CGFloat(windowWidth), height: 400))
+        let tryWindowWidth = { (windowWidth: Int) -> CGFloat? in
+            self.window.setContentSize(NSSize(width: CGFloat(windowWidth), height: 400))
+            self.window.layoutIfNeeded()
+            let column = self.table.tableColumns[0].width
+            return height(today, column) < height(yesterday, column) ? column : nil
+        }
+        if let cached = Self.cachedRewrapWindowWidth[scrollers], let column = tryWindowWidth(cached) {
+            width = column
+        } else {
+            window.setContentSize(NSSize(width: 300, height: 400))
             window.layoutIfNeeded()
-            let column = table.tableColumns[0].width
-            if height(today, column) < height(yesterday, column) {
+            let inset = 300 - table.tableColumns[0].width
+            if let windowWidth = stride(from: 300, through: 1000, by: 2).first(where: {
+                let candidate = CGFloat($0) - inset
+                return height(today, candidate) < height(yesterday, candidate)
+            }), let column = tryWindowWidth(windowWidth) {
+                Self.cachedRewrapWindowWidth[scrollers] = windowWidth
                 width = column
-                break
+            } else {
+                for windowWidth in stride(from: 300, through: 1000, by: 2) {
+                    if let column = tryWindowWidth(windowWidth) {
+                        Self.cachedRewrapWindowWidth[scrollers] = windowWidth
+                        width = column
+                        break
+                    }
+                }
             }
         }
         controller.scrollView.autohidesScrollers = true

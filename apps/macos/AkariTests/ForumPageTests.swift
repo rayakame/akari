@@ -113,6 +113,7 @@ struct ForumPageTests {
     @Test
     func theThumbnailStaysInsideItsCard() throws {
         let (card, session) = try card(1)
+        defer { session.close() }
         #expect(card.media.count == 1)
         let image = try Rendered(
             ForumListCard(card: card, filter: [], now: ForumFakes.now) {}
@@ -131,23 +132,11 @@ struct ForumPageTests {
         #expect(!same(image.color(640 - 10 - 36, 100), image.color(640 - 10 - 80, 100)))
     }
 
-    func handAreas<Content: View>(in view: Content, size: NSSize) -> [NSRect] {
-        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
-        let window = TestWindow.make(size: size)
-        window.contentView = host
-        host.layoutSubtreeIfNeeded()
-        func areas(_ view: NSView) -> [CursorArea.Area] {
-            ((view as? CursorArea.Area).map { [$0] } ?? []) + view.subviews.flatMap(areas)
-        }
-        return areas(host).filter { $0.cursor == .pointingHand }.map {
-            $0.convert($0.bounds, to: nil)
-        }
-    }
-
     // Cards are buttons: the hand over all of them, as over Discord's.
     @Test
     func cardsShowTheHandEdgeToEdge() throws {
         let (card, session) = try card(0)
+        defer { session.close() }
         let size = NSSize(width: 600, height: 160)
 
         for (name, view) in [
@@ -173,6 +162,7 @@ struct ForumPageTests {
     func theBarsControlsShowTheHand() throws {
         var fakes = ForumFakes()
         let session = fakes.session()
+        defer { session.close() }
         let forum = try #require(session.forum)
         let size = NSSize(width: 900, height: 60)
 
@@ -193,6 +183,7 @@ struct ForumPageTests {
 
         var fakes = ForumFakes()
         let session = fakes.session()
+        defer { session.close() }
         let forum = try #require(session.forum)
         // Sort & View (laid out up to a point wider than it measures), 34 for the divider: the
         // rest holds two pills.
@@ -206,6 +197,7 @@ struct ForumPageTests {
     func aCardOpensItsPostBesideTheForum() async throws {
         var fakes = ForumFakes()
         let session = fakes.session()
+        defer { session.close() }
         let forum = try #require(session.forum)
         let post = forum.posts[1].id
 
@@ -219,6 +211,7 @@ struct ForumPageTests {
     func aShiftClickOpensThePostAlone() throws {
         var fakes = ForumFakes()
         let session = fakes.session()
+        defer { session.close() }
         let forum = try #require(session.forum)
         let post = forum.posts[1].id
 
@@ -235,6 +228,7 @@ struct ForumPageTests {
         var fakes = ForumFakes()
         fakes.untagged = true
         let session = fakes.session()
+        defer { session.close() }
         let card = try #require(session.forum?.posts[1])
         let size = NSSize(width: 600, height: 110)
         func fill(opened: Bool) throws -> NSColor? {
@@ -243,7 +237,7 @@ struct ForumPageTests {
             return try Rendered(view, size: size, scale: 2).color(300, 9)
         }
         func drawn(_ color: NSColor) throws -> NSColor? {
-            try Rendered(Color(nsColor: color), size: size, scale: 2).color(300, 9)
+            try Rendered.token(color)
         }
         func near(_ color: NSColor?, _ other: NSColor?) -> Bool {
             guard let color, let other else {
@@ -338,6 +332,7 @@ struct ForumCardReactionTests {
             }
             .frame(width: 200, height: 40),
             size: NSSize(width: 200, height: 40))
+        defer { view.close() }
         let refused = view.hands(.operationNotAllowed)
         let reacts = view.hands()
         try #require(refused.count == 1 && reacts.count == 1)
@@ -366,13 +361,16 @@ struct ForumCardReactionTests {
     // The chip lies over the card: the footer keeps its place, and its count starts after it.
     @Test
     func aListCardsFooterKeepsThePlaceOfItsChip() throws {
-        let (_, _, forum) = try forum(.list)
+        let (session, _, forum) = try forum(.list)
+        defer { session.close() }
         let reacted = try #require(forum.posts.first)
         let reaction = try #require(reacted.reaction)
         var fakes = ForumFakes()
         fakes.untagged = true
         fakes.posts = 1
-        let plain = try #require(fakes.session().forum?.posts.first)
+        let plainSession = fakes.session()
+        defer { plainSession.close() }
+        let plain = try #require(plainSession.forum?.posts.first)
         #expect(plain.reaction == nil)
         let width = { (card: ForumModel.Card) in
             NSHostingView(rootView: ForumCardFooter(card: card, now: ForumFakes.now)).fittingSize.width
@@ -384,6 +382,7 @@ struct ForumCardReactionTests {
         let shownFooter = ShownView(
             ForumCardFooter(card: reacted, now: ForumFakes.now),
             size: NSSize(width: 300, height: 30))
+        defer { shownFooter.close() }
         #expect(shownFooter.hands().isEmpty)
         #expect(shownFooter.hands(.operationNotAllowed).isEmpty)
     }
@@ -394,6 +393,10 @@ struct ForumCardReactionTests {
         let (session, account, forum) = try forum(.list)
         let view = ShownView(
             ForumPage(forum: forum, session: session, now: ForumFakes.now), size: NSSize(width: 700, height: 500))
+        defer {
+            view.close()
+            session.close()
+        }
         let card = try #require(view.hands().max { $0.width < $1.width }, "the card")
         let chip = try #require(view.hands().first { $0.height == ForumCardReaction.height })
         #expect(abs(chip.minX - (card.minX + 10)) < 0.5)
@@ -410,6 +413,10 @@ struct ForumCardReactionTests {
         let (session, account, forum) = try forum(.gallery)
         let view = ShownView(
             ForumPage(forum: forum, session: session, now: ForumFakes.now), size: NSSize(width: 700, height: 900))
+        defer {
+            view.close()
+            session.close()
+        }
         let chips = view.hands().filter { $0.height == ForumCardReaction.height }
         let chip = try #require(chips.first, "\(view.hands())")
 
@@ -425,6 +432,10 @@ struct ForumCardReactionTests {
         let size = layout == .gallery ? NSSize(width: 700, height: 1300) : NSSize(width: 700, height: 500)
         let view = ShownView(
             ForumPage(forum: forum, session: session, now: ForumFakes.now), size: size)
+        defer {
+            view.close()
+            session.close()
+        }
         let chips = view.hands(.operationNotAllowed).filter { $0.height == ForumCardReaction.height }
         try #require(chips.count == 2, "\(view.hands(.operationNotAllowed))")
         let other = try #require(

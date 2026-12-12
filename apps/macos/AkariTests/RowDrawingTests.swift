@@ -10,7 +10,13 @@ import Testing
 final class RowDrawingTests {
     // The controller of a table-hosted test, alive while the test reads its cells.
     var hold: MessageTableController?
-    let window = TestWindow.make(size: NSSize(width: 800, height: 700))
+    let window: NSWindow
+    private let windowLifetime: WindowLifetime
+
+    init() {
+        window = TestWindow.make(size: NSSize(width: 800, height: 700))
+        windowLifetime = WindowLifetime(window)
+    }
 
     func shown(_ view: NSView, appearance: NSAppearance.Name = .darkAqua) -> NSView {
         window.appearance = NSAppearance(named: appearance)
@@ -203,10 +209,7 @@ struct ConstraintConflictTests {
 
     let noon = berlinTime(2026, 10, 10, 12, 0)
 
-    func conflicts(
-        width: CGFloat = 1000, height: CGFloat = 900,
-        _ steps: [(MessageTableController) -> MessageTableState]
-    ) -> Int {
+    func withVisualizedConflicts<T>(_ body: () -> T) -> T {
         let key = "NSConstraintBasedLayoutVisualizeMutuallyExclusiveConstraints"
         let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
         UserDefaults.standard.setVolatileDomain(
@@ -214,20 +217,33 @@ struct ConstraintConflictTests {
         defer {
             UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
         }
-        let controller = MessageTableController(
-            calendar: { berlin }, now: { berlinTime(2026, 10, 10, 15, 0) }, pointer: { nil })
-        let window = TestWindow.hide(
-            RecordingWindow(
-                contentRect: NSRect(origin: .zero, size: NSSize(width: width, height: height)), styleMask: [.titled, .resizable],
-                backing: .buffered, defer: false))
-        window.contentView = controller.scrollView
-        window.layoutIfNeeded()
-        for step in steps {
-            controller.show(step(controller))
+        return body()
+    }
+
+    func conflicts(
+        width: CGFloat = 1000, height: CGFloat = 900,
+        _ steps: [(MessageTableController) -> MessageTableState]
+    ) -> Int {
+        withVisualizedConflicts {
+            let controller = MessageTableController(
+                calendar: { berlin }, now: { berlinTime(2026, 10, 10, 15, 0) }, pointer: { nil })
+            let window = TestWindow.hide(
+                RecordingWindow(
+                    contentRect: NSRect(origin: .zero, size: NSSize(width: width, height: height)), styleMask: [.titled, .resizable],
+                    backing: .buffered, defer: false))
+            defer {
+                window.contentView = nil
+                window.close()
+            }
+            window.contentView = controller.scrollView
             window.layoutIfNeeded()
-            window.displayIfNeeded()
+            for step in steps {
+                controller.show(step(controller))
+                window.layoutIfNeeded()
+                window.displayIfNeeded()
+            }
+            return window.conflicts
         }
-        return window.conflicts
     }
 
     func rows(_ range: ClosedRange<Int>, by authorOf: (Int) -> UInt64 = { UInt64($0 % 3) })
@@ -243,62 +259,60 @@ struct ConstraintConflictTests {
     // A reused cell's header goes from an app's tag to none.
     @Test
     func aHeaderLosingItsTagConflictsWithNothing() {
-        let key = "NSConstraintBasedLayoutVisualizeMutuallyExclusiveConstraints"
-        let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        UserDefaults.standard.setVolatileDomain(
-            arguments.merging([key: true]) { $1 }, forName: UserDefaults.argumentDomain)
-        defer {
-            UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
-        }
-        let window = TestWindow.hide(
-            RecordingWindow(
-                contentRect: NSRect(origin: .zero, size: NSSize(width: 600, height: 200)), styleMask: [.titled],
-                backing: .buffered, defer: false))
-        let cell = MessageCell()
-        window.contentView = cell
+        withVisualizedConflicts {
+            let window = TestWindow.hide(
+                RecordingWindow(
+                    contentRect: NSRect(origin: .zero, size: NSSize(width: 600, height: 200)), styleMask: [.titled],
+                    backing: .buffered, defer: false))
+            defer {
+                window.contentView = nil
+                window.close()
+            }
+            let cell = MessageCell()
+            window.contentView = cell
 
-        for (raw, user) in [(1, author(5, "Bot", bot: true)), (2, author(1))] {
-            let message = row(UInt64(raw), by: user, at: noon).message
-            cell.configure(
-                message, body: NSAttributedString(string: message.content), startsGroup: true,
-                groupTime: "12:00", shortTime: "12:00", fullDate: "")
-            window.layoutIfNeeded()
-        }
+            for (raw, user) in [(1, author(5, "Bot", bot: true)), (2, author(1))] {
+                let message = row(UInt64(raw), by: user, at: noon).message
+                cell.configure(
+                    message, body: NSAttributedString(string: message.content), startsGroup: true,
+                    groupTime: "12:00", shortTime: "12:00", fullDate: "")
+                window.layoutIfNeeded()
+            }
 
-        #expect(window.conflicts == 0)
+            #expect(window.conflicts == 0)
+        }
     }
 
     // SwiftUI puts the New Thread form's preview into the window before it gives it a size.
     @Test
     func aPreviewWithoutASizeYetConflictsWithNothing() {
-        let key = "NSConstraintBasedLayoutVisualizeMutuallyExclusiveConstraints"
-        let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        UserDefaults.standard.setVolatileDomain(
-            arguments.merging([key: true]) { $1 }, forName: UserDefaults.argumentDomain)
-        defer {
-            UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
-        }
-        let window = TestWindow.hide(
-            RecordingWindow(
-                contentRect: NSRect(origin: .zero, size: NSSize(width: 600, height: 300)), styleMask: [.titled],
-                backing: .buffered, defer: false))
-        let message = row(1, by: author(2, "Ray"), at: noon, content: "the message a thread starts from").message
-        let preview = MessagePreviewView()
-        MessagePreview.configure(preview.cell, with: message, now: noon)
+        withVisualizedConflicts {
+            let window = TestWindow.hide(
+                RecordingWindow(
+                    contentRect: NSRect(origin: .zero, size: NSSize(width: 600, height: 300)), styleMask: [.titled],
+                    backing: .buffered, defer: false))
+            defer {
+                window.contentView = nil
+                window.close()
+            }
+            let message = row(1, by: author(2, "Ray"), at: noon, content: "the message a thread starts from").message
+            let preview = MessagePreviewView()
+            MessagePreview.configure(preview.cell, with: message, now: noon)
 
-        window.contentView?.addSubview(preview)
-        window.layoutIfNeeded()
-        #expect(window.conflicts == 0)
-
-        let height = MessagePreview.height(of: message, width: 480)
-        for size in [NSSize(width: 480, height: height), .zero, NSSize(width: 480, height: height)] {
-            preview.frame = NSRect(origin: .zero, size: size)
+            window.contentView?.addSubview(preview)
             window.layoutIfNeeded()
-        }
+            #expect(window.conflicts == 0)
 
-        #expect(window.conflicts == 0)
-        #expect(preview.cell.superview === preview && preview.cell.frame == preview.bounds)
-        #expect(preview.cell.frame.height > 20)
+            let height = MessagePreview.height(of: message, width: 480)
+            for size in [NSSize(width: 480, height: height), .zero, NSSize(width: 480, height: height)] {
+                preview.frame = NSRect(origin: .zero, size: size)
+                window.layoutIfNeeded()
+            }
+
+            #expect(window.conflicts == 0)
+            #expect(preview.cell.superview === preview && preview.cell.frame == preview.bounds)
+            #expect(preview.cell.frame.height > 20)
+        }
     }
 
     @Test
@@ -388,10 +402,6 @@ struct ConstraintConflictTests {
 // every visible row; buttons are the costly part.
 @MainActor
 struct CellBuildingTests {
-    func buttons(in view: NSView) -> [NSButton] {
-        view.subviews.flatMap { ($0 as? NSButton).map { [$0] } ?? buttons(in: $0) }
-    }
-
     func configure(_ cell: MessageCell, _ delivery: Delivery) {
         let message = row(1, at: berlinTime(2026, 10, 10, 12, 0), delivery: delivery).message
         cell.configure(
@@ -404,14 +414,14 @@ struct CellBuildingTests {
     func aMessageCellBuildsItsRetryButtonsOnlyForAFailedMessage() {
         let cell = MessageCell()
         configure(cell, .sent)
-        #expect(buttons(in: cell).isEmpty)
+        #expect(descendantViews(NSButton.self, in: cell).isEmpty)
 
         configure(cell, .failed)
-        let shown = buttons(in: cell).filter { !$0.isHiddenOrHasHiddenAncestor }
+        let shown = descendantViews(NSButton.self, in: cell).filter { !$0.isHiddenOrHasHiddenAncestor }
         #expect(shown.map(\.title) == ["Retry", "Delete"])
 
         configure(cell, .sent)
-        #expect(buttons(in: cell).allSatisfy { $0.isHiddenOrHasHiddenAncestor })
+        #expect(descendantViews(NSButton.self, in: cell).allSatisfy { $0.isHiddenOrHasHiddenAncestor })
     }
 
     func replyParts(in view: NSView) -> [NSView] {
@@ -440,7 +450,7 @@ struct CellBuildingTests {
         configure(cell, .sent)
         cell.layoutSubtreeIfNeeded()
         #expect(replyParts(in: cell).isEmpty)
-        #expect(buttons(in: cell).isEmpty)
+        #expect(descendantViews(NSButton.self, in: cell).isEmpty)
 
         try configure(cell, answering: target())
         #expect(replyParts(in: cell).count == 2)
@@ -491,6 +501,10 @@ struct CellBuildingTests {
     @Test
     func aReusedCellShowsAReplyWhereANewCellDoes() throws {
         let window = TestWindow.make(size: NSSize(width: 600, height: 200))
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         func places(in cell: MessageCell) throws -> [NSRect] {
             try configure(cell, answering: target())
             window.layoutIfNeeded()

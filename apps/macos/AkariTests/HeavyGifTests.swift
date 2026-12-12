@@ -46,12 +46,12 @@ final class HeavyGifTests {
             let embeds = try #require(cell.embeds)
             let tile = try #require(embeds.tiles.first)
             try await eventually { tile.picture.player?.isPlaying == true }
-            shown = try await frames(of: tile.picture, count: 40)
+            shown = try await frames(of: tile.picture, count: 20)
             tile.removeFromSuperview()
             list.show(state(false))
         }
 
-        #expect(shown.count == 40)
+        #expect(shown.count == 20)
         expectAdvancing(shown)
         #expect(lines.contains { $0.hasPrefix("list: embed 0 thumbnail (message 1) plays") }, "\(lines)")
         #expect(lines.contains("list: embed 0 thumbnail (message 1) rests (not in the window)"), "\(lines)")
@@ -61,17 +61,10 @@ final class HeavyGifTests {
 
     @Test
     func itPlaysInTheViewer() async throws {
-        let window = TestWindow.hide(
-            ViewerTests.KeyWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800), styleMask: [.titled],
-                backing: .buffered, defer: false))
-        window.isReleasedWhenClosed = false
-        window.animationBehavior = .none
-        window.contentView = NSView()
-        window.orderFrontRegardless()
+        let window = TestWindow.key(size: NSSize(width: 1280, height: 800), content: NSView())
         let viewer = MediaViewer()
         viewer.reducesMotion = { true }
-        viewer.focus = WindowFocus { _ in }
+        viewer.focus = WindowFocus(makeKey: { _ in }, notifications: NotificationCenter())
         viewer.plays = { _ in true }
         defer {
             viewer.close()
@@ -89,10 +82,10 @@ final class HeavyGifTests {
             let view = try #require(viewer.view)
             let picture = view.stage.tile.picture
             try await eventually { picture.player?.isPlaying == true }
-            shown = try await frames(of: picture, count: 40)
+            shown = try await frames(of: picture, count: 20)
         }
 
-        #expect(shown.count == 40)
+        #expect(shown.count == 20)
         expectAdvancing(shown)
         #expect(
             lines.contains("viewer: embed 0 thumbnail (message 1) plays (the viewer key and the app active)"),

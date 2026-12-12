@@ -133,10 +133,7 @@ struct ListCursorTests {
 
     func retry() throws -> NSButton {
         let cell = try list.cell(of: 4)
-        func buttons(_ view: NSView) -> [NSButton] {
-            ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap(buttons)
-        }
-        return try #require(buttons(cell).first { $0.title == "Retry" })
+        return try #require(descendantViews(NSButton.self, in: cell).first { $0.title == "Retry" })
     }
 
     @Test
@@ -324,6 +321,10 @@ struct CursorAreaTests {
     @Test
     func anAreaTracksThePointerItselfKeyOrNot() throws {
         let window = TestWindow.make(size: NSSize(width: 200, height: 100))
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         let content = try #require(window.contentView)
         let hand = area(.pointingHand, at: NSRect(x: 20, y: 20, width: 60, height: 30), in: content)
 
@@ -363,6 +364,10 @@ struct CursorAreaTests {
     @Test
     func changingTheCursorWhileHoveredUpdatesTheLiveCursor() throws {
         let window = TestWindow.make(size: NSSize(width: 200, height: 100))
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         let content = try #require(window.contentView)
         let hand = area(.pointingHand, at: NSRect(x: 20, y: 20, width: 60, height: 30), in: content)
         let unhovered = area(.pointingHand, at: NSRect(x: 110, y: 20, width: 60, height: 30), in: content)
@@ -397,6 +402,10 @@ struct CursorAreaTests {
         #expect(NSCursor.current == .iBeam)
 
         let plainWindow = TestWindow.make(size: NSSize(width: 200, height: 100))
+        defer {
+            plainWindow.contentView = nil
+            plainWindow.close()
+        }
         let content = try #require(plainWindow.contentView)
         let lone = area(.pointingHand, at: NSRect(x: 20, y: 20, width: 60, height: 30), in: content)
         lone.mouseEntered(with: try event(.mouseEntered, at: NSPoint(x: 40, y: 30), in: plainWindow))
@@ -408,6 +417,10 @@ struct CursorAreaTests {
     @Test
     func clippedPartsOfAnAreaInsideAScrollViewDoNotClaimTheCursor() throws {
         let window = TestWindow.make(size: NSSize(width: 200, height: 220))
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         let content = try #require(window.contentView)
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
         let document = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 300))
@@ -440,10 +453,6 @@ struct CursorAreaTests {
 // What clicks shows the pointing hand: More Active Threads' rows, the bars over the list.
 @MainActor
 struct ClickableHandTests {
-    func handAreas<Content: View>(in view: Content, size: NSSize) -> [NSRect] {
-        BrowserButtonTests().handAreas(in: view, size: size)
-    }
-
     @Test
     func moreActiveThreadsRowsAndSeeAllShowTheHand() {
         let peek = ThreadPeek(

@@ -54,10 +54,7 @@ struct UnreadBarTests {
         -> NSEvent
     {
         try #require(
-            NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
-                windowNumber: list.window.windowNumber, context: nil, characters: characters,
-                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode))
+            keyDown(characters, keyCode: keyCode, modifiers: modifiers, windowNumber: list.window.windowNumber))
     }
 
     @Test
@@ -282,7 +279,7 @@ struct UnreadBarScreenTests {
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
         window.appearance = NSAppearance(named: appearance)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         // Inside the bar's left padding, at its middle; below it the messages show.
         let table = try await shownWithItsBar(session, in: host)
 
@@ -317,7 +314,7 @@ struct UnreadBarScreenTests {
         let announced = Announcements()
         let host = announcingHost(session, active: true, into: announced)
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         let table = try await shownWithItsBar(session, in: host)
         let bar = try #require(session.messages?.unreadBar)
         #expect(announced.texts == [UnreadBar.text(bar)])
@@ -338,7 +335,7 @@ struct UnreadBarScreenTests {
         let announced = Announcements()
         let host = announcingHost(session, active: false, into: announced)
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
 
         _ = try await shownWithItsBar(session, in: host)
 
@@ -351,12 +348,12 @@ struct UnreadBarScreenTests {
         let session = screens.formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         let table = try await shownWithItsBar(session, in: host)
         #expect(try lineOffset(in: table) < 0, "the line is above the view")
         let click = try point(120, 4 + 16, in: table)
-        try settleEvents(in: window)
         try await Presses.one {
+            try settleEvents(in: window)
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 window.sendEvent(
                     try #require(

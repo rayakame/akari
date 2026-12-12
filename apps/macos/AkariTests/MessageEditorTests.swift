@@ -23,16 +23,7 @@ struct MessageEditorTests {
 
     // What Auto Layout gives the shown cell at the column's width.
     func fittingHeight(of raw: UInt64) throws -> CGFloat {
-        let cell = try cell(raw)
-        let width = cell.widthAnchor.constraint(equalToConstant: list.table.tableColumns[0].width)
-        cell.translatesAutoresizingMaskIntoConstraints = false
-        width.isActive = true
-        defer {
-            width.isActive = false
-            cell.translatesAutoresizingMaskIntoConstraints = true
-        }
-        cell.layoutSubtreeIfNeeded()
-        return cell.fittingSize.height
+        try cell(raw).fittingHeight(atWidth: list.table.tableColumns[0].width)
     }
 
     func height(of raw: UInt64) -> CGFloat {
@@ -302,9 +293,10 @@ struct MessageEditorTests {
         }
         func blue(in rect: NSRect, of rep: NSBitmapImageRep) -> Bool {
             let scale = CGFloat(rep.pixelsWide) / hint.bounds.width
+            let rendered = Rendered(rep: rep, scale: scale)
             for x in Int(rect.minX * scale)..<Int(rect.maxX * scale) {
                 for y in Int(rect.minY * scale)..<Int(rect.maxY * scale) {
-                    if let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                    if let color = rendered.pixel(x, y),
                         color.blueComponent - color.redComponent > 0.25, color.alphaComponent > 0.5
                     {
                         return true
@@ -427,9 +419,9 @@ struct MessageEditorTests {
         threeMessages()
         edit(1, text: "first")
 
-        editor.hint.save.performClick(nil)
+        editor.hint.save.click()
         #expect(list.actions.calls.last == "save edit")
-        editor.hint.cancel.performClick(nil)
+        editor.hint.cancel.click()
         #expect(list.actions.calls.last == "cancel edit")
     }
 
@@ -621,7 +613,7 @@ struct MessageEditorTests {
     }
 
     @Test(arguments: [false, true])
-    func aRelativeTimesChangeOnTheEditedRowKeepsTheEditorsFocus(refreshesTimes: Bool) throws {
+    static func aRelativeTimesChangeOnTheEditedRowKeepsTheEditorsFocus(refreshesTimes: Bool) throws {
         let clock = TimeRefreshTests.Clock()
         clock.now = berlinTime(2026, 10, 10, 15, 0)
         let timers = TimeRefreshTests.Timers()

@@ -15,8 +15,7 @@ func target(
             kind: kind, author: author, fromWebhook: false, content: content, edited: edited,
             voiceMessage: false, hasAttachments: attachments, hasEmbeds: false, hasSticker: sticker,
             forwarded: false,
-            formatted: content.isEmpty
-                ? nil : RichText(text: content, formatted: formattedText(content: content))))
+            formatted: content.isEmpty ? nil : richText(content)))
 }
 
 /// A reply to message `to` of its channel, with the line the list's model would give its row.
@@ -630,8 +629,8 @@ struct ReplyLineBehaviorTests {
 
         #expect(!cell.replyLine.hovered && !cell.spine.hovered)
         #expect(list.controller.cursor(at: list.pointer.location ?? .zero) == .arrow)
-        cell.replyLine.content.performClick(nil)
-        cell.spine.performClick(nil)
+        cell.replyLine.content.click()
+        cell.spine.click()
         #expect(!list.actions.calls.contains { $0.hasPrefix("jump to target") })
     }
 
@@ -704,8 +703,8 @@ struct ReplyLineBehaviorTests {
         shown()
         let cell = try cell(5)
 
-        cell.replyLine.content.performClick(nil)
-        cell.spine.performClick(nil)
+        cell.replyLine.content.click()
+        cell.spine.click()
 
         #expect(list.actions.calls.filter { $0.hasPrefix("jump") } == ["jump to target of 5", "jump to target of 5"])
     }
@@ -715,7 +714,7 @@ struct ReplyLineBehaviorTests {
         shown()
         let cell = try cell(5)
 
-        let views = MessageMenuAreaTests.views(NSView.self, in: cell.replyLine) + [cell.replyLine, cell.spine]
+        let views = descendantViews(NSView.self, in: cell.replyLine) + [cell.replyLine, cell.spine]
         #expect(views.count > 4)
         #expect(views.allSatisfy { $0.trackingAreas.isEmpty })
     }
@@ -776,6 +775,22 @@ struct ReplyLineUpdateTests {
         #expect(!(try line(of: 90).showsBadge))
     }
 
+    func expectUnmoved(
+        _ before: [UInt64: (view: NSView?, y: CGFloat)], checksViews: Bool = true,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) {
+        let after = list.visibleViews()
+        if checksViews {
+            #expect(after.keys.sorted() == before.keys.sorted(), sourceLocation: sourceLocation)
+        }
+        for (raw, place) in before {
+            #expect(after[raw]?.y == place.y, "\(raw)", sourceLocation: sourceLocation)
+            if checksViews {
+                #expect(after[raw]?.view === place.view, "\(raw)", sourceLocation: sourceLocation)
+            }
+        }
+    }
+
     // The reply is above what the user reads: its target's deletion moves no row view.
     @Test
     func aTargetDeletedAboveTheReaderMovesNothing() throws {
@@ -787,12 +802,7 @@ struct ReplyLineUpdateTests {
 
         list.show(rows(.deleted))
 
-        let after = list.visibleViews()
-        #expect(after.keys.sorted() == before.keys.sorted())
-        for (raw, place) in before {
-            #expect(after[raw]?.y == place.y, "\(raw)")
-            #expect(after[raw]?.view === place.view, "\(raw)")
-        }
+        expectUnmoved(before)
         #expect((0..<list.table.numberOfRows).map { list.table.rect(ofRow: $0).height } == heights)
         #expect(list.clip.bounds.origin == origin)
         list.expectRowsMatchTheTimeline()
@@ -814,20 +824,13 @@ struct ReplyLineUpdateTests {
         list.show(rows)
 
         #expect(list.table.rect(ofRow: list.index(of: 90)).height == height + 22)
-        let after = list.visibleViews()
-        #expect(after.keys.sorted() == before.keys.sorted())
-        for (raw, place) in before {
-            #expect(after[raw]?.y == place.y, "\(raw)")
-            #expect(after[raw]?.view === place.view, "\(raw)")
-        }
+        expectUnmoved(before)
         list.expectRowsMatchTheTimeline()
 
         rows[0] = row(90, at: list.noon, content: "an answer")
         list.show(rows)
         #expect(list.table.rect(ofRow: list.index(of: 90)).height == height)
-        for (raw, place) in before {
-            #expect(list.visibleViews()[raw]?.y == place.y, "\(raw)")
-        }
+        expectUnmoved(before, checksViews: false)
     }
 
     @Test

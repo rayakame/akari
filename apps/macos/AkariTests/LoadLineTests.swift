@@ -15,12 +15,14 @@ struct LoadLineTests {
     let lines = Lines()
     let controller: MessageTableController
     let window: NSWindow
+    private let windowLifetime: WindowLifetime
     let opened = ContinuousClock.now
 
     init() {
         controller = MessageTableController(
             calendar: { berlin }, now: { berlinTime(2026, 10, 10, 15, 0) }, pointer: { nil })
         window = TestWindow.make(size: NSSize(width: 600, height: 400), style: [.titled, .resizable])
+        windowLifetime = WindowLifetime(window)
         window.contentView = controller.scrollView
         window.layoutIfNeeded()
     }
@@ -31,15 +33,27 @@ struct LoadLineTests {
         let write = LoadLog.write
         LoadLog.enabled = enabled
         LoadLog.write = { [lines] in lines.all.append($0) }
+        defer {
+            LoadLog.enabled = wasEnabled
+            LoadLog.write = write
+        }
         await body()
-        LoadLog.enabled = wasEnabled
-        LoadLog.write = write
     }
+
+    private static let cachedRows: [MessageListModel.Row] = {
+        let noon = berlinTime(2026, 10, 10, 12, 0)
+        return (UInt64(1)...100).map { raw in
+            row(raw, by: author(raw % 3 == 0 ? 2 : 1, "Mira"), at: noon + Double(raw) * 120)
+        }
+    }()
 
     func rows(_ range: ClosedRange<UInt64>, name: String = "Mira", content: String? = nil)
         -> [MessageListModel.Row]
     {
-        range.map { raw in
+        if name == "Mira", content == nil, range.lowerBound >= 1, range.upperBound <= 100 {
+            return Array(Self.cachedRows[Int(range.lowerBound - 1)...Int(range.upperBound - 1)])
+        }
+        return range.map { raw in
             row(
                 raw, by: author(raw % 3 == 0 ? 2 : 1, name), at: noon + Double(raw) * 120,
                 content: content)
@@ -77,14 +91,7 @@ struct LoadLineTests {
     // The line waits for the frame's commit, whose completion reaches the main queue only
     // once this test lets go of it.
     func settle(until done: (() -> Bool)? = nil) async {
-        guard let done else {
-            try? await Task.sleep(for: .milliseconds(200))
-            return
-        }
-        let deadline = ContinuousClock.now + .seconds(1)
-        repeat {
-            try? await Task.sleep(for: .milliseconds(10))
-        } while !done() && ContinuousClock.now < deadline
+        await AkariTests.settle(for: .seconds(1), until: done)
     }
 
     func pageLines(_ sequence: Int) -> [String] {
@@ -123,7 +130,7 @@ struct LoadLineTests {
 
             show(state(rows(1...99), load: load))
             show(state(rows(1...100), load: load))
-            await settle()
+            await quiet(for: .milliseconds(200))
 
             #expect(pageLines(1).count == 1)
         }
@@ -227,7 +234,7 @@ struct LoadLineTests {
                 state(
                     rows(50...99), load: trace(1, started: .now, failure: .ServerError(status: 500))
                 ))
-            await settle()
+            await settle { !pageLines(1).isEmpty }
 
             #expect(
                 pageLines(1) == ["channel 10 older page 1 failed after 412 ms: server error 500"])
@@ -240,7 +247,7 @@ struct LoadLineTests {
             show(state(rows(50...99), from: .window))
             await settle { lines.all.contains { $0.contains("opened") } }
             show(state(rows(50...100), from: .window))
-            await settle()
+            await quiet(for: .milliseconds(200))
 
             let opens = lines.all.filter { $0.contains("opened") }
             #expect(opens.count == 1)
@@ -286,7 +293,7 @@ struct LoadLineTests {
         await logging(enabled: false) {
             show(state(rows(50...99)))
             show(state(rows(1...99), load: trace(1, started: .now)))
-            await settle()
+            await quiet(for: .milliseconds(200))
 
             #expect(lines.all.isEmpty)
         }
@@ -297,7 +304,7 @@ struct LoadLineTests {
         await logging {
             show(state([]))
             show(state(rows(50...99), from: .disk))
-            await settle()
+            await quiet(for: .milliseconds(200))
             #expect(!lines.all.contains { $0.contains("opened") })
 
             let fresh = trace(1, started: opened, page: 100...100, kind: .latest)

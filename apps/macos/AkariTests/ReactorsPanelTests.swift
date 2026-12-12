@@ -28,6 +28,7 @@ struct ReactorsPanelTests {
     @Test
     func theWindowOpensOnTheEmojiWithTheMostReactionsAndLoadsItsUsers() async throws {
         let session = account.window()
+        defer { session.close() }
         let reactors = try #require(session.reactors)
 
         #expect(reactors.tabs.map(\.name) == [":tada:", ":thumbsup:"])
@@ -40,6 +41,7 @@ struct ReactorsPanelTests {
     @Test
     func thePanelDrawsItsTabsItsDividerAndItsRows() async throws {
         let session = account.window()
+        defer { session.close() }
         let reactors = try #require(session.reactors)
         await reactors.open()
         let size = NSSize(width: 600, height: 480)
@@ -89,6 +91,7 @@ struct ReactorsPanelTests {
              reaction("👍", 2)],
             people: ["🎉": [person(3, "Mira Belle", "mira"), person(4, "Kim", "kim")], "👍": [person(2, "Ray", "ray")]])
         let session = account.window()
+        defer { session.close() }
         let reactors = try #require(session.reactors)
         await reactors.open()
         let size = NSSize(width: 600, height: 480)
@@ -153,6 +156,7 @@ struct ReactorsPanelTests {
             [reaction("👍", 2)], people: ["👍": [person(2, "Ray", "ray"), person(3, "Mira", "mira")]],
             moderates: true)
         let session = account.window()
+        defer { session.close() }
         let reactors = try #require(session.reactors)
         await reactors.open()
         #expect(reactors.reactors.map(\.removable) == [true, true])
@@ -174,6 +178,7 @@ struct ReactorsPanelTests {
     @Test
     func theWindowClosesWhenTheSessionSaysSo() throws {
         let session = account.window()
+        defer { session.close() }
         #expect(session.reactors != nil)
 
         session.closeReactors()
@@ -184,6 +189,7 @@ struct ReactorsPanelTests {
     @Test
     func hoveredReactorRowAnimatesItsAvatar() async throws {
         let session = account.window()
+        defer { session.close() }
         let reactors = try #require(session.reactors)
         await reactors.open()
         let reactor = try #require(reactors.reactors.first)
@@ -192,8 +198,9 @@ struct ReactorsPanelTests {
                 .environment(\.windowFocused, true)
                 .environment(\.motion, .default),
             size: NSSize(width: 320, height: ReactorsLayout.rowHeight))
+        defer { shown.close() }
         let avatar = try #require(
-            MessageMenuAreaTests.views(ImageLayerView.self, in: shown.host).first)
+            descendantViews(ImageLayerView.self, in: shown.host).first)
 
         #expect(avatar.animates == true)
     }
@@ -208,8 +215,9 @@ struct ReactorsPanelTests {
                 .environment(\.windowFocused, true)
                 .environment(\.motion, motion),
             size: NSSize(width: 98, height: ReactorsLayout.tabHeight))
+        defer { shown.close() }
         let image = try #require(
-            MessageMenuAreaTests.views(ImageLayerView.self, in: shown.host).first)
+            descendantViews(ImageLayerView.self, in: shown.host).first)
 
         #expect(image.animates == true)
     }
@@ -288,24 +296,25 @@ final class ShownView {
         host.layoutSubtreeIfNeeded()
         for child in window.childWindows ?? [] {
             child.orderOut(nil)
+            child.close()
         }
+        window.contentView = nil
         window.orderOut(nil)
+        window.close()
     }
 
     /// The places that show the hand, from the view's top left.
     func hands(_ cursor: NSCursor = .pointingHand) -> [NSRect] {
-        func areas(_ view: NSView) -> [CursorArea.Area] {
-            ((view as? CursorArea.Area).map { [$0] } ?? []) + view.subviews.flatMap(areas)
-        }
         host.layoutSubtreeIfNeeded()
-        return areas(host).filter { $0.cursor == cursor }.map { host.convert($0.bounds, from: $0) }
+        return descendantViews(CursorArea.Area.self, in: host)
+            .filter { $0.cursor == cursor }.map { host.convert($0.bounds, from: $0) }
     }
 
     // SwiftUI takes a press and its release over a few run loop turns.
     func click(at point: NSPoint) async throws {
-        try settleEvents(in: window)
         let location = host.convert(point, to: nil)
         try await Presses.one {
+            try settleEvents(in: window)
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 window.sendEvent(
                     try #require(
@@ -313,7 +322,10 @@ final class ShownView {
                             with: type, location: location, modifierFlags: [],
                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                             context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)))
-                try await Task.sleep(for: .milliseconds(30))
+                for _ in 0..<3 {
+                    pumpMainRunLoop()
+                    await Task.yield()
+                }
             }
         }
     }
@@ -324,13 +336,12 @@ final class ShownView {
     ) async throws {
         for _ in 0..<5 {
             try await click(at: point)
-            let deadline = ContinuousClock.now + .seconds(1)
-            while ContinuousClock.now < deadline {
+            await settle(for: .seconds(1)) {
                 host.layoutSubtreeIfNeeded()
-                if landed() {
-                    return
-                }
-                try await Task.sleep(for: .milliseconds(20))
+                return landed()
+            }
+            if landed() {
+                return
             }
         }
         Issue.record("no press of five landed", sourceLocation: sourceLocation)
@@ -341,15 +352,8 @@ final class ShownView {
         _ what: String = "", _ condition: () throws -> Bool,
         sourceLocation: SourceLocation = #_sourceLocation
     ) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while ContinuousClock.now < deadline {
-            host.layoutSubtreeIfNeeded()
-            if try condition() {
-                return
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        Issue.record("not within 5 s: \(what)", sourceLocation: sourceLocation)
+        try await AkariTests.waitUntil(
+            what, layingOut: host, condition, sourceLocation: sourceLocation)
     }
 }
 
@@ -362,7 +366,7 @@ struct ReactorsPanelClickTests {
 
     func shown(
         _ account: ReactionsAccount, open: Bool = true, hovered: UserId? = nil
-    ) async throws -> (ReactorsModel, ShownView) {
+    ) async throws -> (SessionModel, ReactorsModel, ShownView) {
         let session = account.window()
         let reactors = try #require(session.reactors)
         if open {
@@ -370,7 +374,7 @@ struct ReactorsPanelClickTests {
         }
         let view = ShownView(
             ReactorsPanel(reactors: reactors, size: Self.size, hoveredRow: hovered, close: {}), size: Self.size)
-        return (reactors, view)
+        return (session, reactors, view)
     }
 
     func center(_ rect: NSRect) -> NSPoint { NSPoint(x: rect.midX, y: rect.midY) }
@@ -380,7 +384,11 @@ struct ReactorsPanelClickTests {
         let account = ReactionsAccount(
             [reaction("👍", 2)], people: ["👍": [person(2, "Ray", "ray"), person(3, "Mira", "mira")]])
 
-        let (reactors, view) = try await shown(account, open: false)
+        let (session, reactors, view) = try await shown(account, open: false)
+        defer {
+            session.close()
+            view.close()
+        }
 
         try await view.waitUntil("the first page") { reactors.reactors.count == 2 }
     }
@@ -390,7 +398,11 @@ struct ReactorsPanelClickTests {
         let account = ReactionsAccount(
             [reaction("👍", 2), reaction("🎉", 1)],
             people: ["👍": [person(2, "Ray", "ray")], "🎉": [person(3, "Mira", "mira")]])
-        let (reactors, view) = try await shown(account)
+        let (session, reactors, view) = try await shown(account)
+        defer {
+            session.close()
+            view.close()
+        }
         let tabs = view.hands().filter { $0.maxX <= Self.users }.sorted { $0.minY < $1.minY }
         try #require(tabs.count == 2)
 
@@ -405,7 +417,11 @@ struct ReactorsPanelClickTests {
             [reaction("👍", 3, me: true)],
             people: ["👍": [person(1, "Chris", "chris"), person(2, "Ray", "ray"), person(3, "Mira", "mira")]])
         // The ✕ shows, and takes a press, only while its row is hovered.
-        let (reactors, view) = try await shown(account, hovered: ReactionsAccount.me)
+        let (session, reactors, view) = try await shown(account, hovered: ReactionsAccount.me)
+        defer {
+            session.close()
+            view.close()
+        }
         let xs = view.hands().filter { $0.minX >= Self.users && $0.minY >= ReactorsLayout.headerHeight }
         #expect(xs.count == 1, "\(xs)")
         let x = try #require(xs.first)
@@ -422,7 +438,11 @@ struct ReactorsPanelClickTests {
     func aPageThatDidntComeSaysSoAndRetryAsksAgain() async throws {
         let account = ReactionsAccount([reaction("👍", 1)], people: ["👍": [person(2, "Ray", "ray")]])
         account.fails.withLock { $0 = true }
-        let (reactors, view) = try await shown(account)
+        let (session, reactors, view) = try await shown(account)
+        defer {
+            session.close()
+            view.close()
+        }
         try await view.waitUntil("the failure") { reactors.failed && !reactors.loading }
         let retry = try #require(
             view.hands().first { $0.minX >= Self.users && $0.minY >= ReactorsLayout.headerHeight })
@@ -440,7 +460,11 @@ struct ReactorsPanelClickTests {
         let account = ReactionsAccount([reaction("👍", 9)], people: ["👍": [person(2, "Ray", "ray")]])
         account.more.withLock { $0 = true }
 
-        let (_, view) = try await shown(account)
+        let (session, _, view) = try await shown(account)
+        defer {
+            session.close()
+            view.close()
+        }
 
         try await view.waitUntil("the next page") {
             account.asked.withLock { $0 } == [nil, UserId(rawValue: 2)]
@@ -488,6 +512,10 @@ struct ReactionsSessionWindowTests {
 
     @Test
     func theReactionsWindowOpensOverTheDimmedSession() async throws {
+        defer {
+            session.close()
+            view.close()
+        }
         let message = try row().message
 
         session.viewReactions(channelId: message.channelId, messageId: message.id)
@@ -498,17 +526,21 @@ struct ReactionsSessionWindowTests {
         }
         let shield = try #require(view.window.childWindows?.first { $0 is ShieldWindow })
         #expect(shield.backgroundColor.alphaComponent > 0.5)
-        session.close()
     }
 
     // A key panel: another of the app's windows taking the key closes it, and the key stays there.
     @Test
     func theWindowClosesWhenAnotherWindowTakesTheKey() async throws {
+        defer {
+            session.close()
+            view.close()
+        }
         let message = try row().message
         session.viewReactions(channelId: message.channelId, messageId: message.id)
         try await view.waitUntil("the window") { panel != nil }
         #expect(keys.keyed.last === panel)
         let other = TestWindow.make(size: NSSize(width: 400, height: 300))
+        defer { other.close() }
 
         keys.keyed.append(other)
         notifications.post(name: NSWindow.didBecomeKeyNotification, object: other)
@@ -517,37 +549,41 @@ struct ReactionsSessionWindowTests {
             session.reactors == nil && (view.window.childWindows ?? []).isEmpty
         }
         #expect(keys.keyed.last === other)
-        session.close()
     }
 
     // As the official modal: another app coming forward leaves it open.
     @Test
     func theWindowStaysWhileAnotherAppIsActive() async throws {
+        defer {
+            session.close()
+            view.close()
+        }
         let message = try row().message
         session.viewReactions(channelId: message.channelId, messageId: message.id)
         try await view.waitUntil("the window") { panel != nil }
         let shown = try #require(panel)
 
         notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
-        await withCheckedContinuation { continuation in
-            DispatchQueue.main.async { continuation.resume() }
-        }
+        await nextMainTurns(1)
 
         #expect(session.reactors != nil)
         #expect(panel === shown && shown.isVisible)
-        session.close()
     }
 
     func answer(_ button: String) async throws {
         try await view.waitUntil("the question") { view.window.attachedSheet != nil }
         let sheet = try #require(view.window.attachedSheet?.contentView)
-        let buttons = MessageMenuAreaTests.views(NSButton.self, in: sheet)
-        try #require(buttons.first { $0.title == button }).performClick(nil)
+        let buttons = descendantViews(NSButton.self, in: sheet)
+        try #require(buttons.first { $0.title == button }).click()
         try await view.waitUntil("the answer") { view.window.attachedSheet == nil }
     }
 
     @Test
     func theQuestionsNoRemovesNothingAndItsYesRemoves() async throws {
+        defer {
+            session.close()
+            view.close()
+        }
         let list = try #require(session.messages)
         let actions = session.messageActions(for: list) { _ in }
         let message = try row()
@@ -562,11 +598,14 @@ struct ReactionsSessionWindowTests {
 
         try await view.waitUntil("the removal") { !account.reactionCalls.withLock { $0 }.isEmpty }
         #expect(account.reactionCalls.withLock { $0 } == ["remove 👍 of \(message.message.id.rawValue)"])
-        session.close()
     }
 
     @Test
     func aRefusedReactionPlaysTheAlertSound() async throws {
+        defer {
+            session.close()
+            view.close()
+        }
         final class Sounds {
             var played = 0
         }
@@ -582,6 +621,5 @@ struct ReactionsSessionWindowTests {
         await list.reactions.toggle(.unicode("💯"), on: try row(), from: .hoverBar)
 
         try await view.waitUntil("the sound") { sounds.played == 1 }
-        session.close()
     }
 }

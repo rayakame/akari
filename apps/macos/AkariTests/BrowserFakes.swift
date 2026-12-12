@@ -93,7 +93,7 @@ nonisolated final class FakeBrowserStore: @unchecked Sendable {
                 system: false, avatar: .defaultAvatar(index: UInt8(author.rawValue % 6))),
             fromWebhook: false, content: content, timestamp: date, editedTimestamp: nil, pinned: true,
             mentionEveryone: false, attachments: [], embeds: [], stickers: [], componentsV2: false,
-            delivery: .sent, formatted: formattedText(content: content), mentionsMe: false,
+            delivery: .sent, formatted: cachedFormattedText(content), mentionsMe: false,
             reference: nil, hasThread: false, mentions: [], call: nil, roleSubscription: nil,
             purchasedProduct: nil, actor: nil, applicationName: nil, embedFields: [])
         if replying {
@@ -329,7 +329,7 @@ nonisolated final class BrowserStore: Store, @unchecked Sendable {
             timestamp: FakeBrowserStore.date(last.rawValue), editedTimestamp: nil,
             pinned: false, mentionEveryone: false, attachments: [], embeds: [],
             stickers: [], componentsV2: false, delivery: .sent,
-            formatted: formattedText(content: "test"),
+            formatted: cachedFormattedText("test"),
             mentionsMe: false, reference: nil, hasThread: false, mentions: [], call: nil,
             roleSubscription: nil, purchasedProduct: nil, actor: nil, applicationName: nil,
             embedFields: [])
@@ -394,7 +394,7 @@ nonisolated final class BrowserStore: Store, @unchecked Sendable {
                 timestamp: FakeBrowserStore.date(id.rawValue), editedTimestamp: nil,
                 pinned: false, mentionEveryone: false, attachments: [], embeds: [],
                 stickers: [], componentsV2: false, delivery: .sent,
-                formatted: formattedText(content: content), mentionsMe: false,
+                formatted: cachedFormattedText(content), mentionsMe: false,
                 reference: kind == .threadCreated
                     ? MessageReference(
                         messageId: nil, channelId: joined.first, guildId: FakeBrowserStore.guild)

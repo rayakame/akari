@@ -95,7 +95,7 @@ struct EditedMessageTests {
 
         let texts = textViews(in: cell).filter { !$0.isHiddenOrHasHiddenAncestor }
         let extras = try #require(texts.first { $0.string.contains("(edited)") })
-        let stickers = try #require(descendants(of: cell).first { $0 is StickerRow })
+        let stickers = try #require(descendantViews(StickerRow.self, in: cell).first)
         let reactions = try #require(cell.reactions)
         func top(_ view: NSView) -> CGFloat { cell.convert(view.bounds, from: view).maxY }
         #expect(top(extras) < top(stickers), "below the stickers")
@@ -229,7 +229,7 @@ struct EditedMessageTests {
             return product
         }
         func shown(in cell: NoticeCell) throws -> (text: CGFloat, icon: CGFloat) {
-            let parts = descendants(of: cell)
+            let parts = descendantViews(NSView.self, in: cell)
             let text = try #require(parts.first { $0 is MessageTextView })
             let icon = try #require(parts.first { $0 is RowIcon })
             return (alpha(of: text, in: cell), alpha(of: icon, in: cell))
@@ -274,11 +274,7 @@ struct EditedMessageTests {
         #expect(menu?.items.contains(where: { $0.title == "Copy" }) != true)
     }
 
-    func descendants(of view: NSView) -> [NSView] {
-        view.subviews + view.subviews.flatMap(descendants)
-    }
-
     func textViews(in view: NSView) -> [MessageTextView] {
-        descendants(of: view).compactMap { $0 as? MessageTextView }
+        descendantViews(MessageTextView.self, in: view)
     }
 }

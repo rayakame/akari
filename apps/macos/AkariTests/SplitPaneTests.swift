@@ -46,6 +46,7 @@ struct ThreadMenuTests {
             userId: UserId(rawValue: 1), account: account,
             memory: AccountMemory(defaults: MemoryDefaults())
         ) { _ in }
+        defer { session.close() }
         session.start()
         session.open(.guild(GuildId(rawValue: 1)))
         session.open(channel: FormattedStore.channelIds[0])
@@ -182,21 +183,14 @@ struct ResizeCursorTests {
                 .frame(width: SplitWidth.gap, height: 100)
                 .frame(width: 100, height: 100, alignment: .leading)
                 .takingFirstClicks())
-        let window = TestWindow.hide(
-            MessageTableTests.KeyWindow(
-                contentRect: NSRect(origin: .zero, size: NSSize(width: 100, height: 100)), styleMask: [.titled],
-                backing: .buffered, defer: false))
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.orderFrontRegardless()
-        defer { window.orderOut(nil) }
-        host.layoutSubtreeIfNeeded()
+        let window = TestWindow.key(size: NSSize(width: 100, height: 100), content: host)
+        defer {
+            window.contentView = nil
+            window.close()
+        }
 
         try drag(in: window, from: NSPoint(x: 4, y: 50), by: -40, release: false)
-        let deadline = ContinuousClock.now + .seconds(5)
-        while split.width != 520, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { split.width == 520 }
         #expect(split.width == CGFloat(520))
         #expect(cursor.pushed, "held with the pointer off the gap")
 
@@ -206,9 +200,7 @@ struct ResizeCursorTests {
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         window.sendEvent(up)
-        while cursor.pushed, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { !cursor.pushed }
         #expect(calls == ["push", "pop"])
     }
 
@@ -224,15 +216,17 @@ struct ResizeCursorTests {
         let window = TestWindow.make(size: NSSize(width: 100, height: 100))
         window.contentView = host
         window.orderFrontRegardless()
-        defer { window.orderOut(nil) }
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         host.layoutSubtreeIfNeeded()
         cursor.hover(true)
 
         host.rootView = AnyView(EmptyView())
-        let deadline = ContinuousClock.now + .seconds(5)
-        while pops == 0, ContinuousClock.now < deadline {
+        try await eventually {
             host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(20))
+            return pops > 0
         }
 
         #expect(pops == 1)
@@ -249,34 +243,45 @@ struct SplitHeaderTests {
     let menu = ThreadMenu.splitView(
         membership: SessionModel.MembershipItem(joins: true, enabled: true))
 
+    private static var defaultHeader: Rendered?
+
     func rendered(name: String = "t1", width: CGFloat = 480) throws -> Rendered {
+        if name == "t1", width == 480, let cached = Self.defaultHeader {
+            return cached
+        }
         var named = thread
         named.name = name
-        return try Rendered(
+        let image = try Rendered(
             SplitHeader(thread: named, menu: menu)
                 .frame(width: width)
                 .background(Color(nsColor: Palette.chat)).ignoresSafeArea(),
             size: NSSize(width: width, height: ChannelHeader.height + 1))
-    }
-
-    // The columns where something other than the background is drawn, in points.
-    func inkColumns(_ image: Rendered, rows: ClosedRange<CGFloat> = 8...40) -> [CGFloat] {
-        let background = image.color(1, 24)
-        let columns = 0..<image.rep.pixelsWide
-        return columns.filter { x in
-            stride(from: rows.lowerBound, through: rows.upperBound, by: 0.5).contains { y in
-                !same(image.pixel(x, Int(y * image.scale)), background)
-            }
-        }.map { CGFloat($0) / image.scale }
+        if name == "t1", width == 480 {
+            Self.defaultHeader = image
+        }
+        return image
     }
 
     // The ink of everything drawn between `xs`, as one range.
-    func ink(in xs: ClosedRange<CGFloat>, _ image: Rendered) -> ClosedRange<CGFloat>? {
-        let columns = inkColumns(image).filter { xs.contains($0) }
-        guard let first = columns.first, let last = columns.last else {
+    func ink(in xs: ClosedRange<CGFloat>, _ image: Rendered, rows: ClosedRange<CGFloat> = 8...40)
+        -> ClosedRange<CGFloat>?
+    {
+        let background = image.color(1, 24)
+        let low = max(0, Int((xs.lowerBound * image.scale).rounded(.up)))
+        let high = min(image.rep.pixelsWide - 1, Int((xs.upperBound * image.scale).rounded(.down)))
+        guard low <= high else {
             return nil
         }
-        return first...last
+        let ys = stride(from: rows.lowerBound, through: rows.upperBound, by: 0.5).map { Int($0 * image.scale) }
+        let hasInk: (Int) -> Bool = { x in
+            ys.contains { !same(image.pixel(x, $0), background) }
+        }
+        guard let first = (low...high).first(where: hasInk),
+            let last = (first...high).reversed().first(where: hasInk)
+        else {
+            return nil
+        }
+        return (CGFloat(first) / image.scale)...(CGFloat(last) / image.scale)
     }
 
     // 16 padding, the 20 icon at -1 and 9 before the name; 32 buttons 8 apart, 8 from the edge:
@@ -299,8 +304,7 @@ struct SplitHeaderTests {
 
     // A token as the renderer draws it: tokens come out shifted by the bitmap's color space.
     func drawn(_ token: NSColor) throws -> NSColor? {
-        try Rendered(Color(nsColor: token).ignoresSafeArea(), size: NSSize(width: 10, height: 10))
-            .color(5, 5)
+        try Rendered.token(token)
     }
 
     @Test
@@ -368,7 +372,7 @@ extension SessionScreenTests {
     }
 
     func tables(in host: NSView) -> [MessageTableView] {
-        views(MessageTableView.self, in: host).sorted {
+        descendantViews(MessageTableView.self, in: host).sorted {
             $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX
         }
     }
@@ -380,7 +384,7 @@ extension SessionScreenTests {
         let session = await splitSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { close(window, session) }
 
         try await waitUntil(host) { tables(in: host).count == 2 }
         let shown = tables(in: host)
@@ -388,7 +392,7 @@ extension SessionScreenTests {
         let (left, right) = (shown[0], shown[1])
         #expect((left.delegate as? MessageTableController)?.state.channelId == FormattedStore.channelIds[0])
         #expect((right.delegate as? MessageTableController)?.state.channelId == FormattedStore.threadId)
-        #expect(views(ComposerTextView.self, in: host).count == 2)
+        #expect(descendantViews(ComposerTextView.self, in: host).count == 2)
 
         session.closeSplit()
         try await waitUntil(host) { tables(in: host).count == 1 }
@@ -401,7 +405,7 @@ extension SessionScreenTests {
         let session = await splitSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { close(window, session) }
         try await waitUntil(host) {
             tables(in: host).count == 2 && tables(in: host).allSatisfy { $0.numberOfRows > 20 }
         }
@@ -410,7 +414,7 @@ extension SessionScreenTests {
             clip.scroll(to: NSPoint(x: 0, y: 0))
             table.enclosingScrollView?.reflectScrolledClipView(clip)
         }
-        let composers = views(ComposerTextView.self, in: host).sorted {
+        let composers = descendantViews(ComposerTextView.self, in: host).sorted {
             $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX
         }
         try #require(composers.count == 2)
@@ -454,7 +458,7 @@ extension SessionScreenTests {
         let session = await splitSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = wideWindow(host, width: 1440)
-        defer { window.orderOut(nil) }
+        defer { close(window, session) }
         try await waitUntil(host) { tables(in: host).count == 2 }
         let shown = tables(in: host)
         try #require(shown.count == 2)
@@ -466,16 +470,24 @@ extension SessionScreenTests {
         // The channel's border is its card's last point, the split's its first.
         #expect(abs(right.minX - left.maxX - (8 + 1)) <= 0.5, "\(left) \(right)")
         host.layoutSubtreeIfNeeded()
-        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: rep)
-        let scale = CGFloat(rep.pixelsWide) / host.bounds.width
-        let color = { (x: CGFloat, y: CGFloat) in
-            rep.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB)
-        }
         let y = host.bounds.height - right.midY
-        let frameColor = try Rendered(
-            Color(nsColor: Palette.frame).ignoresSafeArea(), size: NSSize(width: 10, height: 10)
-        ).color(5, 5)
+        let stripX = max(0, floor(left.maxX - 2))
+        let stripWidth = min(host.bounds.width - stripX, ceil(right.minX + 2) - stripX)
+        let stripTop = max(0, floor(y - 2))
+        let stripHeight = min(host.bounds.height - stripTop, 5)
+        let captureRect =
+            host.isFlipped
+            ? NSRect(x: stripX, y: stripTop, width: stripWidth, height: stripHeight)
+            : NSRect(
+                x: stripX, y: host.bounds.height - (stripTop + stripHeight),
+                width: stripWidth, height: stripHeight)
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: captureRect))
+        host.cacheDisplay(in: captureRect, to: rep)
+        let rendered = Rendered(rep: rep, scale: CGFloat(rep.pixelsWide) / captureRect.width)
+        let color = { (x: CGFloat, y: CGFloat) in
+            rendered.color(x - stripX, y - stripTop)
+        }
+        let frameColor = try Rendered.token(Palette.frame)
         for x in stride(from: left.maxX + 0.25, through: right.minX - 1.25, by: 0.5) {
             #expect(same(color(x, y), frameColor), "the gap at \(x)")
         }
@@ -490,7 +502,7 @@ extension SessionScreenTests {
         let session = await splitSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = wideWindow(host, width: 1100)
-        defer { window.orderOut(nil) }
+        defer { close(window, session) }
         try await waitUntil(host) { tables(in: host).count == 2 }
         let shown = tables(in: host)
         try #require(shown.count == 2)
@@ -509,37 +521,20 @@ extension SessionScreenTests {
         let account = FormattedAccount(contents: ["test"], thread: true)
         let session = formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
-        // A test's window never becomes key on its own.
-        let window = TestWindow.hide(
-            MessageTableTests.KeyWindow(
-                contentRect: NSRect(origin: .zero, size: NSSize(width: 1440, height: 600)), styleMask: [.titled],
-                backing: .buffered, defer: false))
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.orderFrontRegardless()
-        defer { window.orderOut(nil) }
-        try await waitUntil(host) { views(ComposerTextView.self, in: host).count == 1 }
-        let focused = { () -> ChannelId? in
-            guard let responder = window.firstResponder as? ComposerTextView else {
-                return nil
-            }
-            let composers = views(ComposerTextView.self, in: host).sorted {
-                frame(of: $0).minX < frame(of: $1).minX
-            }
-            return composers.firstIndex(of: responder).map {
-                $0 == 0 ? FormattedStore.channelIds[0] : FormattedStore.threadId
-            }
-        }
+        let window = keyWindow(host, width: 1440)
+        defer { close(window, session) }
+        try await waitUntil(host) { descendantViews(ComposerTextView.self, in: host).count == 1 }
+        let focused = { self.focusedPane(in: host, of: window) }
 
         await session.openBeside(thread: FormattedStore.threadId, from: FormattedStore.channelIds[0])
         try await waitUntil(host) { focused() == FormattedStore.threadId }
         #expect(!session.focusSplit, "the request is consumed")
 
         session.open(channel: FormattedStore.channelIds[1])
-        try await waitUntil(host) { views(ComposerTextView.self, in: host).count == 1 }
+        try await waitUntil(host) { descendantViews(ComposerTextView.self, in: host).count == 1 }
         session.go(to: FormattedStore.channelIds[0])
         try await waitUntil(host) {
-            views(ComposerTextView.self, in: host).count == 2
+            descendantViews(ComposerTextView.self, in: host).count == 2
                 && focused() == FormattedStore.channelIds[0]
         }
         #expect(focused() == FormattedStore.channelIds[0])
@@ -550,7 +545,7 @@ extension SessionScreenTests {
         guard let responder = window.firstResponder as? ComposerTextView else {
             return nil
         }
-        let composers = views(ComposerTextView.self, in: host).sorted { frame(of: $0).minX < frame(of: $1).minX }
+        let composers = descendantViews(ComposerTextView.self, in: host).sorted { frame(of: $0).minX < frame(of: $1).minX }
         return composers.firstIndex(of: responder).map {
             $0 == 0 ? FormattedStore.channelIds[0] : FormattedStore.threadId
         }
@@ -565,7 +560,7 @@ extension SessionScreenTests {
     func openFocusedSplit(_ session: SessionModel, in host: NSView, of window: NSWindow) async throws
         -> MessageListModel
     {
-        try await waitUntil(host) { views(ComposerTextView.self, in: host).count == 1 }
+        try await waitUntil(host) { descendantViews(ComposerTextView.self, in: host).count == 1 }
         await session.openBeside(thread: FormattedStore.threadId, from: FormattedStore.channelIds[0])
         try await waitUntil(host) {
             focusedPane(in: host, of: window) == FormattedStore.threadId && !session.focusChannel
@@ -582,9 +577,10 @@ extension SessionScreenTests {
         let session = formattedSession(account)
         // A screen test run keeps the app active: another suite's window taking the key would close it.
         let host = NSHostingView(
-            rootView: SessionScreen(session: session).environment(\.windowFocus, WindowFocus(keyWindow: { nil })))
+            rootView: SessionScreen(session: session)
+                .environment(\.windowFocus, WindowFocus(keyWindow: { nil }, notifications: NotificationCenter())))
         let window = keyWindow(host, width: 1440)
-        defer { window.orderOut(nil) }
+        defer { close(window, session) }
         let split = try await openFocusedSplit(session, in: host, of: window)
         let row = try #require(split.rows.last)
 
@@ -608,9 +604,11 @@ extension SessionScreenTests {
         let account = FormattedAccount(contents: ["test"], thread: true)
         account.formattedStore.editable.withLock { $0 = true }
         let session = formattedSession(account)
-        let host = NSHostingView(rootView: SessionScreen(session: session))
+        let host = NSHostingView(
+            rootView: SessionScreen(session: session)
+                .environment(\.windowFocus, WindowFocus(keyWindow: { nil }, notifications: NotificationCenter())))
         let window = keyWindow(host, width: 1440)
-        defer { window.orderOut(nil) }
+        defer { close(window, session) }
         let split = try await openFocusedSplit(session, in: host, of: window)
         let row = try #require(split.rows.last)
 
@@ -630,9 +628,11 @@ extension SessionScreenTests {
         let account = FormattedAccount(contents: ["test"], thread: true)
         account.formattedStore.editable.withLock { $0 = true }
         let session = formattedSession(account)
-        let host = NSHostingView(rootView: SessionScreen(session: session))
+        let host = NSHostingView(
+            rootView: SessionScreen(session: session)
+                .environment(\.windowFocus, WindowFocus(keyWindow: { nil }, notifications: NotificationCenter())))
         let window = keyWindow(host, width: 1440)
-        defer { window.orderOut(nil) }
+        defer { close(window, session) }
         let split = try await openFocusedSplit(session, in: host, of: window)
         let row = try #require(split.rows.last)
         let controller = try #require(tables(in: host).last?.delegate as? MessageTableController)
@@ -662,9 +662,11 @@ extension SessionScreenTests {
         let account = FormattedAccount(contents: ["test"], thread: true)
         account.formattedStore.pinnable.withLock { $0 = true }
         let session = formattedSession(account)
-        let host = NSHostingView(rootView: SessionScreen(session: session))
+        let host = NSHostingView(
+            rootView: SessionScreen(session: session)
+                .environment(\.windowFocus, WindowFocus(keyWindow: { nil }, notifications: NotificationCenter())))
         let window = keyWindow(host, width: 1440)
-        defer { window.orderOut(nil) }
+        defer { close(window, session) }
         let split = try await openFocusedSplit(session, in: host, of: window)
         let row = try #require(split.rows.last)
 
@@ -680,14 +682,7 @@ extension SessionScreenTests {
 
     func keyWindow(_ host: NSView, width: CGFloat) -> NSWindow {
         // A test's window never becomes key on its own.
-        let window = TestWindow.hide(
-            MessageTableTests.KeyWindow(
-                contentRect: NSRect(origin: .zero, size: NSSize(width: width, height: 600)), styleMask: [.titled],
-                backing: .buffered, defer: false))
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.orderFrontRegardless()
-        return window
+        TestWindow.key(size: NSSize(width: width, height: 600), style: [.titled], content: host)
     }
 
     // Kept until Akari quits: a drag through the gap stores nothing, and each launch starts at
@@ -700,9 +695,10 @@ extension SessionScreenTests {
         let host = NSHostingView(
             rootView: SessionScreen(session: session, splitWidth: split).takingFirstClicks())
         let window = keyWindow(host, width: 1440)
-        defer { window.orderOut(nil) }
+        defer { close(window, session) }
         try await waitUntil(host) { tables(in: host).count == 2 }
-        let stored = { UserDefaults.standard.dictionaryRepresentation() as NSDictionary }
+        let domain = Bundle.main.bundleIdentifier ?? ""
+        let stored = { UserDefaults.standard.persistentDomain(forName: domain) as NSDictionary? }
         let before = stored()
 
         // Two widths: a stored value can't match both.
@@ -718,7 +714,7 @@ extension SessionScreenTests {
     }
 
     func composers(in host: NSView) -> [ComposerTextView] {
-        views(ComposerTextView.self, in: host).sorted { frame(of: $0).minX < frame(of: $1).minX }
+        descendantViews(ComposerTextView.self, in: host).sorted { frame(of: $0).minX < frame(of: $1).minX }
     }
 
     // With nothing to mark or load, Escape closes the split, as the official client's does, and
@@ -729,7 +725,7 @@ extension SessionScreenTests {
         let session = await splitSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = keyWindow(host, width: 1440)
-        defer { window.orderOut(nil) }
+        defer { close(window, session) }
         try await waitUntil(host) { composers(in: host).count == 2 }
         let shown = composers(in: host)
         try #require(shown.count == 2)
@@ -753,7 +749,7 @@ extension SessionScreenTests {
         let session = formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = wideWindow(host, width: 1440)
-        defer { window.orderOut(nil) }
+        defer { close(window, session) }
         try await waitUntil(host) {
             tables(in: host).count == 1 && tables(in: host)[0].numberOfRows > 20
         }
@@ -780,23 +776,31 @@ extension SessionScreenTests {
         #expect(abs(clip.bounds.origin.y - place) <= 1, "\(clip.bounds.origin.y) \(place)")
     }
 
+    // Rasterizes the top strip `[0, height]` (measured from the window's top) once as a `Rendered`.
+    func topStrip(height: CGFloat, in host: NSView) throws -> Rendered {
+        host.layoutSubtreeIfNeeded()
+        let stripHeight = min(host.bounds.height, height)
+        let captureRect =
+            host.isFlipped
+            ? NSRect(x: 0, y: 0, width: host.bounds.width, height: stripHeight)
+            : NSRect(
+                x: 0, y: host.bounds.height - stripHeight,
+                width: host.bounds.width, height: stripHeight)
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: captureRect))
+        host.cacheDisplay(in: captureRect, to: rep)
+        return Rendered(rep: rep, scale: CGFloat(rep.pixelsWide) / captureRect.width)
+    }
+
     // The y of the line under the header at `x`, from the window's top: the first row below the
     // header's middle that isn't the header's background.
-    func headerLine(at x: CGFloat, in host: NSView) throws -> (y: CGFloat, color: NSColor?) {
-        host.layoutSubtreeIfNeeded()
-        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: rep)
-        let scale = CGFloat(rep.pixelsWide) / host.bounds.width
-        let color = { (y: CGFloat) in
-            rep.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB)
-        }
+    func headerLine(at x: CGFloat, in rendered: Rendered) throws -> (y: CGFloat, color: NSColor?) {
         let middle = TitleBar.height + ChannelHeader.height / 2
-        let background = color(middle)
+        let background = rendered.color(x, middle)
         let y = try #require(
             stride(from: middle, through: middle + 40, by: 0.5).first {
-                !same(color($0), background)
+                !same(rendered.color(x, $0), background)
             })
-        return (y, color(y))
+        return (y, rendered.color(x, y))
     }
 
     // One line under both headers, level, whether the split is docked or floats.
@@ -807,16 +811,17 @@ extension SessionScreenTests {
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = wideWindow(host, width: width)
         window.appearance = NSAppearance(named: .darkAqua)
-        defer { window.orderOut(nil) }
+        defer { close(window, session) }
         try await waitUntil(host) { tables(in: host).count == 2 }
         let shown = tables(in: host)
         try #require(shown.count == 2)
+        let strip = try topStrip(height: TitleBar.height + ChannelHeader.height + 40, in: host)
 
         // Where both headers draw nothing above their lines: left of the channel's Threads and pins
         // buttons, and the split's middle (a floating split covers the channel's right end).
         let channelX = min(frame(of: shown[0]).maxX, frame(of: shown[1]).minX) - 120
-        let channel = try headerLine(at: channelX, in: host)
-        let split = try headerLine(at: frame(of: shown[1]).midX, in: host)
+        let channel = try headerLine(at: channelX, in: strip)
+        let split = try headerLine(at: frame(of: shown[1]).midX, in: strip)
 
         #expect(channel.y == split.y, "\(channel.y) \(split.y)")
         #expect(same(channel.color, split.color), "one line, not two")
@@ -834,22 +839,15 @@ extension SessionScreenTests {
         window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = host
         window.orderFrontRegardless()
-        defer { window.orderOut(nil) }
+        defer { close(window, session) }
         try await waitUntil(host) { tables(in: host).count == 2 }
         let shown = tables(in: host)
         try #require(shown.count == 2)
         let channel = frame(of: try #require(shown[0].enclosingScrollView))
         let split = frame(of: try #require(shown[1].enclosingScrollView))
-        host.layoutSubtreeIfNeeded()
-        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: rep)
-        let scale = CGFloat(rep.pixelsWide) / host.bounds.width
-        let color = { (x: CGFloat, y: CGFloat) in
-            rep.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB)
-        }
-        let frameColor = try Rendered(
-            Color(nsColor: Palette.frame).ignoresSafeArea(), size: NSSize(width: 10, height: 10)
-        ).color(5, 5)
+        let rendered = try topStrip(height: 105, in: host)
+        let color = { (x: CGFloat, y: CGFloat) in rendered.color(x, y) }
+        let frameColor = try Rendered.token(Palette.frame)
 
         // Above and below the centered title across the window, through it above the split.
         let splitLeft = split.minX - 1 - SplitWidth.gap

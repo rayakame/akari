@@ -13,7 +13,7 @@ final class HoverTimeTests {
     let times = TimestampText(
         locale: Locale(identifier: "en_US"), timeZone: TimeZone(identifier: "Europe/Berlin")!,
         calendar: Calendar(identifier: .gregorian))
-    var retained: [NSWindow] = []
+    var retained: [WindowLifetime] = []
 
     // Below the row's top, in points: where a one-line follow-up's capitals are centered, 3 to
     // its 22 line and the line's middle.
@@ -33,9 +33,10 @@ final class HoverTimeTests {
         // The glyphs in `columns` (points from the left), from the row's top; antialiased edges
         // count from half cover.
         func ink(_ columns: Range<CGFloat>) -> Ink? {
+            let rendered = Rendered(rep: rep, scale: scale)
             let xs = Int(columns.lowerBound * scale)..<Int(columns.upperBound * scale)
             let inked = (0..<rep.pixelsHigh).filter { y in
-                xs.contains { x in (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 }
+                xs.contains { x in (rendered.pixel(x, y)?.alphaComponent ?? 0) > 0.5 }
             }
             guard let first = inked.first, let last = inked.last else {
                 return nil
@@ -57,7 +58,7 @@ final class HoverTimeTests {
         let width: CGFloat = 600
         let height = MessageCell.height(message, body: body, startsGroup: false, width: width)
         let window = ScaledWindow.make(scale: 2)
-        retained.append(window)
+        retained.append(WindowLifetime(window))
         window.appearance = NSAppearance(named: .darkAqua)
         window.setContentSize(NSSize(width: width, height: height))
         let cell = MessageCell()

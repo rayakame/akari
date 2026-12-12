@@ -259,18 +259,27 @@ struct ThreadFormFieldTests {
     func typingNamesTheThreadWithoutLineBreaks() throws {
         let session = session()
         let (window, field) = try hosted(session)
+        defer {
+            session.close()
+            window.contentView = nil
+            window.close()
+        }
         window.makeFirstResponder(field)
 
         field.currentEditor()?.insertText("two\nlines")
 
         #expect(session.threadForm?.name == "two lines")
-        window.close()
     }
 
     @Test
     func escapeInTheNameClosesTheForm() throws {
         let session = session()
         let (window, field) = try hosted(session)
+        defer {
+            session.close()
+            window.contentView = nil
+            window.close()
+        }
         window.makeFirstResponder(field)
         session.threadForm?.name = "kept"
         let escape = try #require(escapeKey())
@@ -281,22 +290,23 @@ struct ThreadFormFieldTests {
         #expect(session.threadForm == nil)
         session.openThreadForm(in: FakeBrowserStore.parent, location: .threadBrowserToolbar)
         #expect(session.threadForm?.name == "kept")
-        window.close()
     }
 
     @Test
     func returnInTheNameSubmits() async throws {
         let session = session()
         let (window, field) = try hosted(session)
+        defer {
+            session.close()
+            window.contentView = nil
+            window.close()
+        }
         window.makeFirstResponder(field)
 
         (field.currentEditor() as? NSTextView)?.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        for _ in 0..<100 where session.threadForm?.messageError == nil {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await waitUntil("message required") { session.threadForm?.messageError != nil }
 
         #expect(session.threadForm?.messageError == ThreadFormModel.messageRequired)
-        window.close()
     }
 }
 
@@ -316,8 +326,8 @@ struct MessageMenuItemsTests {
 
         #expect(items.map(\.title) == ["Create Thread", "", "Copy Text", "Copy Message Link"])
         #expect(items[1].isSeparatorItem)
-        items[0].target?.perform(items[0].action, with: items[0])
-        items[3].target?.perform(items[3].action, with: items[3])
+        _ = items[0].target?.perform(items[0].action, with: items[0])
+        _ = items[3].target?.perform(items[3].action, with: items[3])
         #expect(ran == [.createThread, .copyLink])
     }
 
@@ -357,24 +367,35 @@ struct ThreadBrowserCreateTests {
         return (image, session)
     }
 
+    private static let brandColor: NSColor? = try? Rendered.token(Palette.brand)
+
+    func isBrand(_ color: NSColor?) -> Bool {
+        guard let color, let brand = Self.brandColor else {
+            return false
+        }
+        return abs(color.redComponent - brand.redComponent) < 0.06
+            && abs(color.blueComponent - brand.blueComponent) < 0.06
+            && abs(color.greenComponent - brand.greenComponent) < 0.06
+    }
+
     func brandRows(_ image: Rendered, x: CGFloat, ys: ClosedRange<CGFloat>) -> [CGFloat] {
         stride(from: ys.lowerBound, through: ys.upperBound, by: 0.5).filter { y in
-            !brand(image, xs: x...x, ys: y...y).isEmpty
+            isBrand(image.color(x, y))
         }
     }
 
     func brand(_ image: Rendered, xs: ClosedRange<CGFloat>, ys: ClosedRange<CGFloat>) -> [CGFloat] {
-        let brand = try? Rendered(
-            Color(nsColor: Palette.brand).ignoresSafeArea(), size: NSSize(width: 10, height: 10)
-        ).color(5, 5)
-        return stride(from: xs.lowerBound, through: xs.upperBound, by: 0.5).filter { x in
+        stride(from: xs.lowerBound, through: xs.upperBound, by: 0.5).filter { x in
             stride(from: ys.lowerBound, through: ys.upperBound, by: 0.5).contains { y in
-                guard let color = image.color(x, y), let brand else {
-                    return false
-                }
-                return abs(color.redComponent - brand.redComponent) < 0.06
-                    && abs(color.blueComponent - brand.blueComponent) < 0.06
-                    && abs(color.greenComponent - brand.greenComponent) < 0.06
+                isBrand(image.color(x, y))
+            }
+        }
+    }
+
+    func hasBrand(_ image: Rendered, xs: ClosedRange<CGFloat>, ys: ClosedRange<CGFloat>) -> Bool {
+        stride(from: xs.lowerBound, through: xs.upperBound, by: 0.5).contains { x in
+            stride(from: ys.lowerBound, through: ys.upperBound, by: 0.5).contains { y in
+                isBrand(image.color(x, y))
             }
         }
     }
@@ -404,7 +425,7 @@ struct ThreadBrowserCreateTests {
     func theEmptyStateOffersCreateThread() throws {
         let (image, _) = try rendered(creation: ThreadCreation(public: false, private: true), empty: true)
 
-        #expect(!brand(image, xs: 140...340, ys: 300...620).isEmpty)
+        #expect(hasBrand(image, xs: 140...340, ys: 300...620))
     }
 
     @Test
@@ -462,9 +483,7 @@ struct ThreadFormFocusTests {
         let window = TestWindow.make(size: host.frame.size)
 
         window.contentView = host
-        for _ in 0..<100 where session.focusThreadForm {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await waitUntil("name field focused", layingOut: host) { !session.focusThreadForm }
 
         let field = try #require(ThreadFormFieldTests.fields(in: host).first)
         #expect(!session.focusThreadForm)
@@ -488,9 +507,9 @@ struct ThreadFormKeysTests {
         window.contentView = host
         window.orderFrontRegardless()
         try await screen.waitUntil(host) {
-            !screen.views(MessageTableView.self, in: host).isEmpty
+            !descendantViews(MessageTableView.self, in: host).isEmpty
                 && !ThreadFormFieldTests.fields(in: host).isEmpty
-                && screen.views(ComposerTextView.self, in: host).count == 2
+                && descendantViews(ComposerTextView.self, in: host).count == 2
         }
         return (session, account, host, window)
     }
@@ -498,7 +517,7 @@ struct ThreadFormKeysTests {
     func formComposer(_ host: NSView) throws -> ComposerTextView {
         // The form's is the right one.
         try #require(
-            screen.views(ComposerTextView.self, in: host).max {
+            descendantViews(ComposerTextView.self, in: host).max {
                 $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX
             })
     }
@@ -510,7 +529,11 @@ struct ThreadFormKeysTests {
     @Test(arguments: [false, true])
     func escapeClosesTheFormFromEitherField(inName: Bool) async throws {
         let (session, _, host, window) = try await shown()
-        defer { window.close() }
+        defer {
+            session.close()
+            window.contentView = nil
+            window.close()
+        }
         let escape = try #require(escapeKey())
         if inName {
             let field = try nameField(host)
@@ -538,7 +561,7 @@ struct ThreadFormKeysTests {
             field.currentEvent = { key }
             (field.currentEditor() as? NSTextView)?.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
         case .formComposer, .channelComposer:
-            let composers = screen.views(ComposerTextView.self, in: host).sorted {
+            let composers = descendantViews(ComposerTextView.self, in: host).sorted {
                 $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX
             }
             let composer = try #require(place == .formComposer ? composers.last : composers.first)
@@ -550,18 +573,22 @@ struct ThreadFormKeysTests {
     @Test(arguments: EscapePlace.allCases)
     func escapeCancelsAPendingReplyBeforeItClosesTheForm(in place: EscapePlace) async throws {
         let (session, account, host, window) = try await shown()
-        defer { window.close() }
+        defer {
+            session.close()
+            window.contentView = nil
+            window.close()
+        }
         account.formattedStore.answerable.withLock { $0 = true }
         let list = try #require(session.messages)
         list.composer.startReply(to: try #require(list.rows.last), shift: false)
-        try await screen.waitUntil(host) { !screen.views(ReplyBarView.self, in: host).isEmpty }
+        try await screen.waitUntil(host) { !descendantViews(ReplyBarView.self, in: host).isEmpty }
         let key = try #require(escapeKey())
 
         try press(key, in: place, host, window)
 
         #expect(list.composer.reply == nil)
         #expect(session.threadForm != nil)
-        try await screen.waitUntil(host) { screen.views(ReplyBarView.self, in: host).isEmpty }
+        try await screen.waitUntil(host) { descendantViews(ReplyBarView.self, in: host).isEmpty }
         #expect(!ThreadFormFieldTests.fields(in: host).isEmpty, "the form still shows")
 
         try press(key, in: place, host, window)
@@ -573,7 +600,11 @@ struct ThreadFormKeysTests {
     @Test(arguments: [false, true])
     func shiftEscapeMarksTheServerReadAndKeepsTheForm(inName: Bool) async throws {
         let (session, account, host, window) = try await shown()
-        defer { window.close() }
+        defer {
+            session.close()
+            window.contentView = nil
+            window.close()
+        }
         let shiftEscape = try #require(escapeKey(.shift))
         if inName {
             let field = try nameField(host)
@@ -593,7 +624,11 @@ struct ThreadFormKeysTests {
     @Test(arguments: [false, true])
     func commandPeriodDoesNothing(inName: Bool) async throws {
         let (session, account, host, window) = try await shown()
-        defer { window.close() }
+        defer {
+            session.close()
+            window.contentView = nil
+            window.close()
+        }
         let period = try #require(periodKey(.command))
         if inName {
             let field = try nameField(host)
@@ -613,22 +648,30 @@ struct ThreadFormKeysTests {
     @Test
     func returnDuringCompositionInTheNameCommitsAndCreatesNothing() async throws {
         let (session, _, host, window) = try await shown()
-        defer { window.close() }
+        defer {
+            session.close()
+            window.contentView = nil
+            window.close()
+        }
         let field = try nameField(host)
         window.makeFirstResponder(field)
         let editor = try #require(field.currentEditor() as? NSTextView)
         editor.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
 
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        try await Task.sleep(for: .milliseconds(50))
+        await quiet(for: .milliseconds(50))
 
         #expect(session.threadForm?.messageError == nil, "nothing was submitted")
     }
 
     @Test
     func theNameFieldIsNamedByItsLabel() async throws {
-        let (_, _, host, window) = try await shown()
-        defer { window.close() }
+        let (session, _, host, window) = try await shown()
+        defer {
+            session.close()
+            window.contentView = nil
+            window.close()
+        }
 
         #expect(try nameField(host).accessibilityLabel() == "Thread Name")
     }
@@ -636,9 +679,13 @@ struct ThreadFormKeysTests {
     // At 1000 the page is too narrow for both: the form floats over the channel's table.
     @Test
     func overAFloatingFormTheListShowsTheIBeamOverItsFields() async throws {
-        let (_, _, host, window) = try await shown(width: 1000)
-        defer { window.close() }
-        let table = try #require(screen.views(MessageTableView.self, in: host).first)
+        let (session, _, host, window) = try await shown(width: 1000)
+        defer {
+            session.close()
+            window.contentView = nil
+            window.close()
+        }
+        let table = try #require(descendantViews(MessageTableView.self, in: host).first)
         let field = try nameField(host)
         let overField = field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
         let inField = field.convert(NSPoint(x: field.bounds.minX + 2, y: field.bounds.midY), to: nil)
@@ -710,7 +757,7 @@ struct ThreadFormPreviewTests {
     func thePreviewFitsItsTextBesideALegacyScroller() throws {
         let (_, form, host, window) = try rendered(lines: 300, wraps: true)
         defer { window.close() }
-        let preview = try #require(SessionScreenTests().views(MessagePreviewView.self, in: host).first)
+        let preview = try #require(descendantViews(MessagePreviewView.self, in: host).first)
         try #require(preview.enclosingScrollView).scrollerStyle = .legacy
         // SwiftUI reads the gutter again only when the scroll view comes back to a window.
         window.contentView = NSView()
@@ -727,13 +774,15 @@ struct ThreadFormPreviewTests {
     func theComposerGrowsToHalfTheFormAtMost() async throws {
         let (_, form, host, window) = try rendered(lines: 1)
         defer { window.close() }
+        let composer = try #require(descendantViews(ComposerTextView.self, in: host).first)
+        let scroll = try #require(composer.enclosingScrollView)
         form.message = Array(repeating: "line", count: 60).joined(separator: "\n")
-        for _ in 0..<40 {
+        try await waitUntil("composer grew", layingOut: host) { scroll.frame.height > 100 }
+        // The cap holds once the growth is over, not only at its first step.
+        for _ in 0..<30 {
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(10))
         }
-        let composer = try #require(SessionScreenTests().views(ComposerTextView.self, in: host).first)
-        let scroll = try #require(composer.enclosingScrollView)
 
         #expect(scroll.frame.height > 100)
         #expect(scroll.frame.height <= host.bounds.height / 2 + 1, "\(scroll.frame.height)")
@@ -754,9 +803,9 @@ struct ThreadFormPreviewTests {
         own.contentView = host
         host.layoutSubtreeIfNeeded()
 
-        let preview = try #require(SessionScreenTests().views(MessagePreviewView.self, in: host).first)
+        let preview = try #require(descendantViews(MessagePreviewView.self, in: host).first)
         #expect(form.source?.content.contains("<:") == true, "the fixture's source carries a custom emoji")
-        let layers = SessionScreenTests().views(ImageLayerView.self, in: preview).filter {
+        let layers = descendantViews(ImageLayerView.self, in: preview).filter {
             if case .emoji = $0.content?.key { true } else { false }
         }
         #expect(layers.count == 1)
@@ -767,8 +816,8 @@ struct ThreadFormPreviewTests {
     func thePreviewsTextShowsTheIBeam() throws {
         let (_, _, host, window) = try rendered(lines: 1)
         defer { window.close() }
-        let preview = try #require(SessionScreenTests().views(MessagePreviewView.self, in: host).first)
-        let text = try #require(SessionScreenTests().views(MessageTextView.self, in: preview).first { !$0.string.isEmpty })
+        let preview = try #require(descendantViews(MessagePreviewView.self, in: host).first)
+        let text = try #require(descendantViews(MessageTextView.self, in: preview).first { !$0.string.isEmpty })
         let glyph = text.convert(NSPoint(x: 4, y: text.bounds.midY), to: nil)
         let past = text.convert(NSPoint(x: text.bounds.maxX - 2, y: text.bounds.midY), to: nil)
 
@@ -794,7 +843,7 @@ struct ThreadFormPreviewTests {
     func typingInTheFormDoesNotReconfigureItsPreview() throws {
         func emojiAttachment(in preview: MessagePreviewView) throws -> NSTextAttachment {
             let text = try #require(
-                SessionScreenTests().views(MessageTextView.self, in: preview).first { !$0.string.isEmpty })
+                descendantViews(MessageTextView.self, in: preview).first { !$0.string.isEmpty })
             let storage = try #require(text.textStorage)
             var found: NSTextAttachment?
             storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) {
@@ -809,7 +858,7 @@ struct ThreadFormPreviewTests {
 
         let (session, form, host, window) = try rendered(lines: 1, emoji: true)
         defer { window.close() }
-        let preview = try #require(SessionScreenTests().views(MessagePreviewView.self, in: host).first)
+        let preview = try #require(descendantViews(MessagePreviewView.self, in: host).first)
         let initial = try emojiAttachment(in: preview)
 
         form.name = "topic"
@@ -832,7 +881,7 @@ struct ThreadFormPreviewTests {
         window.setContentSize(NSSize(width: 480, height: 468))
         window.contentView = boxed
         boxed.layoutSubtreeIfNeeded()
-        let swapped = try #require(SessionScreenTests().views(MessagePreviewView.self, in: boxed).first)
+        let swapped = try #require(descendantViews(MessagePreviewView.self, in: boxed).first)
         #expect(swapped.cell.images === cache)
         let beforeSwap = try emojiAttachment(in: swapped)
         let nextCache = ImageCache(source: FakeImageSource.stalling())
@@ -865,7 +914,7 @@ struct ReplyThreadFormTests {
         window.contentView = host
         host.layoutSubtreeIfNeeded()
 
-        let preview = try #require(SessionScreenTests().views(MessagePreviewView.self, in: host).first)
+        let preview = try #require(descendantViews(MessagePreviewView.self, in: host).first)
         #expect(!preview.cell.replyLine.isHidden)
         #expect(preview.cell.replyLine.shownName == "User 3")
         #expect(preview.cell.replyLine.content.shownText.string == "test 5")

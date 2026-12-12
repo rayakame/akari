@@ -161,7 +161,7 @@ nonisolated final class FormattedStore: Store, @unchecked Sendable {
         recent.withLock { $0 }
     }
     override func quickReactions(channelId: ChannelId, newest: EmojiVersion) -> [PickerEmoji] {
-        ["💯", "😆", "💖"].map(pickerEmoji)
+        ReactionsStore.Picker.defaultQuick
     }
     override func customEmojiSections(channelId: ChannelId) -> [EmojiSection] { [] }
     override func searchEmoji(
@@ -355,7 +355,7 @@ nonisolated final class FormattedStore: Store, @unchecked Sendable {
                 timestamp: Date(timeIntervalSince1970: 1_700_000_000 + Double(number) * 600),
                 editedTimestamp: nil, pinned: false, mentionEveryone: false, attachments: [],
                 embeds: [], stickers: [], componentsV2: false, delivery: .sent,
-                formatted: formattedText(content: content), mentionsMe: mentioned,
+                formatted: cachedFormattedText(content), mentionsMe: mentioned,
                 reference: pin, hasThread: false, mentions: [],
                 call: nil, roleSubscription: nil, purchasedProduct: nil, actor: nil,
                 applicationName: nil, embedFields: [])
@@ -367,7 +367,7 @@ nonisolated final class FormattedStore: Store, @unchecked Sendable {
             if channelId == Self.threadId, number == 1, starter.withLock({ $0 }) != nil {
                 message.kind = .threadStarterMessage
                 message.content = ""
-                message.formatted = formattedText(content: "")
+                message.formatted = cachedFormattedText("")
                 message.repliedTo = nil
             }
             return message

@@ -59,59 +59,84 @@ struct ThreadBrowserLayoutTests {
 struct ThreadBrowserViewTests {
     let store = FakeBrowserStore()
 
+    private static var drawn: [String: Rendered] = [:]
+
     func rendered(
         _ presentation: ThreadBrowserModel.Presentation = .popout,
         size: NSSize = NSSize(width: 480, height: 651)
     ) throws -> Rendered {
+        // Every setting of the fake store, so a test that changes one never gets another's image.
+        let settings = Mirror(reflecting: store).children.filter { $0.label != "account" }
+            .map { "\($0.label ?? "") \($0.value)" }
+        let key = "\(settings) \(presentation) \(size)"
+        if let cached = Self.drawn[key] {
+            return cached
+        }
         let session = store.session()
+        defer { session.close() }
         session.openThreadBrowser(of: FakeBrowserStore.parent, as: presentation)
         let browser = try #require(session.threadBrowser)
-        return try Rendered(
+        let image = try Rendered(
             ThreadBrowserView(browser: browser, session: session, now: FakeBrowserStore.now)
                 .frame(width: size.width, height: size.height)
                 .background(Color(nsColor: Palette.surfaceHigh))
                 .ignoresSafeArea(),
             size: size)
+        Self.drawn[key] = image
+        return image
     }
 
     // The ink of rows `ys` between `xs`, in points.
     func ink(_ image: Rendered, xs: ClosedRange<CGFloat>, ys: ClosedRange<CGFloat>)
         -> ClosedRange<CGFloat>?
     {
-        let background = image.color(xs.lowerBound, ys.lowerBound)
-        let columns = stride(from: xs.lowerBound, through: xs.upperBound, by: 0.5).filter { x in
-            stride(from: ys.lowerBound, through: ys.upperBound, by: 0.5).contains { y in
-                guard let color = image.color(x, y), let background else {
+        guard let background = image.color(xs.lowerBound, ys.lowerBound) else {
+            return nil
+        }
+        let baseBrightness = background.brightnessComponent
+        let cols = Array(stride(from: xs.lowerBound, through: xs.upperBound, by: 0.5))
+        let rows = Array(stride(from: ys.lowerBound, through: ys.upperBound, by: 0.5))
+        let hasInk: (CGFloat) -> Bool = { x in
+            rows.contains { y in
+                guard let color = image.color(x, y) else {
                     return false
                 }
-                return abs(color.brightnessComponent - background.brightnessComponent) > 0.15
+                return abs(color.brightnessComponent - baseBrightness) > 0.15
             }
         }
-        guard let first = columns.first, let last = columns.last else {
+        guard let first = cols.first(where: hasInk),
+            let last = cols.reversed().first(where: hasInk)
+        else {
             return nil
         }
         return first...last
     }
 
     func drawn(_ token: NSColor) throws -> NSColor? {
-        try Rendered(Color(nsColor: token).ignoresSafeArea(), size: NSSize(width: 10, height: 10))
-            .color(5, 5)
+        try Rendered.token(token)
     }
 
     // The rows `ys` with ink between `xs`, in points.
     func inkRows(_ image: Rendered, xs: ClosedRange<CGFloat>, ys: ClosedRange<CGFloat>)
         -> ClosedRange<CGFloat>?
     {
-        let background = image.color(xs.lowerBound, ys.lowerBound)
-        let rows = stride(from: ys.lowerBound, through: ys.upperBound, by: 0.5).filter { y in
-            stride(from: xs.lowerBound, through: xs.upperBound, by: 1).contains { x in
-                guard let color = image.color(x, y), let background else {
+        guard let background = image.color(xs.lowerBound, ys.lowerBound) else {
+            return nil
+        }
+        let baseBrightness = background.brightnessComponent
+        let cols = Array(stride(from: xs.lowerBound, through: xs.upperBound, by: 1))
+        let rows = Array(stride(from: ys.lowerBound, through: ys.upperBound, by: 0.5))
+        let hasInk: (CGFloat) -> Bool = { y in
+            cols.contains { x in
+                guard let color = image.color(x, y) else {
                     return false
                 }
-                return abs(color.brightnessComponent - background.brightnessComponent) > 0.15
+                return abs(color.brightnessComponent - baseBrightness) > 0.15
             }
         }
-        guard let first = rows.first, let last = rows.last else {
+        guard let first = rows.first(where: hasInk),
+            let last = rows.reversed().first(where: hasInk)
+        else {
             return nil
         }
         return first...last
@@ -149,16 +174,10 @@ struct ThreadBrowserViewTests {
         throws
     {
         func drawn(_ color: NSColor) throws -> NSColor? {
-            try Rendered(
-                Color(nsColor: color).ignoresSafeArea(), appearance: appearance,
-                size: NSSize(width: 10, height: 10)
-            ).color(5, 5)
+            try Rendered.token(color, appearance: appearance)
         }
         func over(_ border: NSColor, on fill: NSColor) throws -> NSColor? {
-            try Rendered(
-                Color(nsColor: fill).overlay(Color(nsColor: border)).ignoresSafeArea(),
-                appearance: appearance, size: NSSize(width: 10, height: 10)
-            ).color(5, 5)
+            try Rendered.token(border, over: fill, appearance: appearance)
         }
 
         #expect(same(try drawn(Palette.surfaceHigher), try drawn(NSColor(hex: normal))))
@@ -288,11 +307,8 @@ struct ThreadBrowserViewTests {
 struct ThreadBrowserLiveTests {
     let store = FakeBrowserStore()
 
-    func settle(until done: () -> Bool = { false }) async {
-        let deadline = ContinuousClock.now + .milliseconds(500)
-        repeat {
-            try? await Task.sleep(for: .milliseconds(10))
-        } while !done() && ContinuousClock.now < deadline
+    func settle(until done: () -> Bool) async {
+        await AkariTests.settle(for: .milliseconds(500), until: done)
     }
 
     func host(_ session: SessionModel) throws -> (NSWindow, NSHostingView<AnyView>) {
@@ -309,10 +325,7 @@ struct ThreadBrowserLiveTests {
     }
 
     func scrollView(in view: NSView) -> NSScrollView? {
-        if let scroll = view as? NSScrollView {
-            return scroll
-        }
-        return view.subviews.lazy.compactMap(scrollView(in:)).first
+        descendantViews(NSScrollView.self, in: view).first
     }
 
     // How far the list's bottom is below what shows.
@@ -332,18 +345,25 @@ struct ThreadBrowserLiveTests {
         let session = store.session()
         session.openThreadBrowser(of: FakeBrowserStore.parent, as: .popout)
         let (window, host) = try host(session)
+        defer {
+            session.close()
+            window.contentView = nil
+            window.close()
+        }
         let loads = { store.account?.olderLoads.withLock { $0 } ?? 0 }
+        let browser = try #require(session.threadBrowser)
         let list = try #require(scrollView(in: host))
-        await settle()
+        await quiet(for: .milliseconds(150))
         #expect(loads() == 0)
+        #expect(browser.older != .loading)
 
         try scroll(list, leaving: 260)
-        await settle()
+        await quiet(for: .milliseconds(150))
         #expect(loads() == 0)
+        #expect(browser.older != .loading)
 
         try scroll(list, leaving: 150)
         await settle { loads() > 0 }
         #expect(loads() == 1)
-        withExtendedLifetime(window) {}
     }
 }

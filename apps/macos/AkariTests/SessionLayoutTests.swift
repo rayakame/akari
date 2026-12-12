@@ -60,9 +60,7 @@ struct SessionLayoutTests {
     }
 
     func scrollViews(in view: NSView) -> [NSScrollView] {
-        view.subviews.flatMap { subview in
-            [subview as? NSScrollView].compactMap { $0 } + scrollViews(in: subview)
-        }
+        descendantViews(NSScrollView.self, in: view)
     }
 
     // Rows show only through a scroll view's clip view, so where the clip view shows its
@@ -85,11 +83,16 @@ struct SessionLayoutTests {
         let host = NSHostingView(rootView: SessionScreen(session: session))
         window.contentView = host
         window.orderFrontRegardless()
-        defer { window.orderOut(nil) }
-        for _ in 0..<40 where scrollViews(in: host).count < 4 {
-            try await Task.sleep(for: .milliseconds(50))
+        defer {
+            session.close()
+            window.contentView = nil
+            window.close()
         }
-        try await Task.sleep(for: .milliseconds(200))
+        try await eventually {
+            host.layoutSubtreeIfNeeded()
+            return scrollViews(in: host).count >= 4
+        }
+        await nextMainTurns()
         host.layoutSubtreeIfNeeded()
         let strip = NSRect(x: 0, y: host.bounds.height - 32, width: host.bounds.width, height: 32)
 

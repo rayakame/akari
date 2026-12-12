@@ -199,7 +199,7 @@ final class PinActionsInTheListTests {
         #expect(pin.toolTip == "Pin Message")
 
         list.shift = false
-        pin.performClick(nil)
+        pin.click()
 
         #expect(list.actions.calls.last == "pin 1")
         #expect(list.actions.surfaces.last == .bar)

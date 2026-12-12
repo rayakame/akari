@@ -62,17 +62,17 @@ final class ExpressionTests {
         view.detectsExpressions = true
         view.show(MessageText.build(message, revealed: [], now: list.noon, times: times).text)
         container.layoutSubtreeIfNeeded()
-        retained.append(window)
+        retained.append(WindowLifetime(window))
         return view
     }
 
-    var retained: [NSWindow] = []
+    var retained: [WindowLifetime] = []
 
     // A click on an emoji opens it at either backing scale (CI's displays are 1x).
     @Test(arguments: [1, 2] as [CGFloat])
     func aClickOnAnEmojiInTextOpensIt(_ scale: CGFloat) throws {
         let window = ScaledWindow.make(scale: scale)
-        retained.append(window)
+        retained.append(WindowLifetime(window))
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
         window.contentView = container
         let view = MessageTextView()
@@ -110,7 +110,7 @@ final class ExpressionTests {
     func anotherWindowsReleaseDoesntEndThePress() throws {
         let window = ScaledWindow.make(scale: 1)
         let other = ScaledWindow.make(scale: 1)
-        retained += [window, other]
+        retained += [WindowLifetime(window), WindowLifetime(other)]
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
         window.contentView = container
         let view = MessageTextView()
@@ -175,7 +175,7 @@ final class ExpressionTests {
         #expect(try text().detectsExpressions)
         let cell = MessageCell()
         cell.expressionsEnabled = false
-        #expect(!(MessageMenuAreaTests.views(MessageTextView.self, in: cell).contains { $0.detectsExpressions }))
+        #expect(!(descendantViews(MessageTextView.self, in: cell).contains { $0.detectsExpressions }))
     }
 
     @Test
@@ -202,7 +202,7 @@ final class ExpressionTests {
 
         let panel = try #require(list.controller.hoverCard.panel)
         let content = try #require(panel.contentView)
-        let layer = try #require(MessageMenuAreaTests.views(ImageLayerView.self, in: content).first)
+        let layer = try #require(descendantViews(ImageLayerView.self, in: content).first)
         #expect(layer.animates)
 
         list.pointer.location = try point(at: 0, in: view)
@@ -222,7 +222,7 @@ final class ExpressionTests {
         list.controller.pointerMoved()
         try await eventually { self.list.controller.hoverCard.shown != nil }
         let layer = {
-            MessageMenuAreaTests.views(ImageLayerView.self, in: self.list.controller.hoverCard.panel?.contentView ?? NSView()).first
+            descendantViews(ImageLayerView.self, in: self.list.controller.hoverCard.panel?.contentView ?? NSView()).first
         }
         #expect(layer()?.animates == true)
 
@@ -241,7 +241,7 @@ final class ExpressionTests {
         #expect(list.controller.cursor(at: try point(at: 3, in: view)) == .pointingHand)
         #expect(list.controller.cursor(at: try point(at: index(of: "😀", in: view), in: view)) == .pointingHand)
         #expect(list.controller.cursor(at: try point(at: 0, in: view)) == .iBeam)
-        let sticker = try #require(MessageMenuAreaTests.views(StickerView.self, in: try list.cell(of: 1)).first)
+        let sticker = try #require(descendantViews(StickerView.self, in: try list.cell(of: 1)).first)
         #expect(list.controller.cursor(at: sticker.convert(NSPoint(x: 80, y: 80), to: nil)) == .pointingHand)
     }
 
@@ -269,7 +269,7 @@ final class ExpressionTests {
         #expect(list.controller.hoverCard.shown == nil)
         #expect(!panel.isVisible)
 
-        let sticker = try #require(MessageMenuAreaTests.views(StickerView.self, in: try list.cell(of: 1)).first)
+        let sticker = try #require(descendantViews(StickerView.self, in: try list.cell(of: 1)).first)
         list.pointer.location = sticker.convert(NSPoint(x: 80, y: 80), to: nil)
         list.controller.pointerMoved()
         try await eventually { self.list.controller.hoverCard.shown != nil }
@@ -312,7 +312,7 @@ final class ExpressionTests {
         list.controller.pointerMoved()
         try await eventually { self.list.controller.hoverCard.shown != nil }
 
-        try #require(list.controller.hoverBar.button(.addReaction)).performClick(nil)
+        try #require(list.controller.hoverBar.button(.addReaction)).click()
 
         #expect(list.controller.emojiPicker.windows.panel != nil)
         #expect(list.controller.hoverCard.shown == nil)
@@ -380,9 +380,7 @@ final class ExpressionTests {
 
         take(panel)
         notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
-        await withCheckedContinuation { continuation in
-            DispatchQueue.main.async { continuation.resume() }
-        }
+        await nextMainTurns(1)
         #expect(presenter.windows.panel === panel && presenter.model != nil)
         notifications.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
 
@@ -394,6 +392,7 @@ final class ExpressionTests {
         try click(at: try point(at: 3, in: view), in: view)
         let reopened = try #require(presenter.windows.panel)
         let other = TestWindow.make(size: NSSize(width: 300, height: 200))
+        defer { other.close() }
         take(other)
         try await eventually { presenter.windows.panel == nil }
         #expect(reopened.parent == nil)
@@ -431,7 +430,8 @@ final class ExpressionTests {
         let anchor = NSRect(x: 100, y: 200, width: 22, height: 22)
         presenter.show(model, anchor: anchor, in: window, images: nil)
         try await eventually { model.content.loading == false && presenter.windows.panel != nil }
-        try await Task.sleep(for: .milliseconds(30))
+        await settle()
+        presenter.windows.panel?.contentView?.layoutSubtreeIfNeeded()
         let before = try #require(presenter.windows.panel).frame
 
         presenter.toggleMore()
@@ -473,7 +473,7 @@ final class ExpressionTests {
     @Test
     func aStickerIsNamedForVoiceOver() throws {
         show("hi", stickers: ["wave"])
-        let sticker = try #require(MessageMenuAreaTests.views(StickerView.self, in: try list.cell(of: 1)).first)
+        let sticker = try #require(descendantViews(StickerView.self, in: try list.cell(of: 1)).first)
 
         #expect(sticker.accessibilityLabel() == "Sticker, wave")
         #expect(sticker.refusesFirstResponder)
@@ -482,9 +482,9 @@ final class ExpressionTests {
     @Test
     func aClickOnAStickerOpensItsPopout() throws {
         show("hi", stickers: ["wave"])
-        let sticker = try #require(MessageMenuAreaTests.views(StickerView.self, in: try list.cell(of: 1)).first)
+        let sticker = try #require(descendantViews(StickerView.self, in: try list.cell(of: 1)).first)
 
-        sticker.performClick(nil)
+        sticker.click()
 
         guard case .sticker(let clicked) = actions.popouts.first else {
             Issue.record("a sticker popout")
