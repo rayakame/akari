@@ -23,7 +23,7 @@ they can't drift apart.
 ## Fields
 
 `ClientProperties::desktop(&HostInfo, &ClientBuild)` builds the object the official desktop
-client builds (read from its code, desktop 0.0.425 with web build 686755, module 613412), with
+client builds (read from its code, desktop 0.0.427 with web build 693686, module 613412), with
 the keys in its order:
 
 | Field | Value |
@@ -64,41 +64,46 @@ Identify sends this object with two more keys after it; see
 
 ## Current values
 
-`ClientBuild::current(os)` holds the defaults, last refreshed on 2026-12-11 from Discord
-0.0.425 for macOS:
+`ClientBuild::current(os)` holds the defaults, last refreshed on 2026-12-12 from Discord
+0.0.427 for macOS:
 
 | Value | Default | Where it came from |
 |---|---|---|
-| `client_build_number` | 686755 | The web build 0.0.425 loaded on 2026-12-07; the client inlines it in its code |
-| `client_version` (macOS) | 0.0.425 | `CFBundleVersion` of `Discord.app` |
-| `client_version` (Linux) | 1.0.161 | Not refreshed: 0.0.425 is the macOS app. The update endpoint said 1.0.174 on 2026-12-11 |
-| Electron | 44.11.5 | `CFBundleVersion` of `Electron Framework.framework/Resources/Info.plist` in that app |
+| `client_build_number` | 693686 | `BUILD_NUMBER` in the HTML of `https://discord.com/app` on 2026-12-12; the client inlines the same number in its code |
+| `client_version` (macOS) | 0.0.427 | `CFBundleVersion` of the host's `Discord.app` |
+| `client_version` (Linux) | 1.0.161 | Not refreshed: 0.0.427 is the macOS app. The update endpoint said 1.0.174 on 2026-12-11 |
+| Electron | 44.12.1 | `CFBundleVersion` of `Electron Framework.framework/Resources/Info.plist` in that app |
 | Chrome | 152.0.7977.169 | The `Chrome/` version in that framework's binary |
 
-Discord moves on weekly: on 2026-12-11 the macOS installer was already 0.0.427 and
-`discord.com/app` named build 693686. The Linux values mix releases: its host version is
-from October, its Electron is the macOS app's, assumed to be the same (**unverified**: its
-archive is a tar.gz without an index, so the version can't be read without downloading all
-of it). That is acceptable while only `akari-cli` runs on Linux; the Linux app needs a
-Linux refresh first.
+A scheduled workflow (`.github/workflows/discord-build.yml`) compares the build number with
+the one on `discord.com/app` every Monday and opens an issue when they differ.
+
+The Linux values mix releases: its host version is from October, its Electron is the macOS
+app's, assumed to be the same (**unverified**: its archive is a tar.gz without an index, so
+the version can't be read without downloading all of it). That is acceptable while only
+`akari-cli` runs on Linux; the Linux app needs a Linux refresh first.
 
 ## Refreshing them
 
-Refresh when Discord ships a new desktop host or Electron version, or every few weeks;
-an old build number makes experiment-gated features disappear. Take the macOS values from one
-release, update `ClientBuild::current`, its test and the table above:
+Refresh when Discord ships a new desktop host or Electron version, or when the workflow's
+issue says the build moved; an old build number makes experiment-gated features disappear.
+Take the macOS values from one release, update `ClientBuild::current`, its test and the table
+above:
 
 ```sh
 curl -s https://discord.com/app | grep -o 'BUILD_NUMBER":"[0-9]*'
-# The macOS app: follow the installer's redirect, which names the version, and open the DMG.
-curl -sI 'https://discord.com/api/downloads/distributions/app/installers/latest?channel=stable&platform=osx&arch=arm64' | grep -i '^location'
+# The macOS host: the distribution manifest names its version and its package, a
+# brotli-compressed tar with files/Discord.app inside.
+curl -s 'https://updates.discord.com/distributions/app/manifests/latest?channel=stable&platform=osx&arch=arm64' | jq '.full'
 curl -s 'https://discord.com/api/updates/stable?platform=linux'
 # Electron: CFBundleVersion in Discord.app/Contents/Frameworks/Electron Framework.framework/Resources/Info.plist,
 # then its Chrome version:
 curl -s https://releases.electronjs.org/releases.json | jq -r '.[] | select(.version=="<electron>") | .chrome'
 ```
 
-`https://discord.com/api/updates/stable?platform=osx` is the old updater's endpoint; it
+Since 0.0.427 the installer DMG (`/api/downloads/distributions/app/installers/latest`) holds
+a small launcher that fetches the host, so its `Discord.app` has no Electron framework to
+read. `https://discord.com/api/updates/stable?platform=osx` is the old updater's endpoint; it
 still said 0.0.421 on 2026-12-11 and no longer follows the macOS releases.
 
 ## Overriding at runtime

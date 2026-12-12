@@ -3,26 +3,34 @@ use std::process::Command;
 use akari_core::properties::{Arch, DesktopOs, HostInfo};
 
 pub fn host_info() -> Result<HostInfo, String> {
-    let os = if cfg!(target_os = "macos") {
-        DesktopOs::MacOs
-    } else if cfg!(target_os = "linux") {
-        DesktopOs::Linux
-    } else {
-        return Err("akari-cli runs on macOS and Linux only".to_owned());
-    };
+    let os = OS.ok_or("akari-cli runs on macOS and Linux only")?;
     let arch = Arch::current().ok_or("Discord has no desktop client for this CPU")?;
     let kernel_release = output("uname", &["-r"]).unwrap_or_else(|| "unknown".to_owned());
-    let product_version = match os {
-        DesktopOs::MacOs => output("sw_vers", &["-productVersion"]),
-        DesktopOs::Linux => None,
-    };
     Ok(HostInfo {
         os,
-        os_version: os_version(os, product_version, &kernel_release),
+        os_version: os_version(os, product_version(), &kernel_release),
         kernel_release,
         arch,
         system_locale: locale_from_lang(std::env::var("LANG").ok().as_deref()),
     })
+}
+
+#[cfg(target_os = "macos")]
+const OS: Option<DesktopOs> = Some(DesktopOs::MacOs);
+#[cfg(target_os = "linux")]
+const OS: Option<DesktopOs> = Some(DesktopOs::Linux);
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+const OS: Option<DesktopOs> = None;
+
+#[cfg(target_os = "macos")]
+fn product_version() -> Option<String> {
+    output("sw_vers", &["-productVersion"])
+}
+
+// Elsewhere the kernel release is the version.
+#[cfg(not(target_os = "macos"))]
+fn product_version() -> Option<String> {
+    None
 }
 
 // What Electron's `process.getSystemVersion()` reports, as the official client sends it.
@@ -67,19 +75,30 @@ mod tests {
             release.starts_with(|c: char| c.is_ascii_digit()) && release.contains('.'),
             "{release}"
         );
-        if cfg!(target_os = "linux") {
-            assert_eq!(host.os, DesktopOs::Linux);
-            assert_eq!(host.os_version, host.kernel_release);
-        } else {
-            assert_eq!(host.os, DesktopOs::MacOs);
-            let version = &host.os_version;
-            assert!(
-                version.split('.').all(|part| part.parse::<u32>().is_ok()),
-                "{version}"
-            );
-            assert_ne!(host.os_version, host.kernel_release);
-        }
         assert_eq!(Some(host.arch), Arch::current());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_sends_its_kernel_release_as_the_version() {
+        let host = host_info().unwrap();
+
+        assert_eq!(host.os, DesktopOs::Linux);
+        assert_eq!(host.os_version, host.kernel_release);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_sends_its_product_version() {
+        let host = host_info().unwrap();
+
+        assert_eq!(host.os, DesktopOs::MacOs);
+        let version = &host.os_version;
+        assert!(
+            version.split('.').all(|part| part.parse::<u32>().is_ok()),
+            "{version}"
+        );
+        assert_ne!(host.os_version, host.kernel_release);
     }
 
     #[test]

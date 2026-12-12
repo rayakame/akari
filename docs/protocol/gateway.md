@@ -127,7 +127,7 @@ connection. Following
 Sent after Hello, on a connection without a session to resume
 ([Identify](https://docs.discord.food/gateway/gateway-events#identify)). The reference lets
 clients identify before Hello, and the official client does: it sends Identify or Resume as
-soon as the socket opens (read in desktop 0.0.425, module 890662). Akari waits for Hello.
+soon as the socket opens (read in desktop 0.0.427, module 890662). Akari waits for Hello.
 
 | Field | Value |
 |---|---|
@@ -138,13 +138,13 @@ soon as the socket opens (read in desktop 0.0.425, module 890662). Akari waits f
 | `compress` | `false` (no payload compression; transport compression is used) |
 | `client_state` | `{guild_versions: {}, api_code_version: 0}`, as in the reference's example |
 
-The official client sends `capabilities: 1767421` (desktop 0.0.425), the reference's example
+The official client sends `capabilities: 1767421` (desktop 0.0.427), the reference's example
 `1734653`. Akari leaves out the bits that would change what it decodes
 ([ready.md](ready.md#capabilities)); whether the smaller value matters to anti-abuse is
 **unverified**.
 
 The official client adds these keys to the client properties for Identify only (desktop
-0.0.425, module 225123); Akari sends the first two:
+0.0.427, module 35425); Akari sends the first two:
 
 - `is_fast_connect` is always `false` in the Identify the web app sends.
 - `gateway_connect_reasons` names what wants the socket: `"COLD_START"` until the client's
@@ -174,7 +174,7 @@ From [resuming](https://docs.discord.food/gateway/using-gateway#resuming):
 - A session is resumed only if Discord was heard from in the last 3 minutes: a heartbeat
   ACK, or the last Resume or Identify sent. Otherwise Akari forgets it and identifies on
   `Endpoints::gateway` at once, instead of a Resume that Discord answers with op 9 and the
-  1–5 s wait after it. This is the official client's rule (desktop 0.0.425, module 890662),
+  1–5 s wait after it. This is the official client's rule (desktop 0.0.427, module 890662),
   which matters after every wake from a long sleep. The time is wall-clock time
   (`SystemTime`): `Instant` stands still while the Mac sleeps, so it would never see the
   3 minutes pass. A clock set back counts as no time. The rule is checked when a connection
@@ -220,7 +220,7 @@ What Akari does when Discord closes the connection, per the
 | 1000, 1001, others, none | | Resume; a dead session answers with op 9 |
 
 The official client stops only on 4004 and reconnects with backoff after every other code
-(desktop 0.0.425, module 890662). Akari also stops on 4010–4014 and 4016, which a user
+(desktop 0.0.427, module 890662). Akari also stops on 4010–4014 and 4016, which a user
 client doesn't cause, and starts a new session on 4003, 4007 and 4009 at once, where the
 client gets there one op 9 later. Resumes after any of these still follow the 3-minute rule.
 

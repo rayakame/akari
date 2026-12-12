@@ -40,7 +40,7 @@ change nothing Akari reads. With them, Identify sends `22269`:
 | 7 | `NON_CHANNEL_READ_STATES` | `read_state` also has entries for guild events, the notification center and other non-channel resources; the store keeps only the channels' |
 | 12 | `AUTO_CALL_CONNECT` | READY is unchanged; CALL_CREATE arrives for calls already running, which Akari doesn't decode |
 
-The official client sends `1767421` (desktop 0.0.425). Its other bits wait for their
+The official client sends `1767421` (desktop 0.0.427). Its other bits wait for their
 preconditions: 8 (`AUTH_TOKEN_REFRESH`) for writing a refreshed token through the token
 store, 13 (`DEBOUNCE_MESSAGE_REACTIONS`) for decoding MESSAGE_REACTION_ADD_MANY, and 15
 (`CHANNEL_OBFUSCATION`), 17, 19 and 20 for a live READY that shows what they change. The

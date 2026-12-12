@@ -12,23 +12,23 @@ use serde::Serialize;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientBuild {
     pub client_build_number: u32,
-    /// Version of the desktop host app, such as `0.0.425`.
+    /// Version of the desktop host app, such as `0.0.427`.
     pub client_version: String,
     pub electron_version: String,
     pub chrome_version: String,
 }
 
 impl ClientBuild {
-    /// The defaults: Discord 0.0.425 for macOS, last refreshed on 2026-12-11.
+    /// The defaults: Discord 0.0.427 for macOS, last refreshed on 2026-12-12.
     pub fn current(os: DesktopOs) -> Self {
         Self {
-            client_build_number: 686_755,
+            client_build_number: 693_686,
             client_version: match os {
-                DesktopOs::MacOs => "0.0.425",
+                DesktopOs::MacOs => "0.0.427",
                 DesktopOs::Linux => "1.0.161",
             }
             .to_owned(),
-            electron_version: "44.11.5".to_owned(),
+            electron_version: "44.12.1".to_owned(),
             chrome_version: "152.0.7977.169".to_owned(),
         }
     }
@@ -331,14 +331,14 @@ mod tests {
         );
     }
 
-    // The set verified in Discord 0.0.425 for macOS; docs/protocol/client-properties.md says where.
+    // The set verified in Discord 0.0.427 for macOS; docs/protocol/client-properties.md says where.
     #[test]
-    fn current_build_is_discord_0_0_425() {
+    fn current_build_is_discord_0_0_427() {
         let build = ClientBuild::current(DesktopOs::MacOs);
 
-        assert_eq!(build.client_build_number, 686_755);
-        assert_eq!(build.client_version, "0.0.425");
-        assert_eq!(build.electron_version, "44.11.5");
+        assert_eq!(build.client_build_number, 693_686);
+        assert_eq!(build.client_version, "0.0.427");
+        assert_eq!(build.electron_version, "44.12.1");
         assert_eq!(build.chrome_version, "152.0.7977.169");
     }
 
