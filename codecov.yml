@@ -8,11 +8,12 @@ coverage:
       default:
         informational: true
 
-# One short comment, only when coverage changed; failed tests show in it too.
+# Posted only when project coverage drops or the patch has lines CI could run but didn't.
+# Platform-only code is behind #[cfg], so CI's Linux build never counts macOS lines.
 comment:
   layout: "condensed_header, condensed_files, condensed_footer"
   behavior: default
-  require_changes: true
+  require_changes: "coverage_drop OR uncovered_patch"
 
 # One flag per suite. A pull request that skips the Apple job keeps the last AkariKit and macOS numbers.
 flags:

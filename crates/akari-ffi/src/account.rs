@@ -53,7 +53,8 @@ impl Account {
         )
     }
 
-    /// Connects, or resumes after `disconnect()`. Fails with `Closed` after `close()`.
+    /// Connects, or resumes after `disconnect()` (a new session after more than 3 minutes).
+    /// Fails with `Closed` after `close()`.
     pub fn connect(&self) -> Result<(), GatewayError> {
         let _entered = self.runtime.enter();
         self.core.connect().map_err(Into::into)

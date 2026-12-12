@@ -5,10 +5,11 @@ What Akari reads from the READY dispatch and which shape it expects. Sources:
 [gateway capabilities](https://docs.discord.food/gateway/using-gateway#gateway-capabilities).
 
 The reference has no READY example, so `crates/akari-core/tests/fixtures/ready.json` is
-assembled from its tables. On 2026-10-08 a real READY, received with the capabilities
-below, decoded completely ([Checking a real READY](#checking-a-real-ready) passed): no guild,
-channel, thread, member, user or private channel was skipped. The open points below are
-still **unverified** unless they say otherwise.
+assembled from its tables. On 2026-10-08 a real READY, received with the capabilities then
+sent (`17981`), decoded completely ([Checking a real READY](#checking-a-real-ready) passed):
+no guild, channel, thread, member, user or private channel was skipped. With today's `22269`
+that check is still to be repeated. The open points below are still **unverified** unless
+they say otherwise.
 
 ## Capabilities
 
@@ -30,9 +31,20 @@ them:
 
 Identify also sends bit 14, `PASSIVE_GUILD_UPDATE_V2`, which leaves READY as it is: guilds
 without a subscription then send PASSIVE_UPDATE_V2 instead of CHANNEL_UNREAD_UPDATE
-([dispatches.md](dispatches.md#large-guilds)). With it, Identify sends `17981`.
+([dispatches.md](dispatches.md#large-guilds)), and three bits the official client sends that
+change nothing Akari reads. With them, Identify sends `22269`:
 
-The example value also sets bits 17, 19 and 20, which the reference doesn't document.
+| Bit | Capability | Effect |
+|---|---|---|
+| 6 | `MULTIPLE_GUILD_EXPERIMENT_POPULATIONS` | `guild_experiments` populations become arrays; Akari ignores the experiments |
+| 7 | `NON_CHANNEL_READ_STATES` | `read_state` also has entries for guild events, the notification center and other non-channel resources; the store keeps only the channels' |
+| 12 | `AUTO_CALL_CONNECT` | READY is unchanged; CALL_CREATE arrives for calls already running, which Akari doesn't decode |
+
+The official client sends `1767421` (desktop 0.0.427). Its other bits wait for their
+preconditions: 8 (`AUTH_TOKEN_REFRESH`) for writing a refreshed token through the token
+store, 13 (`DEBOUNCE_MESSAGE_REACTIONS`) for decoding MESSAGE_REACTION_ADD_MANY, and 15
+(`CHANNEL_OBFUSCATION`), 17, 19 and 20 for a live READY that shows what they change. The
+reference's example sets 17, 19 and 20 too but doesn't document them.
 
 ## Fields Akari reads
 

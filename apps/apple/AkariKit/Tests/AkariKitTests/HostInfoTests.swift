@@ -4,11 +4,13 @@ import Testing
 
 struct HostInfoTests {
     @Test
-    func hostInfoHasAKernelReleaseAndABcp47Locale() {
+    func hostInfoHasTheMacOSVersionTheKernelReleaseAndABcp47Locale() {
         let host = HostInfo.current
+        let version = ProcessInfo.processInfo.operatingSystemVersion
 
-        #expect(host.osVersion.wholeMatch(of: /\d+\.\d+(\.\d+)?/) != nil)
-        #expect(host.osVersion == ProcessInfo.processInfo.kernelRelease)
+        #expect(host.osVersion == "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)")
+        #expect(host.kernelRelease.wholeMatch(of: /\d+\.\d+(\.\d+)?/) != nil)
+        #expect(host.kernelRelease == ProcessInfo.processInfo.kernelRelease)
         #expect(!host.systemLocale.isEmpty)
         #expect(!host.systemLocale.contains("_"))
     }

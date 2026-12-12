@@ -1,0 +1,55 @@
+name: Discord build
+
+on:
+  schedule:
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+concurrency:
+  group: discord-build
+
+jobs:
+  compare:
+    name: pinned build vs stable
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ github.sha }}
+      TITLE: Pinned Discord build is out of date
+    steps:
+      - name: Compare and open or update the issue
+        run: |
+          set -euo pipefail
+          # The repository is public, so the file needs no contents permission.
+          source=$(curl -fsSL "https://raw.githubusercontent.com/$GH_REPO/$SHA/crates/akari-core/src/properties.rs" || true)
+          page=$(curl -fsSL --compressed -A 'Mozilla/5.0' https://discord.com/app || true)
+          pinned=$(grep -m1 -oE 'client_build_number: [0-9_]+' <<<"$source" | grep -oE '[0-9_]+$' | tr -d _ || true)
+          live=$(grep -m1 -oE 'BUILD_NUMBER":"[0-9]+' <<<"$page" | grep -oE '[0-9]+$' || true)
+          if [ -z "$pinned" ] || [ -z "$live" ]; then
+            echo "::error::couldn't read the build numbers (pinned '$pinned', stable '$live')"
+            exit 1
+          fi
+          echo "pinned $pinned, stable $live"
+          issue=$(gh api "repos/$GH_REPO/issues?state=open&per_page=100" --paginate \
+            --jq ".[] | select(.pull_request == null and .title == \"$TITLE\") | .number" | head -n1)
+          if [ "$pinned" = "$live" ]; then
+            if [ -n "$issue" ]; then
+              gh issue close "$issue" --comment "The pinned build ($pinned) is Discord's current stable build again."
+            fi
+            exit 0
+          fi
+          body="Discord's stable web build is **$live**; \`ClientBuild::current\` in \`crates/akari-core/src/properties.rs\` pins **$pinned**.
+
+          Refresh the client properties as \`docs/protocol/client-properties.md\` describes under \"Refreshing them\": take the macOS values from one release and update the test that pins them.
+
+          Last checked $(date -u +%Y-%m-%d)."
+          if [ -n "$issue" ]; then
+            gh issue edit "$issue" --body "$body"
+          else
+            gh issue create --title "$TITLE" --body "$body"
+          fi

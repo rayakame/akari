@@ -13,10 +13,24 @@ use crate::token_store::{HostStore, TokenStore};
 /// What the host tells Akari about the machine; the rest comes from the build.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct HostInfo {
-    /// Kernel release as `uname -r` prints it, e.g. `25.0.0`.
+    /// The macOS version, e.g. `26.1.0`; on Linux the kernel release.
     pub os_version: String,
+    /// Kernel release as `uname -r` prints it, e.g. `25.1.0`.
+    pub kernel_release: String,
     /// BCP 47 tag such as `en-US`.
     pub system_locale: String,
+}
+
+impl HostInfo {
+    pub(crate) fn into_core(self, os: DesktopOs, arch: Arch) -> akari_core::properties::HostInfo {
+        akari_core::properties::HostInfo {
+            os,
+            os_version: self.os_version,
+            kernel_release: self.kernel_release,
+            arch,
+            system_locale: self.system_locale,
+        }
+    }
 }
 
 /// Where Discord lives.
@@ -107,12 +121,7 @@ impl DiscordClient {
         let runtime = runtime()?;
         let os = desktop_os().ok_or(ClientError::UnsupportedPlatform)?;
         let arch = Arch::current().ok_or(ClientError::UnsupportedPlatform)?;
-        let host = akari_core::properties::HostInfo {
-            os,
-            os_version: host.os_version,
-            arch,
-            system_locale: host.system_locale,
-        };
+        let host = host.into_core(os, arch);
         let properties = ClientProperties::desktop(&host, &ClientBuild::current(os));
         let endpoints = akari_core::Endpoints {
             api: endpoints.api,

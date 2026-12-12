@@ -233,7 +233,7 @@ pub enum GatewayError {
     /// Close code 4004: the token is invalid and the user has to log in again.
     #[error("Discord rejected the token")]
     AuthenticationFailed,
-    /// A close code that rules out reconnecting (4010–4016).
+    /// A close code that rules out reconnecting (4010–4014, 4016).
     #[error("Discord refused the connection ({code})")]
     Rejected { code: u16 },
     #[error("a gateway message is larger than {limit} bytes")]

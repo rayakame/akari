@@ -605,6 +605,7 @@ mod tests {
         let host = crate::properties::HostInfo {
             os: crate::properties::DesktopOs::Linux,
             os_version: "6.8.0".to_owned(),
+            kernel_release: "6.8.0".to_owned(),
             arch: crate::properties::Arch::X64,
             system_locale: "en-US".to_owned(),
         };

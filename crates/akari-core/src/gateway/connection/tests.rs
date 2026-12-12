@@ -66,11 +66,16 @@ async fn identify_presents_the_same_client_as_rest() {
     let identify = connection.handshake(60_000).await;
     assert_eq!(identify["op"], 2);
     assert_eq!(identify["d"]["token"], TOKEN);
+    let mut shared = identify["d"]["properties"].clone();
+    let shared = shared.as_object_mut().unwrap();
+    for identify_only in ["is_fast_connect", "gateway_connect_reasons"] {
+        assert!(shared.remove(identify_only).is_some(), "{identify_only}");
+    }
     assert_eq!(
-        identify["d"]["properties"],
+        serde_json::Value::Object(shared.clone()),
         serde_json::to_value(client.properties()).unwrap()
     );
-    assert_eq!(identify["d"]["capabilities"], 17981);
+    assert_eq!(identify["d"]["capabilities"], 22269);
 }
 
 #[tokio::test]
@@ -331,13 +336,130 @@ async fn a_refused_connection_ends_the_gateway() {
     let mut connection = fake.accept().await;
     connection.handshake(60_000).await;
 
-    connection.close(4015).await;
+    connection.close(4014).await;
 
     assert!(matches!(
         next_error(&gateway).await,
-        GatewayError::Rejected { code: 4015 }
+        GatewayError::Rejected { code: 4014 }
     ));
     assert!(fake.quiet_for(Duration::from_millis(300)).await);
+}
+
+#[tokio::test]
+async fn too_many_sessions_keeps_trying_with_backoff() {
+    let mut fake = FakeGateway::start().await;
+    let gateway = start(&fake);
+
+    for _ in 0..3 {
+        let mut connection = fake.accept().await;
+        assert_eq!(connection.handshake(60_000).await["op"], 2);
+        connection.close(4015).await;
+        match next(&gateway).await {
+            ConnectionEvent::Reconnecting { delay, reason, .. } => {
+                assert!(delay <= timing().retry_max, "{delay:?}");
+                assert!(matches!(
+                    reason,
+                    DisconnectReason::ClosedByDiscord { code: 4015 }
+                ));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let mut connection = fake.accept().await;
+    connection.handshake(60_000).await;
+    connection.ready(1, SESSION, &fake.resume_url()).await;
+    assert!(matches!(
+        next(&gateway).await,
+        ConnectionEvent::Dispatch(DispatchEvent::Ready(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_session_silent_for_over_three_minutes_starts_over() {
+    let mut fake = FakeGateway::start().await;
+    let gateway = start(&fake);
+    let mut connection = connected(&mut fake, &gateway, 60_000).await;
+    connection.ack = false;
+
+    gateway.advance_wall_clock(Duration::from_secs(181));
+    connection.close(4000).await;
+
+    let mut fresh = fake.accept().await;
+    assert!(fresh.uri.starts_with("/?"), "{}", fresh.uri);
+    assert_eq!(fresh.handshake(60_000).await["op"], 2);
+    assert!(matches!(
+        next(&gateway).await,
+        ConnectionEvent::Reconnecting { resume: false, .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_session_that_goes_silent_while_connecting_starts_over() {
+    let mut fake = FakeGateway::start().await;
+    let gateway = start(&fake);
+    let mut connection = connected(&mut fake, &gateway, 60_000).await;
+    connection.ack = false;
+    connection.close(4000).await;
+    let mut slow = fake.accept().await;
+
+    gateway.advance_wall_clock(Duration::from_secs(181));
+
+    assert_eq!(slow.handshake(60_000).await["op"], 2);
+}
+
+async fn reconnect_after_a_disconnect(silence: Duration) -> (Gateway, FakeConnection) {
+    let mut fake = FakeGateway::start().await;
+    let gateway = start(&fake);
+    let mut connection = connected(&mut fake, &gateway, 60_000).await;
+    connection.ack = false;
+    gateway.disconnect();
+    assert_eq!(connection.client_close_code().await, Some(4000));
+
+    gateway.advance_wall_clock(silence);
+    gateway.connect().unwrap();
+
+    let next_connection = fake.accept().await;
+    (gateway, next_connection)
+}
+
+#[tokio::test]
+async fn connecting_after_a_long_disconnect_starts_over() {
+    let (_gateway, mut fresh) = reconnect_after_a_disconnect(Duration::from_secs(181)).await;
+
+    assert!(fresh.uri.starts_with("/?"), "{}", fresh.uri);
+    assert_eq!(fresh.handshake(60_000).await["op"], 2);
+}
+
+#[tokio::test]
+async fn connecting_after_a_short_disconnect_resumes() {
+    let (_gateway, mut resumed) = reconnect_after_a_disconnect(Duration::from_secs(120)).await;
+
+    assert!(resumed.uri.starts_with("/resume?"), "{}", resumed.uri);
+    assert_eq!(resumed.handshake(60_000).await["op"], 6);
+}
+
+#[tokio::test]
+async fn an_acknowledged_heartbeat_keeps_the_session_resumable() {
+    let mut fake = FakeGateway::start().await;
+    let gateway = start(&fake);
+    let mut connection = connected(&mut fake, &gateway, 60_000).await;
+    gateway.advance_wall_clock(Duration::from_secs(120));
+    let before = connection.heartbeats.len();
+
+    connection.send(json!({"op": 1, "d": null})).await;
+    connection
+        .pump_until(WAIT, |connection, _| connection.heartbeats.len() > before)
+        .await;
+    gateway.advance_wall_clock(Duration::from_secs(120));
+    connection.close(4000).await;
+
+    let mut resumed = fake.accept().await;
+    assert!(resumed.uri.starts_with("/resume?"), "{}", resumed.uri);
+    assert_eq!(resumed.handshake(60_000).await["op"], 6);
+    assert!(matches!(
+        next(&gateway).await,
+        ConnectionEvent::Reconnecting { resume: true, .. }
+    ));
 }
 
 #[tokio::test]

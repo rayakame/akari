@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use reqwest::Url;
 use tokio::time::Instant;
@@ -13,6 +13,8 @@ const API_VERSION: &str = "9";
 // A shorter interval would let the heartbeat reserve eat the whole send budget.
 const MIN_HEARTBEAT: Duration = Duration::from_secs(1);
 const RESUME_URL_ATTEMPTS: u32 = 2;
+// The official client resumes only within this time of its last heartbeat ACK or handshake.
+const RESUME_WINDOW: Duration = Duration::from_secs(3 * 60);
 
 #[derive(Debug, Clone)]
 pub(crate) struct Timing {
@@ -62,6 +64,8 @@ impl Default for Timing {
 pub(crate) struct Session {
     resume: Option<Resume>,
     seq: Option<u64>,
+    // Wall clock: `Instant` stands still while the Mac sleeps.
+    heard: Option<SystemTime>,
 }
 
 #[derive(Debug)]
@@ -161,6 +165,33 @@ impl Session {
     pub(crate) fn forget(&mut self) {
         self.resume = None;
         self.seq = None;
+    }
+
+    /// Discord acknowledged a heartbeat, or a handshake went out.
+    pub(crate) fn heard(&mut self, now: SystemTime) {
+        self.heard = Some(now);
+    }
+
+    /// Whether a connection made at `at` would resume.
+    pub(crate) fn resumable_at(&self, at: SystemTime) -> bool {
+        self.can_resume() && !self.silent_at(at)
+    }
+
+    /// Forgets the session if Discord was last heard from more than three minutes before
+    /// `now`; true if it did.
+    pub(crate) fn expire(&mut self, now: SystemTime) -> bool {
+        if self.resume.is_some() && self.silent_at(now) {
+            self.forget();
+            return true;
+        }
+        false
+    }
+
+    fn silent_at(&self, at: SystemTime) -> bool {
+        self.heard.is_some_and(|heard| {
+            at.duration_since(heard)
+                .is_ok_and(|silence| silence > RESUME_WINDOW)
+        })
     }
 }
 
@@ -268,7 +299,8 @@ pub(crate) enum AfterClose {
 pub(crate) fn after_close(code: Option<u16>) -> AfterClose {
     match code {
         Some(4004) => AfterClose::AuthenticationFailed,
-        Some(code @ 4010..=4016) => AfterClose::Rejected { code },
+        // 4015, too many sessions, can clear as others end: the official client keeps trying.
+        Some(code @ (4010..=4014 | 4016)) => AfterClose::Rejected { code },
         Some(4003 | 4007 | 4009) => AfterClose::Identify,
         // A session may still exist; if not, Discord answers the resume with op 9.
         _ => AfterClose::Resume,
@@ -300,6 +332,8 @@ pub(crate) fn invalid_session_floor(timing: &Timing, jitter: f64) -> Duration {
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use super::*;
     use crate::gateway::{DispatchEvent, GatewayEvent, decode};
 
@@ -480,6 +514,80 @@ mod tests {
         );
     }
 
+    fn heard_at(at: SystemTime) -> Session {
+        let mut session = Session::default();
+        session.dispatched(1);
+        session.ready(&fixture_ready(), false);
+        session.dispatched(5);
+        session.heard(at);
+        session
+    }
+
+    #[test]
+    fn a_session_heard_from_within_three_minutes_resumes() {
+        let heard = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut session = heard_at(heard);
+
+        assert!(!session.expire(heard + Duration::from_secs(180)));
+
+        assert!(session.can_resume());
+        assert_eq!(
+            resumed_at(&session).as_deref(),
+            Some("gateway-us-east1-b.discord.gg")
+        );
+    }
+
+    #[test]
+    fn a_session_silent_for_longer_starts_over_on_the_gateway_url() {
+        let heard = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut session = heard_at(heard);
+
+        assert!(session.expire(heard + Duration::from_millis(180_001)));
+
+        assert_eq!(session.handshake(), Handshake::Identify);
+        assert_eq!(session.seq(), None);
+        assert_eq!(resumed_at(&session).as_deref(), Some("gateway.discord.gg"));
+    }
+
+    #[test]
+    fn asking_ahead_forgets_nothing() {
+        let heard = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let session = heard_at(heard);
+
+        assert!(session.resumable_at(heard + Duration::from_secs(180)));
+        assert!(!session.resumable_at(heard + Duration::from_secs(181)));
+        assert!(session.can_resume());
+    }
+
+    #[test]
+    fn a_clock_set_back_keeps_the_session() {
+        let heard = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut session = heard_at(heard);
+
+        assert!(!session.expire(heard - Duration::from_secs(3600)));
+
+        assert!(session.can_resume());
+    }
+
+    #[test]
+    fn hearing_again_restarts_the_three_minutes() {
+        let heard = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut session = heard_at(heard);
+
+        session.heard(heard + Duration::from_secs(120));
+
+        assert!(!session.expire(heard + Duration::from_secs(240)));
+        assert!(session.can_resume());
+    }
+
+    #[test]
+    fn nothing_expires_without_a_session() {
+        let mut session = Session::default();
+        session.heard(SystemTime::UNIX_EPOCH);
+
+        assert!(!session.expire(SystemTime::UNIX_EPOCH + Duration::from_secs(3600)));
+    }
+
     #[test]
     fn hello_starts_heartbeats_and_allows_one_handshake() {
         let timing = Timing::default();
@@ -532,7 +640,7 @@ mod tests {
     #[test]
     fn close_codes_decide_what_comes_next() {
         assert_eq!(after_close(Some(4004)), AfterClose::AuthenticationFailed);
-        for code in 4010..=4016 {
+        for code in [4010, 4011, 4012, 4013, 4014, 4016] {
             assert_eq!(after_close(Some(code)), AfterClose::Rejected { code });
         }
         for code in [4003, 4007, 4009] {
@@ -546,6 +654,7 @@ mod tests {
             Some(4002),
             Some(4005),
             Some(4008),
+            Some(4015),
             Some(4999),
             None,
         ] {

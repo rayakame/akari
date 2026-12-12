@@ -7,7 +7,7 @@ import Testing
 @Suite(.timeLimit(.minutes(1)))
 struct FFISmokeTests {
     static let user = UserId(rawValue: 100_000_000_000_000_001)
-    static let host = HostInfo(osVersion: "25.0.0", systemLocale: "en-US")
+    static let host = HostInfo(osVersion: "26.0.0", kernelRelease: "25.0.0", systemLocale: "en-US")
     static let unreachable = Endpoints(
         api: "https://127.0.0.1:9/api/v9/",
         gateway: "wss://127.0.0.1:9/",

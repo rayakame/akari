@@ -33,11 +33,17 @@ pub struct Gateway {
     capture: Arc<AtomicBool>,
     #[cfg(test)]
     writes: Writes,
+    #[cfg(test)]
+    wall_skew: WallSkew,
 }
 
 // Every payload the task wrote, with the instant the rate limiter counted it.
 #[cfg(test)]
 type Writes = Arc<std::sync::Mutex<Vec<(tokio::time::Instant, String)>>>;
+
+// How far the task's wall clock runs ahead of the system's.
+#[cfg(test)]
+type WallSkew = Arc<std::sync::Mutex<Duration>>;
 
 const COMMAND_QUEUE: usize = 16;
 
@@ -65,7 +71,8 @@ pub enum ConnectionEvent {
     /// A dispatch in Discord's order. `Ready` starts a new session, which makes anything an
     /// earlier session delivered stale; `Resumed` ends the replay after a reconnect.
     Dispatch(DispatchEvent),
-    /// The connection dropped. The gateway reconnects after `delay`, resuming if `resume`.
+    /// The connection dropped. The gateway reconnects after `delay`; `resume` says whether the
+    /// session will still be resumable then.
     Reconnecting {
         resume: bool,
         delay: Duration,
@@ -104,7 +111,7 @@ pub enum GatewayError {
     /// Close code 4004: the token is invalid and the user has to log in again.
     #[error("Discord rejected the token")]
     AuthenticationFailed,
-    /// A close code that rules out reconnecting (4010–4016).
+    /// A close code that rules out reconnecting (4010–4014, 4016).
     #[error("Discord refused the connection ({code})")]
     Rejected { code: u16 },
     #[error("a gateway message is larger than {limit} bytes")]
@@ -171,6 +178,8 @@ impl Gateway {
         let capture = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
         let writes = Writes::default();
+        #[cfg(test)]
+        let wall_skew = WallSkew::default();
         let task = Task {
             client,
             token,
@@ -186,6 +195,8 @@ impl Gateway {
             retry: Retry::default(),
             #[cfg(test)]
             writes: writes.clone(),
+            #[cfg(test)]
+            wall_skew: wall_skew.clone(),
         };
         runtime.spawn(task.run());
         Ok(Self {
@@ -197,10 +208,21 @@ impl Gateway {
             capture,
             #[cfg(test)]
             writes,
+            #[cfg(test)]
+            wall_skew,
         })
     }
 
-    /// Connects, or reconnects after [`Gateway::disconnect`] and resumes the kept session.
+    #[cfg(test)]
+    pub(crate) fn advance_wall_clock(&self, by: Duration) {
+        *self
+            .wall_skew
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += by;
+    }
+
+    /// Connects, or reconnects after [`Gateway::disconnect`] and resumes the kept session if
+    /// Discord was heard from within the last 3 minutes; otherwise it starts a new one.
     /// Does nothing while connected. Fails with [`GatewayError::Closed`] after `close()` or
     /// a fatal error.
     pub fn connect(&self) -> Result<(), GatewayError> {
@@ -223,7 +245,7 @@ impl Gateway {
     }
 
     /// Closes the connection with a resumable code (4000) and keeps the session, so the
-    /// next `connect()` resumes it.
+    /// next `connect()` within 3 minutes resumes it.
     pub fn disconnect(&self) {
         self.control.send_if_modified(|mode| {
             let connected = *mode == Mode::Connected;

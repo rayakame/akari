@@ -314,3 +314,15 @@ async fn warm_up_returns_at_once() {
 
     assert!(returned < Duration::from_millis(500), "{returned:?}");
 }
+
+#[test]
+fn the_host_sends_the_macos_version_and_its_kernel_gives_the_sdk_version() {
+    use akari_core::properties::{Arch, ClientBuild, ClientProperties, DesktopOs};
+
+    let host = host().into_core(DesktopOs::MacOs, Arch::Arm64);
+    let properties = ClientProperties::desktop(&host, &ClientBuild::current(DesktopOs::MacOs));
+
+    assert_eq!(properties.os_version, "26.0.0");
+    assert_eq!(properties.os_sdk_version.as_deref(), Some("25"));
+    assert_eq!(properties.system_locale, "en-US");
+}
