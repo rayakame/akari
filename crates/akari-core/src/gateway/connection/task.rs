@@ -2,7 +2,7 @@ use std::sync::Arc;
 #[cfg(feature = "capture")]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use tokio::sync::{mpsc, watch};
@@ -45,6 +45,8 @@ pub(super) struct Task {
     pub(super) retry: Retry,
     #[cfg(test)]
     pub(super) writes: super::Writes,
+    #[cfg(test)]
+    pub(super) wall_skew: super::WallSkew,
 }
 
 enum End {
@@ -103,6 +105,7 @@ impl Task {
                         .retry
                         .delay(healthy, &self.timing, random::unit())
                         .max(floor_wait);
+                    self.expire_session(self.wall() + delay);
                     let resume = self.session.can_resume();
                     tracing::info!(?reason, resume, ?delay, "reconnecting to the gateway");
                     self.emit(ConnectionEvent::Reconnecting {
@@ -153,6 +156,7 @@ impl Task {
             return lost(DisconnectReason::Decompress, false);
         };
         let started = Instant::now();
+        self.expire_session(self.wall());
         // Scoped so the connect future and its borrow of the client end here.
         let mut socket = {
             let url = self.session.connect_url(self.client.gateway_url());
@@ -343,10 +347,15 @@ impl Task {
                             outgoing::resume(&self.token, session_id, seq)
                         }
                     };
-                    return self.write(socket, link, handshake).await.err();
+                    let written = self.write(socket, link, handshake).await;
+                    self.session.heard(self.wall());
+                    return written.err();
                 }
             }
-            GatewayEvent::HeartbeatAck => link.acked(),
+            GatewayEvent::HeartbeatAck => {
+                link.acked();
+                self.session.heard(self.wall());
+            }
             GatewayEvent::Heartbeat => {
                 let beat = outgoing::heartbeat(self.session.seq());
                 return self.write(socket, link, beat).await.err();
@@ -429,6 +438,23 @@ impl Task {
             AfterClose::AuthenticationFailed => End::Fatal(GatewayError::AuthenticationFailed),
             AfterClose::Rejected { code } => End::Fatal(GatewayError::Rejected { code }),
         }
+    }
+
+    fn expire_session(&mut self, at: SystemTime) {
+        if self.session.expire(at) {
+            tracing::info!("no word from Discord for over three minutes; starting a new session");
+        }
+    }
+
+    fn wall(&self) -> SystemTime {
+        #[cfg(test)]
+        let skew = *self
+            .wall_skew
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[cfg(not(test))]
+        let skew = Duration::ZERO;
+        SystemTime::now() + skew
     }
 
     fn lost(&self, link: &Connection, reason: DisconnectReason) -> End {

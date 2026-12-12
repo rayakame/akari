@@ -206,19 +206,25 @@ const VERSIONED_READ_STATES: u64 = 1 << 2;
 const VERSIONED_USER_GUILD_SETTINGS: u64 = 1 << 3;
 const DEDUPE_USER_OBJECTS: u64 = 1 << 4;
 const PRIORITIZED_READY_PAYLOAD: u64 = 1 << 5;
+const MULTIPLE_GUILD_EXPERIMENT_POPULATIONS: u64 = 1 << 6;
+const NON_CHANNEL_READ_STATES: u64 = 1 << 7;
 const USER_SETTINGS_PROTO: u64 = 1 << 9;
 const CLIENT_STATE_V2: u64 = 1 << 10;
+const AUTO_CALL_CONNECT: u64 = 1 << 12;
 const PASSIVE_GUILD_UPDATE_V2: u64 = 1 << 14;
 
-// The shape READY's models expect, and unread updates for guilds without a subscription; see
-// docs/protocol/ready.md.
+// The shape READY's models expect, unread updates for guilds without a subscription, and the
+// official client's bits that change nothing Akari reads; see docs/protocol/ready.md.
 pub(crate) const CAPABILITIES: u64 = LAZY_USER_NOTES
     | VERSIONED_READ_STATES
     | VERSIONED_USER_GUILD_SETTINGS
     | DEDUPE_USER_OBJECTS
     | PRIORITIZED_READY_PAYLOAD
+    | MULTIPLE_GUILD_EXPERIMENT_POPULATIONS
+    | NON_CHANNEL_READ_STATES
     | USER_SETTINGS_PROTO
     | CLIENT_STATE_V2
+    | AUTO_CALL_CONNECT
     | PASSIVE_GUILD_UPDATE_V2;
 
 // Discord closes the connection with 4002 for anything larger.
@@ -234,10 +240,21 @@ struct Payload<D> {
 struct Identify<'a> {
     token: &'a str,
     capabilities: u64,
-    properties: &'a ClientProperties,
+    properties: IdentifyProperties<'a>,
     presence: Presence<&'static str>,
     compress: bool,
     client_state: ClientState,
+}
+
+// The client properties plus what only Identify carries; see docs/protocol/gateway.md.
+#[derive(Serialize)]
+struct IdentifyProperties<'a> {
+    #[serde(flatten)]
+    client: &'a ClientProperties,
+    // The host doesn't report focus yet; "focused" is a launch the user started.
+    client_app_state: &'static str,
+    is_fast_connect: bool,
+    gateway_connect_reasons: &'static str,
 }
 
 #[derive(Serialize)]
@@ -283,7 +300,12 @@ pub(crate) fn identify(token: &Token, properties: &ClientProperties) -> String {
         Identify {
             token: token.expose(),
             capabilities: CAPABILITIES,
-            properties,
+            properties: IdentifyProperties {
+                client: properties,
+                client_app_state: "focused",
+                is_fast_connect: false,
+                gateway_connect_reasons: "AppSkeleton",
+            },
             // "unknown" lets the gateway assign the initial status.
             presence: Presence::new("unknown"),
             compress: false,
@@ -322,6 +344,7 @@ mod tests {
         let host = HostInfo {
             os: DesktopOs::Linux,
             os_version: "6.8.0".to_owned(),
+            kernel_release: "6.8.0".to_owned(),
             arch: Arch::X64,
             system_locale: "en-US".to_owned(),
         };
@@ -340,11 +363,13 @@ mod tests {
 
         assert_eq!(identify["op"], 2);
         assert_eq!(identify["d"]["token"], "t0k");
-        assert_eq!(identify["d"]["capabilities"], 17981);
-        assert_eq!(
-            identify["d"]["properties"],
-            serde_json::to_value(&properties).unwrap()
-        );
+        assert_eq!(identify["d"]["capabilities"], 22269);
+        let mut expected = serde_json::to_value(&properties).unwrap();
+        let extra = expected.as_object_mut().unwrap();
+        extra.insert("client_app_state".to_owned(), json!("focused"));
+        extra.insert("is_fast_connect".to_owned(), json!(false));
+        extra.insert("gateway_connect_reasons".to_owned(), json!("AppSkeleton"));
+        assert_eq!(identify["d"]["properties"], expected);
         assert_eq!(
             identify["d"]["presence"],
             json!({"status": "unknown", "since": 0, "activities": [], "afk": false})
@@ -357,8 +382,35 @@ mod tests {
     }
 
     #[test]
+    fn identify_adds_its_own_fields_after_the_client_properties() {
+        let identify = identify(&Token::new("t0k".to_owned()), &properties());
+
+        let properties = identify.find("\"properties\":").unwrap();
+        let last_shared = identify.find("\"client_event_source\":").unwrap();
+        let state = identify.find("\"client_app_state\":").unwrap();
+        let fast = identify.find("\"is_fast_connect\":").unwrap();
+        let reasons = identify.find("\"gateway_connect_reasons\":").unwrap();
+        let presence = identify.find("\"presence\":").unwrap();
+
+        assert!(
+            [properties, last_shared, state, fast, reasons, presence].is_sorted(),
+            "{identify}"
+        );
+    }
+
+    #[test]
     fn capabilities_are_the_ones_ready_md_lists() {
-        assert_eq!(CAPABILITIES, 17981);
+        assert_eq!(CAPABILITIES, 22269);
+        for bit in [6, 7, 12] {
+            assert_ne!(CAPABILITIES & (1 << bit), 0, "bit {bit}");
+        }
+        for bit in [13, 15] {
+            assert_eq!(
+                CAPABILITIES & (1 << bit),
+                0,
+                "bit {bit} changes what Akari decodes"
+            );
+        }
         assert_ne!(
             CAPABILITIES & (1 << 14),
             0,

@@ -49,7 +49,7 @@ struct KeychainTokenStoreTests {
     @Test
     func keychainWorksBehindTheClient() async throws {
         let client = try DiscordClient(
-            host: HostInfo(osVersion: "25.0.0", systemLocale: "en-US"),
+            host: HostInfo(osVersion: "26.0.0", kernelRelease: "25.0.0", systemLocale: "en-US"),
             tokenStore: KeychainTokenStore(service: Self.uniqueService()),
             cacheDirectory: nil
         )

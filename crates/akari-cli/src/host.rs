@@ -11,23 +11,36 @@ pub fn host_info() -> Result<HostInfo, String> {
         return Err("akari-cli runs on macOS and Linux only".to_owned());
     };
     let arch = Arch::current().ok_or("Discord has no desktop client for this CPU")?;
+    let kernel_release = output("uname", &["-r"]).unwrap_or_else(|| "unknown".to_owned());
+    let product_version = match os {
+        DesktopOs::MacOs => output("sw_vers", &["-productVersion"]),
+        DesktopOs::Linux => None,
+    };
     Ok(HostInfo {
         os,
-        os_version: kernel_release(),
+        os_version: os_version(os, product_version, &kernel_release),
+        kernel_release,
         arch,
         system_locale: locale_from_lang(std::env::var("LANG").ok().as_deref()),
     })
 }
 
-fn kernel_release() -> String {
-    Command::new("uname")
-        .arg("-r")
+// What Electron's `process.getSystemVersion()` reports, as the official client sends it.
+fn os_version(os: DesktopOs, product_version: Option<String>, kernel_release: &str) -> String {
+    match os {
+        DesktopOs::MacOs => product_version.unwrap_or_else(|| "unknown".to_owned()),
+        DesktopOs::Linux => kernel_release.to_owned(),
+    }
+}
+
+fn output(program: &str, args: &[&str]) -> Option<String> {
+    Command::new(program)
+        .args(args)
         .output()
         .ok()
         .and_then(|output| String::from_utf8(output.stdout).ok())
-        .map(|release| release.trim().to_owned())
-        .filter(|release| !release.is_empty())
-        .unwrap_or_else(|| "unknown".to_owned())
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
 }
 
 // `de_DE.UTF-8` → `de-DE`; `C` and `POSIX` mean no locale.
@@ -44,6 +57,18 @@ fn locale_from_lang(lang: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_sends_its_product_version_and_linux_its_kernel_release() {
+        let kernel = "25.1.0";
+
+        assert_eq!(
+            os_version(DesktopOs::MacOs, Some("26.1".to_owned()), kernel),
+            "26.1"
+        );
+        assert_eq!(os_version(DesktopOs::MacOs, None, kernel), "unknown");
+        assert_eq!(os_version(DesktopOs::Linux, None, "6.8.0-45"), "6.8.0-45");
+    }
 
     #[test]
     fn posix_locales_become_bcp47_tags() {

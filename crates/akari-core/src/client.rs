@@ -473,6 +473,7 @@ mod tests {
         let host = HostInfo {
             os: DesktopOs::Linux,
             os_version: "6.8.0".to_owned(),
+            kernel_release: "6.8.0".to_owned(),
             arch: Arch::X64,
             system_locale: "en-US".to_owned(),
         };

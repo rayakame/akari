@@ -33,11 +33,17 @@ pub struct Gateway {
     capture: Arc<AtomicBool>,
     #[cfg(test)]
     writes: Writes,
+    #[cfg(test)]
+    wall_skew: WallSkew,
 }
 
 // Every payload the task wrote, with the instant the rate limiter counted it.
 #[cfg(test)]
 type Writes = Arc<std::sync::Mutex<Vec<(tokio::time::Instant, String)>>>;
+
+// How far the task's wall clock runs ahead of the system's.
+#[cfg(test)]
+type WallSkew = Arc<std::sync::Mutex<Duration>>;
 
 const COMMAND_QUEUE: usize = 16;
 
@@ -171,6 +177,8 @@ impl Gateway {
         let capture = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
         let writes = Writes::default();
+        #[cfg(test)]
+        let wall_skew = WallSkew::default();
         let task = Task {
             client,
             token,
@@ -186,6 +194,8 @@ impl Gateway {
             retry: Retry::default(),
             #[cfg(test)]
             writes: writes.clone(),
+            #[cfg(test)]
+            wall_skew: wall_skew.clone(),
         };
         runtime.spawn(task.run());
         Ok(Self {
@@ -197,7 +207,17 @@ impl Gateway {
             capture,
             #[cfg(test)]
             writes,
+            #[cfg(test)]
+            wall_skew,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance_wall_clock(&self, by: Duration) {
+        *self
+            .wall_skew
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += by;
     }
 
     /// Connects, or reconnects after [`Gateway::disconnect`] and resumes the kept session.

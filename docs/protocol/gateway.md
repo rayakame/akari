@@ -126,19 +126,35 @@ connection. Following
 
 Sent after Hello, on a connection without a session to resume
 ([Identify](https://docs.discord.food/gateway/gateway-events#identify)). The reference lets
-clients identify before Hello; that the official client waits is **unverified**.
+clients identify before Hello, and the official client does: it sends Identify or Resume as
+soon as the socket opens (read in desktop 0.0.425, module 890662). Akari waits for Hello.
 
 | Field | Value |
 |---|---|
 | `token` | The account's token |
-| `capabilities` | `17981`: the shape-changing capabilities in [ready.md](ready.md#capabilities), and `PASSIVE_GUILD_UPDATE_V2` for unread updates in guilds without a subscription. `AUTH_TOKEN_REFRESH` stays off, so READY never carries a replacement token |
-| `properties` | `DiscordClient::properties()`, the same object `X-Super-Properties` encodes, so Identify always matches REST |
+| `capabilities` | `22269`: the shape-changing capabilities in [ready.md](ready.md#capabilities), `PASSIVE_GUILD_UPDATE_V2` for unread updates in guilds without a subscription, and three of the official client's bits that change nothing Akari reads. `AUTH_TOKEN_REFRESH` stays off, so READY never carries a replacement token |
+| `properties` | `DiscordClient::properties()`, the same object `X-Super-Properties` encodes, so Identify always matches REST, followed by `client_app_state: "focused"`, `is_fast_connect: false` and `gateway_connect_reasons: "AppSkeleton"` |
 | `presence` | `{status: "unknown", since: 0, activities: [], afk: false}`: the gateway assigns the initial status ([Status Type](https://docs.discord.food/resources/presence#status-type)) |
 | `compress` | `false` (no payload compression; transport compression is used) |
 | `client_state` | `{guild_versions: {}, api_code_version: 0}`, as in the reference's example |
 
-The reference's example sends `capabilities: 1734653`. Akari sends only the bits its
-models understand; whether the smaller value matters to anti-abuse is **unverified**.
+The official client sends `capabilities: 1767421` (desktop 0.0.425), the reference's example
+`1734653`. Akari leaves out the bits that would change what it decodes
+([ready.md](ready.md#capabilities)); whether the smaller value matters to anti-abuse is
+**unverified**.
+
+The three keys after the client properties are the ones the official client adds for
+Identify only (desktop 0.0.425, module 225123):
+
+- `client_app_state` is `"focused"` or `"unfocused"`, by whether the client's window has
+  focus. Akari's hosts don't report focus yet, so it is always `"focused"`, what a launch the
+  user started sends.
+- `is_fast_connect` is `true` only when the native side opened the socket before the web
+  app loaded, which the desktop client doesn't do.
+- `gateway_connect_reasons` names what wants the socket: `"COLD_START"` until the client's
+  root view has mounted, then `"AppSkeleton"`, the root's name, for good. Akari's window is
+  up before the gateway connects, so it sends `"AppSkeleton"`.
+- `installation_id`, which the client adds when it has one, is left out: Akari has none.
 
 ## Resuming and reconnecting
 
@@ -153,6 +169,14 @@ From [resuming](https://docs.discord.food/gateway/using-gateway#resuming):
   `Endpoints::gateway` instead. Failures there keep resuming, since an Identify would need
   the same server; Discord answering with op 9 (either `d`) or 4003/4007/4009 starts a new
   session.
+- A session is resumed only if Discord was heard from in the last 3 minutes: a heartbeat
+  ACK, or the last Resume or Identify sent. Otherwise Akari forgets it and identifies on
+  `Endpoints::gateway` at once, instead of a Resume that Discord answers with op 9 and the
+  1–5 s wait after it. This is the official client's rule (desktop 0.0.425, module 890662),
+  which matters after every wake from a long sleep. The time is wall-clock time
+  (`SystemTime`): `Instant` stands still while the Mac sleeps, so it would never see the
+  3 minutes pass. A clock set back counts as no time. `Reconnecting`'s `resume` already
+  applies the rule for the moment the reconnect is due.
 - `seq` is the last `s` received. Once Akari decides to close a connection, it reads no
   further messages; their sequence numbers aren't counted, so the resume replays them
   instead of losing them.
@@ -187,9 +211,14 @@ What Akari does when Discord closes the connection, per the
 | 4008 | Rate limited | Resume |
 | 4009 | Session timed out | New session |
 | 4010–4014 | Shards, API version, intents | Stop: `GatewayError::Rejected { code }`; reconnecting can't fix them |
-| 4015 | Too many user account sessions | Stop: `Rejected` |
+| 4015 | Too many user account sessions | Keep trying with the backoff: the limit can clear as other sessions end |
 | 4016 | Console connection request canceled | Stop: `Rejected` |
 | 1000, 1001, others, none | | Resume; a dead session answers with op 9 |
+
+The official client stops only on 4004 and reconnects with backoff after every other code
+(desktop 0.0.425, module 890662). Akari also stops on 4010–4014 and 4016, which a user
+client doesn't cause, and starts a new session on 4003, 4007 and 4009 at once, where the
+client gets there one op 9 later. Resumes after any of these still follow the 3-minute rule.
 
 ## Limits
 

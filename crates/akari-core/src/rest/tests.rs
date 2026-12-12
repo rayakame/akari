@@ -12,7 +12,8 @@ use crate::{Token, tls};
 fn properties() -> ClientProperties {
     let host = HostInfo {
         os: DesktopOs::MacOs,
-        os_version: "25.0.0".to_owned(),
+        os_version: "26.0.0".to_owned(),
+        kernel_release: "25.0.0".to_owned(),
         arch: Arch::Arm64,
         system_locale: "de-DE".to_owned(),
     };
