@@ -118,6 +118,20 @@ final class FramePlayerTests {
         #expect(shown.current == shown.current.sorted(), "never a frame before an earlier one")
     }
 
+    // A start without `prepare` decodes every frame once and then stops decoding.
+    @Test
+    func decodingEndsOnceEveryFrameIsKept() async throws {
+        let animation = try animation()
+        let player = player(animation)
+
+        player.start(at: 0)
+        #expect(player.isDecoding)
+        try await eventually { animation.decodes.current == 5 && !player.isDecoding }
+
+        #expect(animation.decodes.current == 5)
+        player.stop()
+    }
+
     // After `prepare`, a start decodes nothing again, nor a second start after a stop.
     @Test
     func preparedFramesAreNotDecodedAgain() async throws {

@@ -20,139 +20,231 @@ nonisolated enum TestGIF {
 
     static func data(_ shape: Shape) -> Data {
         let pixels = shape.width * shape.height
-        var bytes = [UInt8]("GIF89a".utf8)
-        bytes.reserveCapacity(shape.bytes)
-        bytes += le(shape.width) + le(shape.height) + [0xf7, 0, 0]
-        for index in 0...255 {
-            bytes += [UInt8(index), UInt8(truncatingIfNeeded: index * 7), UInt8(truncatingIfNeeded: index * 13)]
+        let capacity = max(shape.bytes, 16 * 1024)
+        let raw = malloc(capacity)!
+        let out = raw.assumingMemoryBound(to: UInt8.self)
+        var outLen = 0
+        // GIF89a header + logical screen descriptor.
+        out[0] = 0x47; out[1] = 0x49; out[2] = 0x46; out[3] = 0x38; out[4] = 0x39; out[5] = 0x61
+        let wLo = UInt8(truncatingIfNeeded: shape.width)
+        let wHi = UInt8(truncatingIfNeeded: shape.width >> 8)
+        let hLo = UInt8(truncatingIfNeeded: shape.height)
+        let hHi = UInt8(truncatingIfNeeded: shape.height >> 8)
+        out[6] = wLo; out[7] = wHi; out[8] = hLo; out[9] = hHi
+        out[10] = 0xf7; out[11] = 0; out[12] = 0
+        outLen = 13
+        var index = 0
+        while index < 256 {
+            out[outLen] = UInt8(truncatingIfNeeded: index)
+            out[outLen &+ 1] = UInt8(truncatingIfNeeded: index &* 7)
+            out[outLen &+ 2] = UInt8(truncatingIfNeeded: index &* 13)
+            outLen &+= 3
+            index &+= 1
         }
-        bytes += [0x21, 0xff, 0x0b] + [UInt8]("NETSCAPE2.0".utf8) + [3, 1, 0, 0, 0]
+        let netscape: [UInt8] = [
+            0x21, 0xff, 0x0b,
+            0x4e, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2e, 0x30,
+            3, 1, 0, 0, 0,
+        ]
+        netscape.withUnsafeBytes { _ = memcpy(out + outLen, $0.baseAddress!, $0.count) }
+        outLen &+= netscape.count
         // Room for the comment and for a frame that came out heavier than the last.
         let target = max(0, shape.bytes - 8 * 1024)
         var seed: UInt32 = 0x2545_f491
         var cost = 1.5
-        var table = [UInt16](repeating: 0, count: 4096 << 8)
-        for frame in 0..<shape.frames {
-            let share = max(0, target - bytes.count) / (shape.frames - frame)
-            let noisy = frame == 0 ? 0 : min(pixels, Int(Double(max(0, share - 64 - pixels / 2048)) / cost))
-            var canvas = [UInt8](repeating: frame == 0 ? 0 : transparent, count: pixels)
-            let start = (frame * 7 * shape.width) % pixels
-            for offset in 0..<noisy {
-                seed = seed &* 1_664_525 &+ 1_013_904_223
-                canvas[(start + offset) % pixels] = min(UInt8(seed >> 24), transparent - 1)
-            }
-            let before = bytes.count
-            let delay: UInt8 = frame + 1 == shape.frames ? 12 : 4
-            bytes += [0x21, 0xf9, 4, frame == 0 ? 0x04 : 0x05, delay, 0, transparent, 0]
-            bytes += [0x2c, 0, 0, 0, 0] + le(shape.width) + le(shape.height) + [0]
-            lzw(canvas, table: &table, into: &bytes)
-            if noisy > 0 {
-                cost = Double(bytes.count - before) / Double(noisy)
-            }
-        }
-        precondition(bytes.count + 1 <= shape.bytes, "the frames alone weigh more than \(shape.bytes)")
-        comment(shape.bytes - bytes.count - 1, into: &bytes)
-        bytes.append(0x3b)
-        precondition(bytes.count == shape.bytes)
-        return Data(bytes)
-    }
+        let table = UnsafeMutablePointer<UInt16>.allocate(capacity: 4096 << 8)
+        table.initialize(repeating: 0, count: 4096 << 8)
+        defer { table.deallocate() }
+        let canvas = UnsafeMutablePointer<UInt8>.allocate(capacity: pixels)
+        defer { canvas.deallocate() }
+        let used = UnsafeMutablePointer<Int>.allocate(capacity: 4096)
+        defer { used.deallocate() }
+        // Worst case: every pixel emits a 12-bit code plus clear codes.
+        let scratch = UnsafeMutablePointer<UInt8>.allocate(capacity: pixels * 2 + 16)
+        defer { scratch.deallocate() }
 
-    private static func le(_ value: Int) -> [UInt8] {
-        [UInt8(value & 0xff), UInt8(value >> 8)]
+        var frame = 0
+        while frame < shape.frames {
+            let share = max(0, target - outLen) / (shape.frames - frame)
+            let noisy = frame == 0 ? 0 : min(pixels, Int(Double(max(0, share - 64 - pixels / 2048)) / cost))
+            memset(canvas, Int32(frame == 0 ? 0 : transparent), pixels)
+            if noisy > 0 {
+                var pos = (frame * 7 * shape.width) % pixels
+                let limit = transparent - 1
+                var rem = noisy
+                while rem > 0 {
+                    rem &-= 1
+                    seed = seed &* 1_664_525 &+ 1_013_904_223
+                    let value = UInt8(truncatingIfNeeded: seed &>> 24)
+                    canvas[pos] = value < limit ? value : limit
+                    pos &+= 1
+                    if pos == pixels {
+                        pos = 0
+                    }
+                }
+            }
+            let before = outLen
+            let delay: UInt8 = frame + 1 == shape.frames ? 12 : 4
+            out[outLen] = 0x21; out[outLen &+ 1] = 0xf9; out[outLen &+ 2] = 4
+            out[outLen &+ 3] = frame == 0 ? 0x04 : 0x05; out[outLen &+ 4] = delay
+            out[outLen &+ 5] = 0; out[outLen &+ 6] = transparent; out[outLen &+ 7] = 0
+            out[outLen &+ 8] = 0x2c; out[outLen &+ 9] = 0; out[outLen &+ 10] = 0
+            out[outLen &+ 11] = 0; out[outLen &+ 12] = 0
+            out[outLen &+ 13] = wLo; out[outLen &+ 14] = wHi
+            out[outLen &+ 15] = hLo; out[outLen &+ 16] = hHi; out[outLen &+ 17] = 0
+            outLen &+= 18
+            lzw(canvas, count: pixels, table: table, used: used, scratch: scratch, out: out, outLen: &outLen)
+            if noisy > 0 {
+                cost = Double(outLen - before) / Double(noisy)
+            }
+            frame &+= 1
+        }
+        precondition(outLen + 1 <= shape.bytes, "the frames alone weigh more than \(shape.bytes)")
+        comment(shape.bytes - outLen - 1, out: out, outLen: &outLen)
+        out[outLen] = 0x3b
+        outLen &+= 1
+        precondition(outLen == shape.bytes)
+        return Data(bytesNoCopy: raw, count: outLen, deallocator: .free)
     }
 
     // A comment extension of exactly `size` bytes; nothing for 0.
-    private static func comment(_ size: Int, into bytes: inout [UInt8]) {
+    private static func comment(_ size: Int, out: UnsafeMutablePointer<UInt8>, outLen: inout Int) {
         guard size > 0 else {
             return
         }
         precondition(size >= 5, "a comment takes at least 5 bytes")
-        bytes += [0x21, 0xfe]
+        out[outLen] = 0x21
+        out[outLen &+ 1] = 0xfe
+        outLen &+= 2
         // Sub-blocks of a length byte and up to 255 bytes, then the terminator.
         var left = size - 3
         while left > 0 {
             let block = left == 257 ? 255 : min(left, 256)
-            bytes.append(UInt8(block - 1))
-            bytes.append(contentsOf: repeatElement(UInt8(ascii: "."), count: block - 1))
+            let payload = block - 1
+            out[outLen] = UInt8(truncatingIfNeeded: payload)
+            outLen &+= 1
+            memset(out + outLen, 0x2e, payload)
+            outLen &+= payload
             left -= block
         }
-        bytes.append(0)
+        out[outLen] = 0
+        outLen &+= 1
     }
 
     // `table` holds the code by prefix and pixel, 0 for none, and comes back all zero.
-    private static func lzw(_ pixels: [UInt8], table: inout [UInt16], into bytes: inout [UInt8]) {
-        let clear: UInt32 = 256
-        let end: UInt32 = 257
-        var data = [UInt8]()
-        data.reserveCapacity(pixels.count / 4)
-        var buffer: UInt64 = 0
-        var bits: UInt64 = 0
-        var width: UInt64 = 9
-        func emit(_ code: UInt32) {
-            buffer |= UInt64(code) << bits
-            bits += width
-            while bits >= 8 {
-                data.append(UInt8(truncatingIfNeeded: buffer))
-                buffer >>= 8
-                bits -= 8
+    private static func lzw(
+        _ pixels: UnsafePointer<UInt8>, count: Int, table: UnsafeMutablePointer<UInt16>,
+        used: UnsafeMutablePointer<Int>, scratch: UnsafeMutablePointer<UInt8>,
+        out: UnsafeMutablePointer<UInt8>, outLen: inout Int
+    ) {
+        let clear: UInt64 = 256
+        let end: UInt64 = 257
+        var buffer: UInt64 = clear
+        var bits = 9
+        var width = 9
+        var outCount = 0
+
+        var usedCount = 0
+        var next = 258
+        var nextLimit = 1 << 9
+        var prefix = Int(pixels[0])
+
+        var index = 1
+        while index < count {
+            let pixel = Int(pixels[index])
+            index &+= 1
+            let key = (prefix &<< 8) | pixel
+            let hit = Int(table[key])
+            if hit != 0 {
+                prefix = hit
+                continue
             }
-        }
-        var used = [Int]()
-        used.reserveCapacity(4096)
-        var next = end + 1
-        emit(clear)
-        table.withUnsafeMutableBufferPointer { table in
-            pixels.withUnsafeBufferPointer { pixels in
-                var prefix = UInt32(pixels[0])
-                for index in 1..<pixels.count {
-                    let pixel = UInt32(pixels[index])
-                    let key = Int(prefix << 8 | pixel)
-                    if table[key] != 0 {
-                        prefix = UInt32(table[key])
-                        continue
-                    }
-                    emit(prefix)
-                    if next == 4096 {
-                        emit(clear)
-                        for key in used {
-                            table[key] = 0
-                        }
-                        used.removeAll(keepingCapacity: true)
-                        next = end + 1
-                        width = 9
-                    } else {
-                        if next >= 1 << width {
-                            width += 1
-                        }
-                        table[key] = UInt16(next)
-                        used.append(key)
-                        next += 1
-                    }
-                    prefix = pixel
-                }
-                emit(prefix)
-                // A decoder adds a code for the last one too, and reads END at the width that gives.
-                if next >= 1 << width, width < 12 {
-                    width += 1
-                }
-                for key in used {
-                    table[key] = 0
-                }
+            buffer |= UInt64(prefix) &<< bits
+            bits &+= width
+            if bits >= 32 {
+                UnsafeMutableRawPointer(scratch + outCount).storeBytes(
+                    of: UInt32(truncatingIfNeeded: buffer).littleEndian, as: UInt32.self)
+                outCount &+= 4
+                buffer &>>= 32
+                bits &-= 32
             }
+            if next == 4096 {
+                buffer |= clear &<< bits
+                bits &+= width
+                if bits >= 32 {
+                    UnsafeMutableRawPointer(scratch + outCount).storeBytes(
+                        of: UInt32(truncatingIfNeeded: buffer).littleEndian, as: UInt32.self)
+                    outCount &+= 4
+                    buffer &>>= 32
+                    bits &-= 32
+                }
+                var u = 0
+                while u < usedCount {
+                    table[used[u]] = 0
+                    u &+= 1
+                }
+                usedCount = 0
+                next = 258
+                width = 9
+                nextLimit = 1 << 9
+            } else {
+                if next >= nextLimit {
+                    width &+= 1
+                    nextLimit &<<= 1
+                }
+                table[key] = UInt16(truncatingIfNeeded: next)
+                used[usedCount] = key
+                usedCount &+= 1
+                next &+= 1
+            }
+            prefix = pixel
         }
-        emit(end)
+
+        buffer |= UInt64(prefix) &<< bits
+        bits &+= width
+        if bits >= 32 {
+            UnsafeMutableRawPointer(scratch + outCount).storeBytes(
+                of: UInt32(truncatingIfNeeded: buffer).littleEndian, as: UInt32.self)
+            outCount &+= 4
+            buffer &>>= 32
+            bits &-= 32
+        }
+        // A decoder adds a code for the last one too, and reads END at the width that gives.
+        if next >= nextLimit, width < 12 {
+            width &+= 1
+        }
+        var u = 0
+        while u < usedCount {
+            table[used[u]] = 0
+            u &+= 1
+        }
+        buffer |= end &<< bits
+        bits &+= width
+        while bits >= 8 {
+            scratch[outCount] = UInt8(truncatingIfNeeded: buffer)
+            outCount &+= 1
+            buffer &>>= 8
+            bits &-= 8
+        }
         if bits > 0 {
-            data.append(UInt8(truncatingIfNeeded: buffer))
+            scratch[outCount] = UInt8(truncatingIfNeeded: buffer)
+            outCount &+= 1
         }
-        bytes.append(8)
+
+        out[outLen] = 8
+        outLen &+= 1
         var offset = 0
-        while offset < data.count {
-            let block = min(255, data.count - offset)
-            bytes.append(UInt8(block))
-            bytes.append(contentsOf: data[offset..<offset + block])
-            offset += block
+        while offset < outCount {
+            let rem = outCount &- offset
+            let block = rem < 255 ? rem : 255
+            out[outLen] = UInt8(truncatingIfNeeded: block)
+            outLen &+= 1
+            memcpy(out + outLen, scratch + offset, block)
+            outLen &+= block
+            offset &+= block
         }
-        bytes.append(0)
+        out[outLen] = 0
+        outLen &+= 1
     }
 }
 
@@ -174,6 +266,11 @@ extension TestGIF {
         try data(heavy).write(to: url)
         atexit_b { try? FileManager.default.removeItem(at: url) }
         return url
+    }
+
+    /// Starts building `heavyURL` off the main actor so tests that use it don't wait for encoding.
+    static func warmHeavyURL() {
+        _ = heavyFile
     }
 
     /// `heavy` as a file, shared by the run's tests.

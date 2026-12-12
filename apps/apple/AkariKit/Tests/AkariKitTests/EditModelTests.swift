@@ -1354,7 +1354,7 @@ final class EditModelTests {
             state.allow(editing(), message: 104, in: 10)
         }
         let session = SessionModel(
-            userId: id(1), account: account, memory: AccountMemory(), drafts: drafts
+            userId: id(1), account: account, memory: AccountMemory(defaults: MemoryDefaults()), drafts: drafts
         ) { _ in }
         let list = list()
 
@@ -1395,7 +1395,7 @@ final class EditModelTests {
         #expect(drafts.edits[here]?.problem == nil)
 
         let next = SessionModel(
-            userId: id(1), account: account, memory: AccountMemory(), drafts: drafts
+            userId: id(1), account: account, memory: AccountMemory(defaults: MemoryDefaults()), drafts: drafts
         ) { _ in }
         defer { next.close() }
         account.editReplies.send(())
@@ -1428,7 +1428,7 @@ final class EditModelTests {
     @Test
     func sessionPrunesEditDraftsOnChannelAndGuildRemovalAndReadyWhilePreservingOutages() throws {
         let session = SessionModel(
-            userId: id(1), account: account, memory: AccountMemory(), drafts: drafts
+            userId: id(1), account: account, memory: AccountMemory(defaults: MemoryDefaults()), drafts: drafts
         ) { _ in }
         defer { session.close() }
 

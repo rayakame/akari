@@ -26,11 +26,27 @@ final class FramePlayerWindowTests {
     func run(from start: Double = 0, step: Double, until done: () -> Bool) async throws -> Double {
         var now = start
         let deadline = ContinuousClock.now + .seconds(60)
+        var lastCount = shown.current.count
+        var idleTicks = 0
         while !done() {
             try #require(ContinuousClock.now < deadline, "the animation never got there")
             now += step
             clock.advance(to: now)
-            try await Task.sleep(for: .milliseconds(1))
+            let count = shown.current.count
+            if count != lastCount {
+                lastCount = count
+                idleTicks = 0
+                await Task.yield()
+            } else {
+                idleTicks += 1
+                if idleTicks < 4 {
+                    await Task.yield()
+                } else if idleTicks < 32 {
+                    try await Task.sleep(for: .microseconds(100))
+                } else {
+                    try await Task.sleep(for: .milliseconds(1))
+                }
+            }
         }
         return now
     }
@@ -40,7 +56,10 @@ final class FramePlayerWindowTests {
     func aDecoderSlowerThanTheFramesStillShowsEachInOrder() async throws {
         let frames = GatedFrames(count: 327, delay: 0.04)
         let player = player(frames)
-        defer { frames.allow(.max) }
+        defer {
+            player.stop()
+            frames.allow(.max)
+        }
 
         player.start(at: 0)
         for landed in 1...12 {
@@ -62,6 +81,7 @@ final class FramePlayerWindowTests {
         let frames = GatedFrames(count: 327, delay: 0.04, broken: [2])
         frames.allow(.max)
         let player = player(frames)
+        defer { player.stop() }
 
         player.start(at: 0)
         _ = try await run(step: 0.02) { shown.current.count >= 4 }
@@ -76,6 +96,7 @@ final class FramePlayerWindowTests {
         let frames = GatedFrames(count: 327, delay: 0.04, broken: [0, 1])
         frames.allow(.max)
         let player = player(frames)
+        defer { player.stop() }
         player.start(at: 0)
         _ = try await run(step: 0.02) { shown.current.count >= 2 }
         player.stop()
@@ -98,6 +119,7 @@ final class FramePlayerWindowTests {
         let player = FramePlayer(animation: frames, pixels: (4000, 4000), clock: clock) {
             [shown] _, index in shown.withLock { $0.append(index) }
         }
+        defer { player.stop() }
 
         player.start(at: 0)
         _ = try await run(step: 0.02) { !player.isPlaying }
@@ -128,6 +150,7 @@ final class FramePlayerWindowTests {
             shown.withLock { $0.append(index) }
             sizes.withLock { _ = $0.insert([image.width, image.height]) }
         }
+        defer { player.stop() }
 
         player.start(at: 0)
         _ = try await run(step: 0.02) {
@@ -149,6 +172,7 @@ final class FramePlayerWindowTests {
     func aLateTickSkipsToTheDueFrameWhenItsDecoded() async throws {
         let animation = try fixture()
         let player = player(animation, frameBudget: 1)
+        defer { player.stop() }
         await player.prepare()
 
         player.start(at: 0)
@@ -163,6 +187,7 @@ final class FramePlayerWindowTests {
     func theLoopCountEndsAWindowedAnimationOnItsLastFrame() async throws {
         let animation = try fixture()
         let player = player(animation, frameBudget: 1)
+        defer { player.stop() }
 
         player.start(at: 0)
         _ = try await run(step: 0.05) { !player.isPlaying }

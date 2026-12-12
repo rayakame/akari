@@ -10,6 +10,7 @@ final class TestImages: @unchecked Sendable {
     let directory: URL
 
     init() {
+        TestGIF.warmHeavyURL()
         directory = FileManager.default.temporaryDirectory.appending(
             path: "akari-test-images-\(UUID().uuidString)", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

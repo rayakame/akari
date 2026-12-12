@@ -41,7 +41,7 @@ final class PinsModelTests {
     }
 
     func session(in channel: UInt64 = 11) -> SessionModel {
-        let session = SessionModel(userId: id(1), account: account) { _ in }
+        let session = testSession(userId: id(1), account: account) { _ in }
         session.start()
         session.open(channel < 30 && channel >= 20 ? .home : .guild(id(1)))
         session.open(channel: id(channel))
@@ -940,7 +940,7 @@ final class PinsButtonTests {
             state.talk(dm(20, with: 2), group(22, name: "trio", with: [2, 3]), with: user(2, name: "Ray"))
             state.talk(dm(21, with: 3), with: system)
         }
-        session = SessionModel(userId: id(1), account: account) { _ in }
+        session = testSession(userId: id(1), account: account) { _ in }
         session.start()
         session.open(.guild(id(1)))
         session.open(channel: id(11))

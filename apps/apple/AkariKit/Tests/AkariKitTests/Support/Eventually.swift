@@ -6,6 +6,7 @@ import Testing
 func eventually(
     _ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = #_sourceLocation
 ) async throws {
+    TestGIF.warmHeavyURL()
     let deadline = ContinuousClock.now + .seconds(5)
     while !condition() {
         if ContinuousClock.now > deadline {

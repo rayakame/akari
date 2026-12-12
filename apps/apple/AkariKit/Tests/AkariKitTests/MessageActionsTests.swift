@@ -500,7 +500,7 @@ final class SessionMessageActionsTests {
             state.list([channel(11)], in: 1)
             state.allow(allowed(), message: 100, in: 11)
         }
-        session = SessionModel(userId: id(1), account: account) { _ in }
+        session = testSession(userId: id(1), account: account) { _ in }
         session.start()
         session.open(.guild(id(1)))
         session.open(channel: id(11))

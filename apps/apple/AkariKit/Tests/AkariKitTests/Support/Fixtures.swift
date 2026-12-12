@@ -164,3 +164,14 @@ func reply(
         mentionsAuthor: mentionsAuthor)
     return reply
 }
+
+// A session on its own defaults: UserDefaults.standard would carry one test's place into the next.
+@MainActor
+func testSession(
+    userId: UserId = id(1),
+    account: Account,
+    memory: AccountMemory = AccountMemory(defaults: MemoryDefaults()),
+    onClosed: @escaping @MainActor (GatewayError?) -> Void = { _ in }
+) -> SessionModel {
+    SessionModel(userId: userId, account: account, memory: memory, onClosed: onClosed)
+}
