@@ -3,6 +3,7 @@
 
 mod caches;
 mod flusher;
+mod private;
 mod rows;
 mod schema;
 mod snapshot;
@@ -155,8 +156,9 @@ pub(crate) struct Cache {
 impl Cache {
     pub(crate) fn open(path: &Path, user: UserId) -> Result<Self, CacheError> {
         if let Some(directory) = path.parent() {
-            fs::create_dir_all(directory).map_err(|_| CacheError::Io)?;
+            private::folder(directory).map_err(|_| CacheError::Io)?;
         }
+        private::files(path).map_err(|_| CacheError::Io)?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
