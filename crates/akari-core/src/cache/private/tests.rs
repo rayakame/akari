@@ -77,3 +77,35 @@ fn a_rebuilt_cache_is_private_too() {
         assert_eq!(mode(&file), 0o600, "{}", file.display());
     }
 }
+
+#[test]
+fn folders_the_cache_creates_are_private_from_the_start() {
+    let dir = TempDir::new();
+    let outer = dir.path().join("Akari");
+    let folder = outer.join("Cache");
+
+    let _cache = Cache::open(&folder.join(format!("{ME}.sqlite")), UserId::new(ME)).unwrap();
+
+    assert_eq!(mode(&outer), 0o700);
+    assert_eq!(mode(&folder), 0o700);
+}
+
+#[test]
+fn a_read_only_cache_of_another_schema_is_rebuilt() {
+    let dir = TempDir::new();
+    let path = dir.file(ME);
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch("CREATE TABLE old (x); PRAGMA user_version = 999;")
+        .unwrap();
+    drop(old);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    // Root ignores the permissions, so there is nothing to test.
+    if fs::OpenOptions::new().write(true).open(&path).is_ok() {
+        return;
+    }
+
+    let opened = Cache::open_or_rebuild(&path, UserId::new(ME)).unwrap();
+
+    assert_eq!(opened.discarded, Some(super::super::Discarded::OtherSchema));
+    assert_eq!(mode(&path), 0o600);
+}

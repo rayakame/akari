@@ -6,15 +6,18 @@ const FILE: u32 = 0o600;
 
 // The cache holds message text from DMs and private servers: only its user may read it.
 pub(super) fn folder(directory: &Path) -> io::Result<()> {
-    fs::create_dir_all(directory)?;
+    create_folders(directory)?;
     owner_only(directory).unwrap_or_else(|err| warn(directory, &err));
     Ok(())
 }
 
-// The database is created here, so SQLite never makes it with the umask's mode; its WAL and
+// A missing database is created here, so SQLite never makes it with the umask's mode; its WAL and
 // shared-memory files take the database's mode, and older ones are tightened.
 pub(super) fn files(database: &Path) -> io::Result<()> {
-    create(database)?;
+    match create(database) {
+        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
+        _ => {}
+    }
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let path = with_suffix(database, suffix);
         if path.exists() {
@@ -47,12 +50,20 @@ fn owner_only(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
+fn create_folders(directory: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)
+}
+
+#[cfg(unix)]
 fn create(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(false)
+        .create_new(true)
         .mode(FILE)
         .open(path)
         .map(drop)
@@ -64,11 +75,15 @@ fn owner_only(_: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
+fn create_folders(directory: &Path) -> io::Result<()> {
+    fs::create_dir_all(directory)
+}
+
+#[cfg(not(unix))]
 fn create(path: &Path) -> io::Result<()> {
     OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(false)
+        .create_new(true)
         .open(path)
         .map(drop)
 }
