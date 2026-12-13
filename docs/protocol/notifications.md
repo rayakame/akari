@@ -24,9 +24,10 @@ notifications both read, so the red counts and the banners can't drift apart:
   level of its own also inherits (module 607508), and the gate's, the official client's
   `resolvedMessageNotifications` (module 543465): own, the direct parent's, the guild's, its
   default. For a thread the gate skips the category.
-- The guild's suppress settings, whether the author is blocked or ignored, has Discord's
-  SPAMMER flag, whether the user may view the channel, and whether it is an opt-in channel the
-  user didn't pick.
+- The guild's suppress settings, whether the author, or the user who ran the command an app's
+  message answers (`interaction_metadata.user`), is blocked or ignored (module 994500), whether
+  the author has Discord's SPAMMER flag, whether the user may view the channel, and whether it
+  is an opt-in channel the user didn't pick.
 
 The badges keep their own rules on top of it ([read-states.md](read-states.md#mentions)); a
 THREAD_STARTER_MESSAGE is classified again by its parent for the rule.
@@ -49,7 +50,7 @@ the first "no" ends it:
 | A channel behind the age gate the user hasn't agreed to ([attachments.md](../ui/attachments.md#the-age-gate)) | `K` |
 | Do Not Disturb, or quiet mode ([below](#status-and-quiet-mode)) | `K` |
 | A muted guild, a muted parent, a muted channel or DM, a level of "nothing", or an opt-in channel the user didn't pick | `K`, `allowNoMessages` (module 543465) |
-| A blocked or ignored author | `$` |
+| A blocked or ignored author, or an app's message such a user ran | `$` |
 | The channel open in the window while the window has focus ([below](#window-focus)) | `$` |
 | A CHANGELOG message (type 47): the official client notifies only its latest changelog, which Akari doesn't know | module 534765 |
 | A message request or a spam DM, one-to-one or a group (module 380335 checks every private channel); a group's "recipient removed" line | `$` |

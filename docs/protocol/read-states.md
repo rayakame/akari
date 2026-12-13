@@ -421,7 +421,8 @@ as the official client marks it (module 217366): such a message makes the count 
 ones out ([Badges](#badges)).
 
 @silent messages (`SUPPRESS_NOTIFICATIONS`) count like any other; they only skip the
-notification (observed 2026-10-14). Messages of blocked and ignored users never count.
+notification (observed 2026-10-14). Messages of blocked and ignored users never count, nor do
+an app's messages that such a user ran (`interaction_metadata.user`, module 994500).
 Deleting a mentioning message lowers nothing, as in the official client.
 
 Suppress settings decide the count, not the highlighted row: the official client still tints

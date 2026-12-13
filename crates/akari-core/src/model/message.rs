@@ -78,6 +78,15 @@ pub struct Message {
     pub thread: Option<Box<Channel>>,
     #[serde(default, deserialize_with = "default_on_error")]
     pub poll: Option<MessagePoll>,
+    /// On an app's message made by a command or a component.
+    #[serde(default, deserialize_with = "default_on_error")]
+    pub interaction_metadata: Option<InteractionMetadata>,
+}
+
+/// The interaction an app's message answers; Akari reads only who ran it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct InteractionMetadata {
+    pub user: User,
 }
 
 /// A poll on a message; Akari reads only its question.

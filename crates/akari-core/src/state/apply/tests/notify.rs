@@ -394,6 +394,29 @@ fn blocked_ignored_and_likely_spammer_authors_never_notify() {
         "a spammer"
     );
     assert!(notifies(&mut state, from(4, MIRA, 64)));
+
+    // An app's answer to a command, by the user who ran it (module 994500).
+    let ran_by = |n: u64, user: u64| {
+        let mut message = from(n, MIRA, 0);
+        message["type"] = 20.into();
+        message["interaction_metadata"] = json!({
+            "id": "900000000000000001",
+            "type": 2,
+            "user": {"id": user.to_string(), "username": "someone", "avatar": null},
+        });
+        message
+    };
+    let counted = mentions(&state, GROUP);
+    assert!(
+        !notifies(&mut state, ran_by(5, JUN)),
+        "run by an ignored user"
+    );
+    assert!(
+        !notifies(&mut state, ran_by(6, BLOCKED)),
+        "run by a blocked user"
+    );
+    assert_eq!(mentions(&state, GROUP), counted, "nor do they count");
+    assert!(notifies(&mut state, ran_by(7, MIRA)));
 }
 
 #[test]

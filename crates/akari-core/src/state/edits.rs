@@ -758,6 +758,7 @@ mod tests {
             application: None,
             thread: None,
             poll: None,
+            interaction_metadata: None,
         }
     }
 

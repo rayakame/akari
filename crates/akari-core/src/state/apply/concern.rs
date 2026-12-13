@@ -16,7 +16,7 @@ pub(crate) struct Concern {
     /// parent's, the guild's.
     pub(crate) gate_level: NotificationLevel,
     pub(crate) suppress: Suppress,
-    /// The author is blocked or ignored.
+    /// The author, or the user who ran the app's command, is blocked or ignored (module 994500).
     pub(crate) ignored_author: bool,
     /// The author has Discord's SPAMMER flag.
     pub(crate) likely_spammer: bool,
@@ -232,7 +232,11 @@ impl State {
                 everyone: settings.suppress_everyone,
                 roles: settings.suppress_roles,
             }),
-            ignored_author: entities.read_states.ignores(message.author.id),
+            ignored_author: entities.read_states.ignores(message.author.id)
+                || message
+                    .interaction_metadata
+                    .as_ref()
+                    .is_some_and(|ran| entities.read_states.ignores(ran.user.id)),
             likely_spammer: message.author.public_flags & User::SPAMMER != 0,
             visible,
             unpicked: channel
