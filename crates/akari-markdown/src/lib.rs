@@ -53,11 +53,13 @@ pub fn parse_embed(source: &str, text: EmbedText) -> Document {
     let rules = match text {
         EmbedText::Title { links } => Rules {
             blocks: false,
+            quotes: false,
             mentions: false,
+            everyone: false,
             links,
             lists: false,
             headings: false,
-            line: false,
+            ..Rules::MESSAGE
         },
         EmbedText::Description { lists } => Rules {
             lists,
@@ -85,6 +87,13 @@ pub fn parse_embed(source: &str, text: EmbedText) -> Document {
 /// breaks a line, a `Text` span covers the line feed. [`line_text`] is the text its spans show.
 pub fn parse_inline_reply(source: &str) -> Document {
     parse_inline_reply_counting(source).0
+}
+
+/// Parses content for a notification's body with Discord's notification rules: one paragraph at
+/// most, mentions, custom emoji, timestamps, spoilers and `<id:…>` as spans, code (spans and
+/// blocks) as `Code` whose `source` keeps its backticks, and all other markdown as text.
+pub fn parse_notification(source: &str) -> Document {
+    parse_notification_counting(source).0
 }
 
 /// `source` with every line feed and carriage return as a space, so that it is one line and
@@ -187,6 +196,34 @@ pub fn parse_with_steps(source: &str) -> (Document, u64) {
 #[cfg(any(test, feature = "fuzzing"))]
 pub fn parse_inline_reply_with_steps(source: &str) -> (Document, u64) {
     parse_inline_reply_counting(source)
+}
+
+/// `parse_notification`, and the work it took in steps (D73).
+#[cfg(any(test, feature = "fuzzing"))]
+pub fn parse_notification_with_steps(source: &str) -> (Document, u64) {
+    parse_notification_counting(source)
+}
+
+fn parse_notification_counting(source: &str) -> (Document, u64) {
+    if u32::try_from(source.len()).is_err() {
+        return (Document::default(), 0);
+    }
+    let mut parser = Parser::with(Rules {
+        blocks: true,
+        quotes: false,
+        emphasis: false,
+        mentions: true,
+        everyone: false,
+        commands: false,
+        links: false,
+        lists: false,
+        headings: false,
+        escapes: false,
+        line: false,
+        inline_code_first: true,
+    });
+    let nodes = parser.region(&Input::source(source), 0..source.len(), Ctx::ROOT);
+    (flatten::flatten(&nodes, false), parser.steps)
 }
 
 fn parse_inline_reply_counting(source: &str) -> (Document, u64) {

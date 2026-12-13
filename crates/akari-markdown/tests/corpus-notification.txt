@@ -1,0 +1,373 @@
+# The client's notification rules (module 451909) on each input, unless noted: the paragraph's text
+# as the banner shows it, code by its source, a spoiler as one run.
+
+== bold
+input: "**bold**"
+--
+p: "**bold**"
+
+== italic with stars
+input: "*italic*"
+--
+p: "*italic*"
+
+== italic with underscores
+input: "_italic_"
+--
+p: "_italic_"
+
+== underline
+input: "__underline__"
+--
+p: "__underline__"
+
+== strikethrough
+input: "~~strike~~"
+--
+p: "~~strike~~"
+
+== bold italic
+input: "***both***"
+--
+p: "***both***"
+
+== a mention inside bold
+input: "**<@1>**"
+--
+p: "**" @user:1 "**"
+
+== a quote
+input: "> quoted"
+--
+p: "> quoted"
+
+== a block quote
+input: ">>> quoted\nmore"
+--
+p: ">>> quoted\nmore"
+
+== subtext
+input: "-# small"
+--
+p: "-# small"
+
+== headings
+input: "# One\n## Two"
+--
+p: "# One\n## Two"
+
+== bullets
+input: "- a\n* b"
+--
+p: "- a\n* b"
+
+== a numbered list
+input: "1. a\n2. b"
+--
+p: "1. a\n2. b"
+
+== a masked link
+input: "[text](https://a.example)"
+--
+p: "[text](https://a.example)"
+
+== a mention in a masked link's text
+input: "[<@1>](https://a.example)"
+--
+p: "[" @user:1 "](https://a.example)"
+
+== a plain url
+input: "see https://a.example/x"
+--
+p: "see https://a.example/x"
+
+== a url in angle brackets
+input: "<https://a.example>"
+--
+p: "<https://a.example>"
+
+== email and phone links
+input: "<mail@example.com> <+1 555 010 0199>"
+--
+p: "<mail@example.com> <+1 555 010 0199>"
+
+== everyone and here
+input: "@everyone and @here"
+--
+p: "@everyone and @here"
+
+== a slash command
+input: "</ping:123456789012345678>"
+--
+p: "</ping:123456789012345678>"
+
+== escapes stay
+input: "\\*a\\* \\_b\\_"
+--
+# The client has no escape rule here.
+p: "\\*a\\* \\_b\\_"
+
+== an escaped mention is still one
+input: "\\<@1>"
+--
+p: "\\" @user:1
+
+== an escaped spoiler is still one
+input: "\\||a||"
+--
+p: "\\" spoiler
+
+== an escaped backtick still opens code
+input: "\\`a`"
+--
+p: "\\" code"`a`"
+
+== the shrug
+input: "¯\\_(ツ)_/¯"
+--
+p: "¯\\_(ツ)_/¯"
+
+== line breaks
+input: "a\nb\nc"
+--
+p: "a\nb\nc"
+
+== spaces before a line break
+input: "a  \nb"
+--
+p: "a  \nb"
+
+== inline code
+input: "a `b` c"
+--
+p: "a " code"`b`" " c"
+
+== double backticks
+input: "``a`b``"
+--
+p: code"``a`b``"
+
+== a backtick in code
+input: "`` ` ``"
+--
+p: code"`` ` ``"
+
+== unclosed code
+input: "`a"
+--
+p: "`a"
+
+== a code block
+input: "```js\nlet a;\n```"
+--
+p: code"```js\nlet a;\n```"
+
+== a code block in a line
+input: "a ```b``` c"
+--
+p: "a " code"```b```" " c"
+
+== nothing inside code is parsed
+input: "`<@1> **b** ||c||`"
+--
+p: code"`<@1> **b** ||c||`"
+
+== a code block closed by four backticks
+input: "```a````"
+--
+p: code"```a```" "`"
+
+== inline code wins over a code block
+input: "```a````b```"
+--
+p: code"```a````b```"
+
+== seven backticks
+input: "```````"
+--
+p: code"```````"
+
+== an ansi block keeps its escapes
+input: "```ansi\n\u{1b}[31mred\u{1b}[0m\n```"
+--
+p: code"```ansi\n\u{1b}[31mred\u{1b}[0m\n```"
+
+== an ansi block closed by four backticks keeps its escapes
+input: "```ansi\n\u{1b}[31mred\u{1b}[0m and \u{1b}[32mgreen\u{1b}[0m\n````"
+--
+p: code"```ansi\n\u{1b}[31mred\u{1b}[0m and \u{1b}[32mgreen\u{1b}[0m\n```" "`"
+
+== code then a mention
+input: "`a`<@1>"
+--
+p: code"`a`" @user:1
+
+== inline code across lines
+input: "`a\nb`"
+--
+p: code"`a\nb`"
+
+== code in a spoiler
+input: "||`a`||"
+--
+p: spoiler
+
+== a spoiler in code
+input: "`||a||`"
+--
+p: code"`||a||`"
+
+== a user
+input: "<@1>"
+--
+p: @user:1
+
+== a user with a nickname
+input: "<@!2>"
+--
+p: @user:2
+
+== a role
+input: "<@&3>"
+--
+p: @role:3
+
+== a channel
+input: "<#4>"
+--
+p: #chan:4
+
+== an unclosed mention
+input: "<@1"
+--
+p: "<@1"
+
+== an id beyond u64
+input: "<@99999999999999999999>"
+--
+# Text, as in a message; the client's mention shows the same text for an unknown user.
+p: "<@99999999999999999999>"
+
+== a custom emoji
+input: "<:wave:5>"
+--
+p: emoji"wave":5
+
+== an animated emoji
+input: "<a:dance:6>"
+--
+p: aemoji"dance":6
+
+== unicode emoji are text
+input: "😀 é"
+--
+p: "😀 é"
+
+== a shortcode is text
+input: ":smile:"
+--
+# Akari: as in a message (D66); the client shows the emoji.
+p: ":smile:"
+
+== a colon before a token
+input: "at:<t:1:R>"
+--
+# Akari: the client's shortcode rule (:[^\s:]+?:) takes ":<t:" whole and shows it raw.
+p: "at:" time:1:R
+
+== a colon before a custom emoji
+input: "lol:<:pepe:5>"
+--
+# Akari: the client's shortcode rule takes ":<:" whole and shows it raw.
+p: "lol:" emoji"pepe":5
+
+== not a custom emoji
+input: "<:a b:1>"
+--
+p: "<:a b:1>"
+
+== a relative timestamp
+input: "<t:1700000000:R>"
+--
+p: time:1700000000:R
+
+== a timestamp's default style
+input: "<t:1700000000>"
+--
+p: time:1700000000:f
+
+== a negative timestamp
+input: "<t:-1:d>"
+--
+p: time:-1:d
+
+== an unknown timestamp style
+input: "<t:1:x>"
+--
+p: "<t:1:x>"
+
+== a timestamp out of range
+input: "<t:9999999999999>"
+--
+p: "<t:9999999999999>"
+
+== a spoiler
+input: "||secret||"
+--
+p: spoiler
+
+== two spoilers
+input: "||a|| b ||c||"
+--
+p: spoiler " b " spoiler
+
+== a spoiler over lines
+input: "||a\nb||"
+--
+p: spoiler
+
+== an empty spoiler
+input: "||||"
+--
+p: "||||"
+
+== a spoiler with a pipe inside
+input: "|||a|||"
+--
+p: spoiler "|"
+
+== an unclosed spoiler
+input: "||a"
+--
+p: "||a"
+
+== navigation
+input: "<id:home> <id:guide> <id:browse> <id:customize>"
+--
+p: nav:guide " " nav:guide " " nav:browse " " nav:customize
+
+== linked roles
+input: "<id:linked-roles> <id:linked-roles:7>"
+--
+p: nav:linked-roles " " nav:linked-roles:7
+
+== navigation with an id
+input: "<id:home:3>"
+--
+# Akari: as in a message; the client allows an ID after any name.
+p: "<id:home:3>"
+
+== a soundboard sound
+input: "<sound:1:2>"
+--
+p: "<sound:1:2>"
+
+== unknown navigation
+input: "<id:unknown>"
+--
+p: "<id:unknown>"
+
+== everything at once
+input: "**hey** <@1>, see `code` in <#4> ||now|| <t:1700000000:R> <:wave:5>"
+--
+p: "**hey** " @user:1 ", see " code"`code`" " in " #chan:4 " " spoiler " " time:1700000000:R " " emoji"wave":5
