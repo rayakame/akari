@@ -19,6 +19,8 @@ const CHANNEL_UNREADS_ONLY_MENTIONS: u64 = 1 << 9;
 const CHANNEL_UNREADS_ALL_MESSAGES: u64 = 1 << 10;
 const OPT_IN_CHANNELS_ON: u64 = 1 << 14;
 const OPT_IN_ENABLED: u64 = 1 << 12;
+const NEW_FORUM_THREADS_OFF: u64 = 1 << 13;
+const NEW_FORUM_THREADS_ON: u64 = 1 << 14;
 
 /// One entry of the server list, top to bottom.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +135,8 @@ pub struct ChannelSettings {
     pub unreads: Option<Unreads>,
     /// The user chose this channel, or this category's channels, in "Channels & Roles".
     pub opted_in: bool,
+    // A forum's "New Posts Created": `None` follows the level (module 543465).
+    pub(crate) new_forum_threads: Option<bool>,
 }
 
 impl ChannelSettings {
@@ -152,6 +156,13 @@ impl ChannelSettings {
                 CHANNEL_UNREADS_ONLY_MENTIONS,
             ),
             opted_in: channel.flags & OPT_IN_ENABLED != 0,
+            new_forum_threads: if channel.flags & NEW_FORUM_THREADS_ON != 0 {
+                Some(true)
+            } else if channel.flags & NEW_FORUM_THREADS_OFF != 0 {
+                Some(false)
+            } else {
+                None
+            },
         }
     }
 }

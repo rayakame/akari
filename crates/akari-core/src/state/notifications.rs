@@ -27,6 +27,8 @@ pub struct NotificationRecord {
 #[non_exhaustive]
 pub enum NotificationKind {
     Message,
+    /// A new forum or media post, named once its first message arrived.
+    ForumPost,
 }
 
 /// Which of the official client's body rules a notification follows, in its order (module
@@ -54,10 +56,18 @@ pub enum NotificationBody {
     Upload { file_name: Box<str> },
     /// Nothing to say: the notification has no body.
     Empty,
+    /// "{post_name} – Posted by {author_name}": a new post, its author by their nickname in the
+    /// guild, else their username.
+    ForumPost {
+        post_name: Box<str>,
+        author_name: Box<str>,
+    },
 }
 
 // The official client keeps this many per channel (module 534765).
 pub(crate) const PER_CHANNEL: usize = 20;
+// How long a new post waits for the first message that names its author.
+pub(crate) const POST_WAIT_MILLIS: i64 = 30_000;
 
 #[derive(Debug, Default)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -66,6 +76,17 @@ pub(crate) struct Notifications {
     channels: HashMap<ChannelId, VecDeque<Arc<NotificationRecord>>>,
     // Between the connection's loss and RESUMED: each channel's newest.
     replay: Option<BTreeMap<ChannelId, Replayed>>,
+    posts: HashMap<ChannelId, PendingPost>,
+}
+
+// A new post the forum rule let through, waiting for its first message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingPost {
+    // The store's clock.
+    pub(crate) asked_at: i64,
+    pub(crate) guild: GuildId,
+    pub(crate) title: Box<str>,
+    pub(crate) post_name: Box<str>,
 }
 
 // A notification a resume replayed, with the message the rule reads again at RESUMED.
@@ -88,13 +109,37 @@ impl Notifications {
             self.deliver(Arc::new(record), events);
             return;
         };
-        replay.insert(
-            record.channel_id,
-            Replayed {
-                record: Arc::new(record),
-                source: source.clone(),
-            },
-        );
+        // A post's first message can pass the message rule too: the post's record came first.
+        let newer = replay
+            .get(&record.channel_id)
+            .is_none_or(|held| held.record.message_id < record.message_id);
+        if newer {
+            replay.insert(
+                record.channel_id,
+                Replayed {
+                    record: Arc::new(record),
+                    source: source.clone(),
+                },
+            );
+        }
+    }
+
+    pub(crate) fn wait_for_post(&mut self, post: ChannelId, waiting: PendingPost, now_millis: i64) {
+        self.posts
+            .retain(|_, waiting| now_millis - waiting.asked_at <= POST_WAIT_MILLIS);
+        self.posts.insert(post, waiting);
+    }
+
+    // The post's first message: its wait, unless that ended.
+    pub(crate) fn take_post(&mut self, post: ChannelId, now_millis: i64) -> Option<PendingPost> {
+        self.posts
+            .remove(&post)
+            .filter(|waiting| now_millis - waiting.asked_at <= POST_WAIT_MILLIS)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waiting_posts(&self) -> usize {
+        self.posts.len()
     }
 
     pub(crate) fn begin_replay(&mut self) {
@@ -110,8 +155,9 @@ impl Notifications {
     }
 
     // A new session notifies nothing it missed.
-    pub(crate) fn drop_replay(&mut self) {
+    pub(crate) fn new_session(&mut self) {
         self.replay = None;
+        self.posts.clear();
     }
 
     pub(crate) fn deliver(
@@ -119,11 +165,17 @@ impl Notifications {
         record: Arc<NotificationRecord>,
         events: &mut Vec<StoreEvent>,
     ) {
+        let kept = self.channels.entry(record.channel_id).or_default();
+        if kept
+            .iter()
+            .any(|known| known.message_id == record.message_id)
+        {
+            return;
+        }
         events.push(StoreEvent::NotificationAdded {
             channel_id: record.channel_id,
             message_id: record.message_id,
         });
-        let kept = self.channels.entry(record.channel_id).or_default();
         kept.push_back(record);
         if kept.len() > PER_CHANNEL {
             kept.pop_front();

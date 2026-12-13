@@ -1303,6 +1303,7 @@ mod expressions;
 mod forum;
 mod media;
 mod notify;
+mod notify_posts;
 mod notify_replay;
 mod notify_store;
 mod notify_text;

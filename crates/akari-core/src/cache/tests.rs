@@ -522,6 +522,7 @@ pub(crate) fn with_settings(mut entities: Entities) -> Entities {
                 level: Some(NotificationLevel::Nothing),
                 unreads: Some(Unreads::OnlyMentions),
                 opted_in: true,
+                new_forum_threads: None,
             },
         ),
         (Snowflake::new(11), ChannelSettings::default()),

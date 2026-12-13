@@ -10,9 +10,11 @@ use crate::model::{
 use crate::state::edits::Admitted;
 use crate::state::events::StoreEvent;
 use crate::state::media::AgeGate;
-use crate::state::notifications::{NotificationBody, NotificationKind, NotificationRecord};
+use crate::state::notifications::{
+    NotificationBody, NotificationKind, NotificationRecord, PendingPost,
+};
 use crate::state::settings::NotificationLevel;
-use crate::state::types::{Channel, Message};
+use crate::state::types::{Channel, Guild, Message};
 
 // The official client's `az` (module 551639): an empty part stays bare.
 fn isolate(text: &str) -> String {
@@ -71,15 +73,119 @@ impl State {
         let now = Timestamp::from_unix_millis(self.now_millis());
         for replayed in self.notifications.end_replay() {
             let source = &replayed.source;
-            let concern = self
-                .entities
-                .channels
-                .get(&source.channel_id)
-                .and_then(|channel| self.concern(channel, source, now));
-            if self.notifies(source, concern, now) {
+            let channel = self.entities.channels.get(&source.channel_id);
+            let still = match replayed.record.kind {
+                NotificationKind::Message => {
+                    let concern = channel.and_then(|channel| self.concern(channel, source, now));
+                    self.notifies(source, concern, now)
+                }
+                NotificationKind::ForumPost => {
+                    channel.is_some_and(|post| self.post_notifies(post, now))
+                }
+            };
+            if still {
                 self.notifications.deliver(replayed.record, events);
             }
         }
+    }
+
+    // A new post its forum would notify waits for its first message, whose author names it
+    // (Akari: the store rarely knows the post's owner otherwise).
+    pub(super) fn await_post(&mut self, post: ChannelId) {
+        let now_millis = self.now_millis();
+        let Some(post) = self.entities.channels.get(&post) else {
+            return;
+        };
+        let Some((forum, guild)) = self.post_forum(post) else {
+            return;
+        };
+        if !self.post_notifies(post, Timestamp::from_unix_millis(now_millis)) {
+            return;
+        }
+        let forum_name = forum.name.as_deref().unwrap_or_default();
+        let waiting = PendingPost {
+            asked_at: now_millis,
+            guild: guild.id,
+            title: format!("{} (#{forum_name})", guild.name).into(),
+            post_name: post.name.clone().unwrap_or_default(),
+        };
+        self.notifications
+            .wait_for_post(post.id, waiting, now_millis);
+    }
+
+    // A post's first message, which shares its ID, within its wait.
+    pub(super) fn notify_post(&mut self, message: &Admitted, events: &mut Vec<StoreEvent>) {
+        if message.id.get() != message.channel_id.get() {
+            return;
+        }
+        let now_millis = self.now_millis();
+        let Some(waiting) = self.notifications.take_post(message.channel_id, now_millis) else {
+            return;
+        };
+        let users = &self.entities.users;
+        let shown = Message::from_wire(message.clone(), &mut |user| known_user(user, users));
+        let author = shown.author.clone();
+        // The official client's K asks this of the post's owner, who wrote it.
+        if author.likely_spammer() {
+            return;
+        }
+        let author_name = message
+            .member
+            .as_ref()
+            .and_then(|member| member.nick.as_deref())
+            .unwrap_or(&author.username)
+            .into();
+        let record = NotificationRecord {
+            message_id: message.id,
+            channel_id: message.channel_id,
+            guild_id: Some(waiting.guild),
+            kind: NotificationKind::ForumPost,
+            title: waiting.title,
+            body: NotificationBody::ForumPost {
+                post_name: waiting.post_name,
+                author_name,
+            },
+            author,
+            message: Arc::new(shown),
+        };
+        self.notifications.arrive(record, message, events);
+    }
+
+    fn post_forum(&self, post: &Channel) -> Option<(&Channel, &Guild)> {
+        let forum = post
+            .parent_id
+            .and_then(|id| self.entities.channels.get(&id))
+            .filter(|forum| forum.is_forum())?;
+        let guild = forum
+            .guild_id
+            .and_then(|id| self.entities.guilds.get(&id))?;
+        Some((forum, guild))
+    }
+
+    // The official client's `q1` over its `K` (module 411238), the forum's mutes and its
+    // "New Posts Created" (module 543465).
+    fn post_notifies(&self, post: &Channel, now: Timestamp) -> bool {
+        let (Some((forum, guild)), Some(owner)) = (self.post_forum(post), post.owner_id) else {
+            return false;
+        };
+        let settings = self.entities.settings.guild(Some(guild.id));
+        let own = |id: ChannelId| settings.and_then(|settings| settings.channels.get(&id));
+        let muted = |id: ChannelId| own(id).is_some_and(|own| own.muted_now(now));
+        let held_back = Some(owner) == self.entities.me()
+            || self.entities.read_states.ignores(owner)
+            || self.age_gate(forum.id) != AgeGate::Open
+            || self.status(now) == PresenceStatus::DoNotDisturb
+            || self.quiet_mode(now)
+            || settings.is_some_and(|settings| settings.muted_now(now))
+            || forum.parent_id.is_some_and(muted)
+            || muted(forum.id)
+            || (self.focused && self.open.contains(&forum.id));
+        !held_back
+            && own(forum.id)
+                .and_then(|own| own.new_forum_threads)
+                .unwrap_or_else(|| {
+                    self.entities.gate_level(forum) == NotificationLevel::AllMessages
+                })
     }
 
     // The official client's `$` over its `K` (module 411238).

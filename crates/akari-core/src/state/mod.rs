@@ -9,7 +9,7 @@ mod embeds;
 mod events;
 mod expressions;
 mod media;
-mod notifications;
+pub(crate) mod notifications;
 mod order;
 mod permissions;
 mod picker;

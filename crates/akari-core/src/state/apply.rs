@@ -719,7 +719,7 @@ impl State {
         self.place_waiting_threads(events);
         // A guild READY doesn't list won't come in this session.
         self.unplaced_threads.clear();
-        self.notifications.drop_replay();
+        self.notifications.new_session();
         self.refresh_badges(self.now_millis(), events);
         self.forget_gone_scans();
         old
@@ -930,6 +930,7 @@ impl State {
                 self.note_post(parent, id);
                 if newly_created {
                     self.read_own_post(parent, id, owner);
+                    self.await_post(id);
                 }
                 self.forum_post_created(id, parent, owner, newly_created, events);
             }
@@ -965,6 +966,8 @@ impl State {
                     .and_then(|stored| self.concern(stored, &message, now));
                 let read = self.read_message(&message, concern);
                 applied.read_by_message = read.by_message;
+                // Before the message's own rule, whose notification would have the same IDs.
+                self.notify_post(&message, events);
                 if read.fresh {
                     self.notify_message(&message, concern, now, events);
                 }

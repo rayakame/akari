@@ -1361,6 +1361,7 @@ impl GuildSettingsRow {
                             level: channel.level.map(level),
                             unreads: channel.unreads.map(unreads),
                             opted_in: channel.opted_in,
+                            new_forum_threads: None,
                         };
                         (Snowflake::new(channel.id), settings)
                     })
