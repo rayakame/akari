@@ -5,6 +5,7 @@ use crate::gateway::{MessageAck, ReadStateEntry, Relationship, RelationshipUpdat
 use crate::model::{ChannelId, MessageId, RelationshipType, Snowflake, Timestamp, UserId};
 
 const CHANNEL: u8 = 0;
+const MENTION_LOW_IMPORTANCE: u64 = 1 << 2;
 
 /// Where the user stopped reading a channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +19,16 @@ pub struct ReadState {
     /// Discord sent no read state, so Akari started one: `acked` is then the user's join or
     /// the message before the first one it saw, not a message the user read.
     pub estimated: bool,
+    // The mentions count only because every message counts here (READY's flag 4).
+    pub(crate) low_importance: bool,
+}
+
+impl ReadState {
+    // Module 217366's setter: low only from a count of 0, and a mention makes it high.
+    pub(crate) fn count(&mut self, mentions: u32, low_importance: bool) {
+        self.low_importance = low_importance && (self.mentions == 0 || self.low_importance);
+        self.mentions = self.mentions.saturating_add(mentions);
+    }
 }
 
 // A channel the store just marked read, for the account to tell Discord.
@@ -93,6 +104,7 @@ impl ReadStates {
                         acked: entry.last_message_id.map(Snowflake::cast),
                         mentions: entry.mention_count,
                         estimated: false,
+                        low_importance: entry.flags & MENTION_LOW_IMPORTANCE != 0,
                     };
                     (entry.id.cast(), state)
                 })
@@ -238,6 +250,7 @@ impl ReadStates {
                 acked: Some(Snowflake::new(position)),
                 mentions,
                 estimated: false,
+                low_importance: known.is_some_and(|state| state.low_importance),
             },
         )
     }
@@ -256,6 +269,7 @@ impl ReadStates {
                 acked: Some(message),
                 mentions: 0,
                 estimated: false,
+                low_importance: false,
             },
         )
     }
@@ -269,6 +283,7 @@ impl ReadStates {
                 acked,
                 mentions: 0,
                 estimated: false,
+                low_importance: false,
             },
         )
     }
@@ -286,13 +301,19 @@ impl ReadStates {
             acked,
             mentions: 0,
             estimated: true,
+            low_importance: false,
         });
     }
 
-    pub(crate) fn mention(&mut self, channel: ChannelId, start: Option<MessageId>) {
+    pub(crate) fn mention(
+        &mut self,
+        channel: ChannelId,
+        start: Option<MessageId>,
+        low_importance: bool,
+    ) {
         self.start(channel, start);
         if let Some(state) = self.channels.get_mut(&channel) {
-            state.mentions = state.mentions.saturating_add(1);
+            state.count(1, low_importance);
         }
     }
 

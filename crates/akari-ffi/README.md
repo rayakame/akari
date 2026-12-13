@@ -94,7 +94,8 @@ client writes them:
 - the spans of one spoiler as one "<spoiler>".
 
 `app_badge()` is the official client's Dock number as an `AppBadge`: `count` (the rail's
-mentions, muted ones included, the DMs' unread messages and pending friend requests) and `dot`
+mentions, muted ones included, but not those that count only because every message does, the
+DMs' unread messages and pending friend requests) and `dot`
 (no count, and an unmuted server is unread); `AppBadgeChanged` says to read it again.
 `status()` (`PresenceStatus`: one this session chose until the synced settings name another,
 else the synced one until it ends, else `Online`) and `quiet_mode()` are what silence

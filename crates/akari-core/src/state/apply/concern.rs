@@ -89,16 +89,25 @@ pub(crate) struct Muted {
     pub(crate) grandparent: bool,
 }
 
+/// Why a message adds to the red count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Counted {
+    Mention,
+    /// Only because every message counts here: low importance, off the Dock (module 217366).
+    EveryMessage,
+}
+
 impl Concern {
     // Mutes take no mention away, as in the official client.
-    pub(crate) fn counts(&self, every_message: bool) -> bool {
+    pub(crate) fn counts(&self, every_message: bool) -> Option<Counted> {
         if self.ignored_author {
-            return false;
+            return None;
         }
         let muted_here = self.muted.channel || self.muted.thread;
         let (joined, voice) = match self.place {
             Place::Dm { .. } | Place::GroupDm => {
-                return !self.removal && (self.mentions.direct || !muted_here);
+                return (!self.removal && (self.mentions.direct || !muted_here))
+                    .then_some(Counted::Mention);
             }
             Place::Thread { joined, .. } => (joined, false),
             Place::Voice { .. } => (true, true),
@@ -109,8 +118,13 @@ impl Concern {
             && !muted_here
             && !self.muted.guild
             && self.level == NotificationLevel::AllMessages;
-        (self.mentions.direct || (joined && (self.mentions.any(self.suppress) || every)))
-            && self.visible
+        if !self.visible {
+            None
+        } else if self.mentions.direct || (joined && self.mentions.any(self.suppress)) {
+            Some(Counted::Mention)
+        } else {
+            (joined && every).then_some(Counted::EveryMessage)
+        }
     }
 
     /// The official client's `allowNoMessages` (module 543465): nothing here may notify.

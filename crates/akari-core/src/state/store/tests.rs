@@ -1943,6 +1943,20 @@ fn a_mark_read_during_ready_preparation_leaves_later_messages_unread() {
         (Some(Snowflake::new(400_000_000_000_000_003)), 3)
     );
     assert!(store.channel_badge(general()).unread);
+
+    // Mentions of low importance stay so, off the Dock.
+    let store = ready_store();
+    let prepared = store.prepare_ready(ready_where(|ready| {
+        ready["guilds"][0]["channels"][1]["last_message_id"] = "400000000000000009".into();
+        ready["read_state"]["entries"][0]["mention_count"] = 3.into();
+        ready["read_state"]["entries"][0]["flags"] = 5.into();
+    }));
+    store.mark_read(general());
+
+    store.replace(prepared);
+
+    assert_eq!(store.guild_badge(Snowflake::new(G1)).mentions, 3);
+    assert_eq!(store.app_badge().count, 0);
 }
 
 #[test]

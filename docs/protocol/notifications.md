@@ -214,8 +214,10 @@ a new session (READY) drops them all.
 `Store::app_badge` is the official client's Dock number (module 747310):
 
 - `count`: every guild's mentions as the rail shows them, muted ones included and active joined
-  threads with them; the DMs' and group DMs' unread messages (every message of an unmuted one
-  counts); pending incoming friend requests that are neither spam nor ignored (the client's
+  threads with them, but none of low importance: a count that only "mention on all messages"
+  made, which the client's `getTotalMentionCount` leaves out (module 458294;
+  [read-states.md](read-states.md#mentions)); the DMs' and group DMs' unread messages (every
+  message of an unmuted one counts); pending incoming friend requests that are neither spam nor ignored (the client's
   `isUnfilteredPendingIncoming`, module 994500).
 - `dot`: only when `count` is 0, an unmuted guild that shows unread. A DM never makes it. A host
   hides the dot when the user turned the unread badge off; the count always shows.

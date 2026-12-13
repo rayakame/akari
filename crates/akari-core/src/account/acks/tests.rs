@@ -1087,6 +1087,7 @@ fn read_at(n: u64, mentions: u32) -> Option<ReadState> {
         acked: Some(message(n)),
         mentions,
         estimated: false,
+        low_importance: false,
     })
 }
 
@@ -1372,6 +1373,7 @@ fn an_estimated_position_is_none_of_discords() {
         acked: Some(message(1)),
         mentions: 1,
         estimated: true,
+        low_importance: false,
     });
 
     assert_eq!(seen(estimated), None);

@@ -1,5 +1,5 @@
 use super::*;
-use crate::state::apply::concern::{Concern, Mentions, Muted, Place, Suppress};
+use crate::state::apply::concern::{Concern, Counted, Mentions, Muted, Place, Suppress};
 
 const ROLE: u64 = 500_000_000_000_000_002;
 const JUN: u64 = 100_000_000_000_000_003;
@@ -469,6 +469,7 @@ fn every_message_counts_only_where_all_messages_notify_unmuted_outside_voice_cha
             edit(ready);
         });
         concern(&state, plain(400_000_000_000_000_128, channel)).counts(true)
+            == Some(Counted::EveryMessage)
     };
 
     assert!(counts(|_| {}, GENERAL));

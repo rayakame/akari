@@ -98,6 +98,89 @@ fn the_app_badge_counts_every_guilds_mentions_muted_ones_included() {
     assert_eq!(app_badge(&state).0, rail(&state));
 }
 
+// "Mention on all messages" on, with #general read, unmuted and at all messages.
+fn every_message_counts(ready: &mut Value) {
+    read_general(ready);
+    ready["notification_settings"]["flags"] = (16 | 1 << 5).into();
+    let general = &mut ready["user_guild_settings"]["entries"][0]["channel_overrides"][1];
+    general["message_notifications"] = 0.into();
+    general["muted"] = false.into();
+}
+
+#[test]
+fn mentions_counted_only_because_every_message_counts_stay_off_the_dock() {
+    let mut state = ready_where(every_message_counts);
+    apply(&mut state, "MESSAGE_CREATE", chat(1, GENERAL));
+    apply(&mut state, "MESSAGE_CREATE", chat(2, GENERAL));
+    assert_eq!(rail(&state), 2, "the rail counts them");
+    assert_eq!(app_badge(&state), (0, true), "the Dock doesn't");
+
+    apply(&mut state, "MESSAGE_CREATE", mention(3, GENERAL));
+    assert_eq!(
+        app_badge(&state),
+        (3, false),
+        "a mention makes the count high"
+    );
+    apply(&mut state, "MESSAGE_CREATE", chat(4, GENERAL));
+    assert_eq!(app_badge(&state), (4, false), "and it stays high");
+
+    apply(
+        &mut state,
+        "MESSAGE_ACK",
+        ack(GENERAL, super::notify::NEW + 4),
+    );
+    apply(&mut state, "MESSAGE_CREATE", chat(5, GENERAL));
+    assert_eq!(app_badge(&state), (0, true), "low again after a read");
+
+    let mut flagged = ready_where(|ready| ready["read_state"]["entries"][0]["flags"] = 5.into());
+    assert_eq!(rail(&flagged), 2);
+    assert_eq!(app_badge(&flagged), (0, true), "READY's low importance");
+    let mut unread = ack(GENERAL, 400_000_000_000_000_002);
+    unread["manual"] = true.into();
+    unread["mention_count"] = 1.into();
+    apply(&mut flagged, "MESSAGE_ACK", unread);
+    assert_eq!(
+        (rail(&flagged), app_badge(&flagged)),
+        (1, (0, true)),
+        "marked unread elsewhere"
+    );
+}
+
+#[test]
+fn a_refused_ack_keeps_the_importance_of_what_came_meanwhile() {
+    let general = Snowflake::new(GENERAL);
+    let mut state = ready_where(every_message_counts);
+    apply(&mut state, "MESSAGE_CREATE", chat(1, GENERAL));
+    apply(&mut state, "MESSAGE_CREATE", chat(2, GENERAL));
+    let ack = state.mark_read(general, &mut Vec::new()).unwrap();
+    apply(&mut state, "MESSAGE_CREATE", mention(3, GENERAL));
+    state.undo_ack(general, ack.before, ack.after, false, &mut Vec::new());
+    assert_eq!(
+        app_badge(&state),
+        (3, false),
+        "a mention made the count high"
+    );
+
+    let mut state = ready_where(|ready| {
+        every_message_counts(ready);
+        ready["read_state"]["entries"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+        ready["guilds"][0]["channels"][1]["last_message_id"] =
+            super::notify::NEW.to_string().into();
+    });
+    let ack = state.mark_read(general, &mut Vec::new()).unwrap();
+    assert_eq!(ack.before, None);
+    apply(&mut state, "MESSAGE_CREATE", chat(1, GENERAL));
+    state.undo_ack(general, ack.before, ack.after, false, &mut Vec::new());
+    assert_eq!(
+        (rail(&state), app_badge(&state)),
+        (1, (0, true)),
+        "without a read state before"
+    );
+}
+
 #[test]
 fn every_unread_message_of_an_unmuted_dm_counts_and_requests_and_spam_dont() {
     let mut state = ready_where(|ready| {

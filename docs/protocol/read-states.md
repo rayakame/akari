@@ -22,8 +22,9 @@ read elsewhere and acknowledges what the user reads in it
 
 Only channel read states (`read_state_type` 0) are kept. Identify asks for
 `NON_CHANNEL_READ_STATES`, as the official client does, so READY also has the others (guild
-events, the notification center, …); they are skipped. `last_viewed` and the flags aren't kept:
-`last_viewed` only goes out with Akari's own acks.
+events, the notification center, …); they are skipped. `last_viewed` isn't kept: it only goes
+out with Akari's own acks. Of the flags only `IS_MENTION_LOW_IMPORTANCE` (1 << 2) is, for the
+app badge ([Mentions](#mentions)).
 
 ## Pins
 
@@ -409,9 +410,15 @@ reads the same classification
 |---|---|
 | DM or group DM | Every message except "recipient removed" (type 2); in a muted one only messages that mention the user |
 | Guild channel the user can see | A direct mention of the user; @everyone and @here unless the guild suppresses them; a role of the user's unless the guild suppresses roles; muted or not |
-| Guild channel, with the account's `MENTION_ON_ALL_MESSAGES` | Every message where the notification level is all messages, unless the channel or guild is muted or it is a voice or stage channel |
+| Guild channel, with the account's `MENTION_ON_ALL_MESSAGES` | Every message where the notification level is all messages, unless the channel or guild is muted or it is a voice or stage channel; of low importance (below) |
 | Thread the user hasn't joined | Only a direct mention of the user, which adds them to the thread. @everyone, roles and "all messages" don't: no source says they reach anyone but the thread's members |
 | The user's own message | Reads the channel up to it and clears its count, except a poll result |
+
+A count is of low importance while all it holds came only through `MENTION_ON_ALL_MESSAGES`,
+as the official client marks it (module 217366): such a message makes the count low only from
+0, a mention makes it high, and an ack ends it; READY gives it as the flag
+`IS_MENTION_LOW_IMPORTANCE`. The rows and the rail show every count; the app badge leaves low
+ones out ([Badges](#badges)).
 
 @silent messages (`SUPPRESS_NOTIFICATIONS`) count like any other; they only skip the
 notification (observed 2026-10-14). Messages of blocked and ignored users never count.
@@ -466,7 +473,8 @@ over the DMs; none computes permissions.
   mention, and `unread_private_channels` lists those with mentions, newest message first,
   leaving out message requests and spam as the official client does.
 - **The app badge** (`Store::app_badge`, the official client's Dock number): every guild's
-  mentions as above, the DMs' mentions and pending incoming friend requests, else a dot for an
+  mentions as above but none of low importance, as the client adds only the others (module
+  458294), the DMs' mentions and pending incoming friend requests, else a dot for an
   unmuted unread guild; `AppBadgeChanged` at most once per write
   ([notifications.md](notifications.md#the-app-badge)). The DMs' mentions there leave out
   message requests and spam DMs (*Akari:*). Requests count when incoming (type 3) and neither

@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use super::concern::Concern;
+use super::concern::{Concern, Counted};
 use super::{Derived, Entities, Journal, ReadyDiff, State};
 use crate::gateway::{ChannelUnread, MessageAck};
 use crate::model::{
@@ -186,8 +186,11 @@ impl State {
         }
         let every_message =
             self.entities.settings.notification_flags & MENTION_ON_ALL_MESSAGES != 0;
-        if concern.is_some_and(|concern| concern.counts(every_message)) {
-            self.entities.read_states.mention(channel.id, start);
+        if let Some(counted) = concern.and_then(|concern| concern.counts(every_message)) {
+            let low_importance = counted == Counted::EveryMessage;
+            self.entities
+                .read_states
+                .mention(channel.id, start, low_importance);
         }
         ReadMessage {
             by_message: None,
@@ -215,7 +218,7 @@ impl State {
         let start = Snowflake::new(message.channel_id.get().saturating_sub(1));
         self.entities
             .read_states
-            .mention(message.channel_id, Some(start));
+            .mention(message.channel_id, Some(start), false);
     }
 
     fn mentions_through_everyone_or_roles(
@@ -700,7 +703,7 @@ impl State {
             let delta = current.mentions - after.mentions;
             match undo {
                 Some(mut state) => {
-                    state.mentions = state.mentions.saturating_add(delta);
+                    state.count(delta, current.low_importance);
                     Some(state)
                 }
                 None => {
@@ -715,6 +718,7 @@ impl State {
                         acked,
                         mentions: delta,
                         estimated: true,
+                        low_importance: current.low_importance,
                     })
                 }
             }
@@ -827,6 +831,7 @@ impl State {
                     acked: Some(acked),
                     mentions,
                     estimated: false,
+                    low_importance: ready.is_some_and(|state| state.low_importance),
                 },
             );
         }

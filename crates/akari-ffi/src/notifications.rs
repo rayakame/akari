@@ -65,8 +65,8 @@ pub enum NotificationBody {
 /// The app icon's badge, Discord's Dock number: `count` when above 0, else a dot when `dot`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct AppBadge {
-    /// The rail's mentions, muted ones included, the DMs' unread messages and pending friend
-    /// requests.
+    /// The rail's mentions, muted ones included, but not those that count only because every
+    /// message does, the DMs' unread messages and pending friend requests.
     pub count: u32,
     /// No count, and an unmuted server is unread.
     pub dot: bool,

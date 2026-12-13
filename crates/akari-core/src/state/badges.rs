@@ -41,8 +41,8 @@ pub enum PostCount {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct AppBadge {
-    /// The rail's mentions (muted ones included), every unread message of an unmuted DM and
-    /// pending incoming friend requests; message requests and spam DMs aren't counted.
+    /// The rail's mentions (muted ones included) but low-importance ones, the unread messages of
+    /// unmuted DMs and pending friend requests; message requests and spam DMs add nothing.
     pub count: u32,
     /// `count` is 0 and an unmuted guild shows unread. A host hides it when the user turned the
     /// unread badge off; the count always shows.
@@ -82,6 +82,8 @@ struct Slot {
     guild: Option<GuildId>,
     dot: bool,
     mentions: u32,
+    // The mentions the app badge counts: none of low importance (module 458294).
+    docked: u32,
     // A thread its guild's channel list shows.
     listed: bool,
     // A joined, open thread's inactivity window end, and its own timed mute's end.
@@ -99,6 +101,7 @@ fn shown(slot: Option<&Slot>) -> (Badge, Option<ReadState>) {
 struct Sum {
     dots: u32,
     mentions: u32,
+    docked: u32,
     muted: bool,
 }
 
@@ -193,7 +196,7 @@ impl Badges {
             .guilds
             .values()
             .fold(self.private_mentions, |count, sum| {
-                count.saturating_add(sum.mentions)
+                count.saturating_add(sum.docked)
             })
             .saturating_add(requests);
         AppBadge {
@@ -406,6 +409,7 @@ impl Badges {
                 if let Some(sum) = self.guilds.get_mut(&guild) {
                     sum.dots += u32::from(slot.dot);
                     sum.mentions = sum.mentions.saturating_add(slot.mentions);
+                    sum.docked = sum.docked.saturating_add(slot.docked);
                 }
             }
             None => self.private_mentions = self.private_mentions.saturating_add(slot.mentions),
@@ -425,6 +429,7 @@ impl Badges {
                 if let Some(sum) = self.guilds.get_mut(&guild) {
                     sum.dots = sum.dots.saturating_sub(u32::from(slot.dot));
                     sum.mentions = sum.mentions.saturating_sub(slot.mentions);
+                    sum.docked = sum.docked.saturating_sub(slot.docked);
                 }
             }
             None => self.private_mentions = self.private_mentions.saturating_sub(slot.mentions),
@@ -523,6 +528,7 @@ fn compute(
             } else {
                 mentions
             },
+            docked: 0,
             listed: false,
             window_end: None,
             mute_end: None,
@@ -534,6 +540,7 @@ fn compute(
         guild: Some(guild),
         dot: false,
         mentions: 0,
+        docked: 0,
         listed: false,
         window_end: None,
         mute_end: None,
@@ -593,6 +600,11 @@ fn compute(
         dot: counted && unread && !parent_muted,
         // A thread's mentions need a row to clear them from, so they wait for the join.
         mentions: if counted { mentions } else { 0 },
+        docked: if counted && !read_state.is_some_and(|state| state.low_importance) {
+            mentions
+        } else {
+            0
+        },
         listed,
         window_end: channel
             .thread
