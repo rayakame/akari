@@ -1632,6 +1632,14 @@ impl Account {
         self.shared.store.set_open_channels(channels);
     }
 
+    /// Whether the main window has focus (its key window), as the official client tracks it:
+    /// Discord hears "focused" or "unfocused" in every later request and the next Identify.
+    /// Focused until the host says otherwise.
+    pub fn set_window_focused(&self, focused: bool) {
+        self.shared.store.set_window_focused(focused);
+        self.shared.rest.client().set_app_focused(focused);
+    }
+
     /// The channels the user is reading at their newest messages, at most two (a channel and
     /// the thread beside it); further ones are ignored, and an empty slice reads none. Each is
     /// acked up to the newest message its list shows at the present, and again as that list

@@ -411,6 +411,8 @@ pub(crate) struct State {
     reading: Vec<reading::Reading>,
     // The channels whose lists the host shows.
     open: Vec<ChannelId>,
+    // Whether the main window has focus; until the host says otherwise, a launch the user started.
+    focused: bool,
     // Marked unread while open: not read again until the user leaves or marks them read.
     held: Vec<ChannelId>,
     // Their local acks from the latest write, for the account to send.
@@ -493,6 +495,7 @@ impl State {
             thread_cooldowns: Cooldowns::default(),
             reading: Vec::new(),
             open: Vec::new(),
+            focused: true,
             held: Vec::new(),
             due: Vec::new(),
             stale_cursors: HashSet::new(),
@@ -2123,6 +2126,15 @@ impl State {
 
     pub(crate) fn display_settings(&self) -> DisplaySettings {
         self.entities.settings.display
+    }
+
+    pub(crate) fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn focused(&self) -> bool {
+        self.focused
     }
 
     pub(crate) fn choose_status(&mut self, status: PresenceStatus) {

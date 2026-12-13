@@ -1643,6 +1643,30 @@ async fn set_status_while_offline_waits_for_the_next_session() {
 }
 
 #[tokio::test]
+async fn the_window_focus_reaches_the_store_and_discord() {
+    let fake = FakeGateway::start().await;
+    let account = start(&fake);
+    let app_state = |account: &Account| {
+        account
+            .shared
+            .rest
+            .client()
+            .identify_properties()
+            .client_app_state
+    };
+    assert!(account.store().window_focused());
+    assert_eq!(app_state(&account), "focused");
+
+    account.set_window_focused(false);
+    assert!(!account.store().window_focused());
+    assert_eq!(app_state(&account), "unfocused");
+
+    account.set_window_focused(true);
+    assert!(account.store().window_focused());
+    assert_eq!(app_state(&account), "focused");
+}
+
+#[tokio::test]
 async fn a_chosen_status_silences_at_once_whether_online_or_not() {
     let mut fake = FakeGateway::start().await;
     let account = start(&fake);

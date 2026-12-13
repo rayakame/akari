@@ -773,6 +773,15 @@ impl Store {
         self.write("open", |inner, _| inner.state.set_open(channels));
     }
 
+    pub(crate) fn set_window_focused(&self, focused: bool) {
+        self.write("focus", |inner, _| inner.state.set_focused(focused));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn window_focused(&self) -> bool {
+        self.read(|inner| inner.state.focused())
+    }
+
     #[cfg(test)]
     pub(crate) fn holds(&self, channel: ChannelId) -> bool {
         self.read(|inner| inner.state.holds(channel))
