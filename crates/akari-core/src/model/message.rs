@@ -422,6 +422,18 @@ int_enum! {
     }
 }
 
+impl MessageType {
+    // A person's message, every other type a system line: the official client's USER_MESSAGE
+    // (module 448761, 0.0.427).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the notification rule reads it")
+    )]
+    pub(crate) fn is_user_message(self) -> bool {
+        matches!(u16::from(self), 0 | 19 | 20 | 23 | 26 | 41 | 45 | 47 | 68)
+    }
+}
+
 int_enum! {
     /// Whether a message reference is a reply-like link or a forward.
     #[derive(Default)]
@@ -438,5 +450,19 @@ int_enum! {
         Apng = 2,
         Lottie = 3,
         Gif = 4,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_users_message_is_one_of_the_official_clients_types() {
+        let users: Vec<u16> = (0..=100)
+            .filter(|kind| MessageType::from(*kind).is_user_message())
+            .collect();
+
+        assert_eq!(users, [0, 19, 20, 23, 26, 41, 45, 47, 68]);
     }
 }

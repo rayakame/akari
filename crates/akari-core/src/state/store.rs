@@ -1284,8 +1284,9 @@ impl Store {
         self.read(|inner| inner.state.guild_settings(guild).muted_now(now))
     }
 
-    /// The level that decides which messages notify in a channel: its own, else its
-    /// category's, else the guild's, else the guild's default.
+    /// The level the badges read for a channel: its own, else its nearest parent's (a thread's
+    /// channel, then its category), else the guild's, else the guild's default. A thread's
+    /// notifications follow its own [`ThreadMembership::level`](super::ThreadMembership) first.
     pub fn notification_level(&self, channel: ChannelId) -> NotificationLevel {
         self.read(|inner| inner.state.notification_level(channel))
     }

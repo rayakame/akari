@@ -4,14 +4,13 @@ use std::sync::Arc;
 use super::{Derived, Entities, Journal, ReadyDiff, State};
 use crate::gateway::{ChannelUnread, MessageAck};
 use crate::model::{
-    self, ChannelId, ChannelType, GenericMarker, GuildId, MessageId, MessageType, Permissions,
-    RoleId, Snowflake, Timestamp, UserId,
+    self, ChannelId, GenericMarker, GuildId, MessageId, MessageType, Permissions, RoleId,
+    Snowflake, Timestamp, UserId,
 };
 use crate::state::badges::Dirty;
 use crate::state::events::StoreEvent;
 use crate::state::read_states::{Ack, AckBody, ReadState};
-use crate::state::settings::NotificationLevel;
-use crate::state::types::{Channel, Message, ThreadInfo};
+use crate::state::types::{Channel, Message};
 
 const MENTION_ON_ALL_MESSAGES: u64 = 1 << 5;
 // A channel and the thread beside it in the split view.
@@ -196,31 +195,10 @@ impl State {
         message: &model::Message,
         now_millis: i64,
     ) -> bool {
-        let Some(me) = self.entities.me() else {
-            return false;
-        };
-        if self.entities.read_states.ignores(message.author.id) {
-            return false;
-        }
-        let now = Timestamp::from_unix_millis(now_millis);
-        let mentions_me = message.mentions.iter().any(|user| user.id == me);
-        let Some(guild) = channel.guild_id else {
-            return message.kind != MessageType::RecipientRemove
-                && (mentions_me || !self.channel_muted_at(channel.id, now));
-        };
-        // Only a direct mention adds the user to a thread; nothing reaches one they haven't joined.
-        let member = channel.thread.as_deref().is_none_or(ThreadInfo::joined);
-        let counts = mentions_me
-            || (member
-                && (self.mentions_through_everyone_or_roles(
-                    Some(guild),
-                    message.mention_everyone,
-                    &message.mention_roles,
-                ) || self.counts_every_message(channel, guild, now)));
-        counts
-            && self
-                .permissions(channel.id, now_millis)
-                .is_some_and(|permissions| permissions.contains(Permissions::VIEW_CHANNEL))
+        let every_message =
+            self.entities.settings.notification_flags & MENTION_ON_ALL_MESSAGES != 0;
+        self.concern(channel, message, Timestamp::from_unix_millis(now_millis))
+            .is_some_and(|concern| concern.counts(every_message))
     }
 
     fn mentions_through_everyone_or_roles(
@@ -262,17 +240,6 @@ impl State {
                 &message.mention_roles,
             )
             || (channel.guild_id.is_none() && !self.channel_muted_at(channel.id, now))
-    }
-
-    fn counts_every_message(&self, channel: &Channel, guild: GuildId, now: Timestamp) -> bool {
-        self.entities.settings.notification_flags & MENTION_ON_ALL_MESSAGES != 0
-            && !matches!(
-                channel.kind,
-                ChannelType::GuildVoice | ChannelType::GuildStageVoice
-            )
-            && !self.channel_muted_at(channel.id, now)
-            && !self.guild_settings(Some(guild)).muted_now(now)
-            && self.notification_level(channel.id) == NotificationLevel::AllMessages
     }
 
     pub(super) fn apply_ack(&mut self, ack: &MessageAck) {

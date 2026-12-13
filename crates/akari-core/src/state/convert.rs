@@ -493,13 +493,14 @@ const ONLY_MENTIONS: u64 = 1 << 2;
 const NO_MESSAGES: u64 = 1 << 3;
 
 impl ThreadMembership {
+    // The official client's order (module 607508).
     pub(crate) fn from_wire(member: model::ThreadMember) -> Self {
-        let level = if member.flags & NO_MESSAGES != 0 {
-            Some(NotificationLevel::Nothing)
+        let level = if member.flags & ALL_MESSAGES != 0 {
+            Some(NotificationLevel::AllMessages)
         } else if member.flags & ONLY_MENTIONS != 0 {
             Some(NotificationLevel::OnlyMentions)
-        } else if member.flags & ALL_MESSAGES != 0 {
-            Some(NotificationLevel::AllMessages)
+        } else if member.flags & NO_MESSAGES != 0 {
+            Some(NotificationLevel::Nothing)
         } else {
             None
         };

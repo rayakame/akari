@@ -231,7 +231,22 @@ impl Entities {
             }
             next = self.channels.get(&id).and_then(|stored| stored.parent_id);
         }
-        settings
+        self.guild_level(guild)
+    }
+
+    // The official client's `resolvedMessageNotifications` (module 543465): unlike the level
+    // above, a thread's skips its channel's category.
+    pub(crate) fn gate_level(&self, channel: &Channel) -> NotificationLevel {
+        let settings = self.settings.guild(channel.guild_id);
+        let own = |id: ChannelId| settings?.channels.get(&id)?.level;
+        own(channel.id)
+            .or_else(|| channel.parent_id.and_then(own))
+            .unwrap_or_else(|| self.guild_level(channel.guild_id))
+    }
+
+    fn guild_level(&self, guild: Option<GuildId>) -> NotificationLevel {
+        self.settings
+            .guild(guild)
             .and_then(|settings| settings.level)
             .or_else(|| {
                 guild
@@ -2495,6 +2510,7 @@ pub(crate) fn wall_millis() -> i64 {
 mod actions;
 mod boxes;
 mod browser;
+mod concern;
 mod creating;
 mod edits;
 mod forum;

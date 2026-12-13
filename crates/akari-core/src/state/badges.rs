@@ -619,7 +619,7 @@ fn post_count(
     }
 }
 
-fn opt_in_enabled(entities: &Entities, guild: GuildId) -> bool {
+pub(crate) fn opt_in_enabled(entities: &Entities, guild: GuildId) -> bool {
     entities
         .guilds
         .get(&guild)
@@ -630,7 +630,7 @@ fn opt_in_enabled(entities: &Entities, guild: GuildId) -> bool {
             .is_some_and(|settings| settings.opt_in)
 }
 
-fn opted_in(entities: &Entities, channel: &Channel) -> bool {
+pub(crate) fn opted_in(entities: &Entities, channel: &Channel) -> bool {
     let Some(settings) = entities.settings.guild(channel.guild_id) else {
         return false;
     };
