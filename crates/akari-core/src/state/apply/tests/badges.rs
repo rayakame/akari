@@ -22,28 +22,12 @@ fn guild_badge(state: &State, guild: u64) -> Badge {
     state.guild_badge(Snowflake::new(guild))
 }
 
-fn ready_where(edit: impl FnOnce(&mut Value)) -> State {
-    let mut ready = ready_value();
-    edit(&mut ready);
-    state_from(&ready)
-}
-
 fn badge_events(events: &[String]) -> Vec<String> {
     events
         .iter()
         .filter(|event| event.contains("BadgeChanged"))
         .cloned()
         .collect()
-}
-
-fn ack(channel: u64, message: u64) -> Value {
-    json!({"channel_id": channel.to_string(), "message_id": message.to_string(), "version": 1})
-}
-
-fn plain(id: u64, channel: u64) -> Value {
-    let mut message = message(id, channel);
-    message["mentions"] = json!([]);
-    message
 }
 
 fn read_general(ready: &mut Value) {
@@ -198,9 +182,7 @@ fn joined_threads_count_for_the_guild() {
 #[test]
 fn an_unjoined_threads_messages_give_the_server_no_dot() {
     let mut state = ready_where(read_general);
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut thread = thread_create_value();
     thread.as_object_mut().unwrap().remove("member");
     apply(&mut state, "THREAD_CREATE", started_when_made(thread));
 
@@ -221,9 +203,7 @@ fn an_unjoined_threads_messages_give_the_server_no_dot() {
 #[test]
 fn a_ping_in_an_unjoined_thread_reaches_the_server_badge_once_it_joins_the_user() {
     let mut state = ready_where(read_general);
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut thread = thread_create_value();
     thread.as_object_mut().unwrap().remove("member");
     apply(&mut state, "THREAD_CREATE", started_when_made(thread));
     apply(
@@ -442,9 +422,7 @@ fn a_forum_post_makes_the_server_unread() {
                "position": 3, "permission_overwrites": [], "last_message_id": null}),
     );
     assert_eq!(guild_badge(&state, G1), badge(false, 0));
-    let mut post = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut post = thread_create_value();
     post["id"] = AFTER_JOIN.to_string().into();
     post["parent_id"] = FORUM.to_string().into();
 
@@ -798,9 +776,7 @@ fn a_thread_created_later_follows_its_parent() {
     apply(
         &mut state,
         "THREAD_CREATE",
-        started_when_made(fixture(include_str!(
-            "../../../../tests/fixtures/thread_create.json"
-        ))),
+        started_when_made(thread_create_value()),
     );
     apply(
         &mut state,

@@ -1,3 +1,5 @@
+mod support;
+
 use std::collections::HashMap;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -5,9 +7,11 @@ use std::time::Duration;
 
 use akari_core::auth::LogoutError;
 use akari_core::model::{Snowflake, UserMarker};
-use akari_core::properties::{Arch, ClientBuild, ClientProperties, DesktopOs, HostInfo};
 use akari_core::{DiscordClient, Endpoints, Token, TokenStore, TokenStoreError};
 use serde_json::json;
+use support::NotifyRespond;
+use support::gateway::WAIT;
+use tokio::sync::Notify;
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -54,24 +58,13 @@ impl TokenStore for MemoryStore {
     }
 }
 
-fn properties() -> ClientProperties {
-    let host = HostInfo {
-        os: DesktopOs::MacOs,
-        os_version: "26.0.0".to_owned(),
-        kernel_release: "25.0.0".to_owned(),
-        arch: Arch::Arm64,
-        system_locale: "en-US".to_owned(),
-    };
-    ClientProperties::desktop(&host, &ClientBuild::current(DesktopOs::MacOs))
-}
-
 fn client_with(api: String, store: Arc<dyn TokenStore>) -> DiscordClient {
     let endpoints = Endpoints {
         api,
         allow_plaintext: true,
         ..Endpoints::default()
     };
-    DiscordClient::with_endpoints(properties(), store, endpoints)
+    DiscordClient::with_endpoints(support::properties(), store, endpoints)
         .unwrap_or_else(|err| panic!("client setup failed: {err}"))
 }
 
@@ -81,8 +74,10 @@ fn client(server: &MockServer, store: Arc<dyn TokenStore>) -> DiscordClient {
 
 #[tokio::test]
 async fn saved_tokens_load_back() {
-    let server = MockServer::start().await;
-    let client = client(&server, Arc::new(MemoryStore::default()));
+    let client = client_with(
+        "http://127.0.0.1:9/api/v9/".to_owned(),
+        Arc::new(MemoryStore::default()),
+    );
 
     client
         .save_token(ACCOUNT, &Token::new("abc".to_owned()))
@@ -126,23 +121,28 @@ impl TokenStore for BlockingStore {
 
 #[tokio::test(flavor = "current_thread")]
 async fn store_calls_run_off_the_runtime_thread() {
-    let server = MockServer::start().await;
     let (send, receive) = mpsc::channel();
     let store = BlockingStore {
         signal: Mutex::new(receive),
     };
-    let client = client(&server, Arc::new(store));
+    let client = client_with("http://127.0.0.1:9/api/v9/".to_owned(), Arc::new(store));
 
     let signal = tokio::spawn(async move { send.send(()) });
     let loaded = client.load_token(ACCOUNT).await;
 
     assert!(loaded.is_ok(), "{loaded:?}");
-    assert!(signal.await.unwrap().is_ok());
+    assert!(
+        tokio::time::timeout(WAIT, signal)
+            .await
+            .expect("signal task timed out")
+            .unwrap()
+            .is_ok()
+    );
 }
 
 #[tokio::test]
 async fn logout_ends_the_session_and_deletes_the_token() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .and(path("/api/v9/auth/logout"))
         .and(header("authorization", "stored-token"))
@@ -165,7 +165,7 @@ async fn logout_ends_the_session_and_deletes_the_token() {
 
 #[tokio::test]
 async fn logout_with_a_dead_token_still_succeeds() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path("/api/v9/auth/logout"))
         .respond_with(
             ResponseTemplate::new(401)
@@ -202,7 +202,7 @@ async fn logout_offline_deletes_the_token_and_reports_the_network() {
 
 #[tokio::test]
 async fn logout_without_a_token_is_not_logged_in() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     let client = client(&server, Arc::new(MemoryStore::default()));
 
     let err = client.logout(ACCOUNT).await.unwrap_err();
@@ -213,7 +213,7 @@ async fn logout_without_a_token_is_not_logged_in() {
 
 #[tokio::test]
 async fn end_session_logs_out_a_token_without_touching_the_store() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .and(path("/api/v9/auth/logout"))
         .and(header("authorization", "replaced-token"))
@@ -238,7 +238,7 @@ async fn end_session_logs_out_a_token_without_touching_the_store() {
 
 #[tokio::test]
 async fn ending_an_already_dead_session_succeeds() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path("/api/v9/auth/logout"))
         .respond_with(
             ResponseTemplate::new(401)
@@ -258,7 +258,7 @@ async fn ending_an_already_dead_session_succeeds() {
 
 #[tokio::test]
 async fn forget_account_deletes_the_token_without_a_request() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(wiremock::matchers::any())
         .respond_with(ResponseTemplate::new(200))
         .expect(0)
@@ -278,16 +278,19 @@ async fn forget_account_deletes_the_token_without_a_request() {
 
 const CHANNEL: u64 = 300_000_000_000_000_002;
 
-async fn mount_gateway(server: &MockServer, delay: Duration) {
+async fn mount_gateway(server: &MockServer, delay: Duration) -> Arc<Notify> {
+    let arrived = Arc::new(Notify::new());
     Mock::given(method("GET"))
         .and(path("/api/v9/gateway"))
-        .respond_with(
-            ResponseTemplate::new(200)
+        .respond_with(NotifyRespond {
+            arrived: arrived.clone(),
+            response: ResponseTemplate::new(200)
                 .set_body_json(json!({"url": "wss://gateway.discord.gg"}))
                 .set_delay(delay),
-        )
+        })
         .mount(server)
         .await;
+    arrived
 }
 
 async fn mount_messages(server: &MockServer) {
@@ -300,10 +303,10 @@ async fn mount_messages(server: &MockServer) {
 
 #[tokio::test]
 async fn the_warm_up_sends_no_token() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     mount_gateway(&server, Duration::ZERO).await;
     let client = client(&server, Arc::new(MemoryStore::default()));
-    let _account = client
+    let account = client
         .account(Token::new("warm-up-test-token.secret".to_owned()), ACCOUNT)
         .unwrap_or_else(|err| panic!("{err}"));
 
@@ -320,11 +323,12 @@ async fn the_warm_up_sends_no_token() {
     assert!(request.headers.get("x-fingerprint").is_none());
     assert!(request.headers.get("user-agent").is_some());
     assert!(request.headers.get("x-super-properties").is_some());
+    account.close();
 }
 
 #[tokio::test]
 async fn a_load_after_the_warm_up_reuses_its_connection() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     mount_gateway(&server, Duration::ZERO).await;
     mount_messages(&server).await;
     let client = client(&server, Arc::new(MemoryStore::default()));
@@ -343,12 +347,13 @@ async fn a_load_after_the_warm_up_reuses_its_connection() {
         .unwrap_or_else(|| panic!("a page was loaded"));
 
     assert!(!report.new_connection, "{report:?}");
+    account.close();
 }
 
 #[tokio::test]
 async fn a_load_during_the_warm_up_uses_its_connection() {
-    let server = MockServer::start().await;
-    mount_gateway(&server, Duration::from_millis(150)).await;
+    let server = MockServer::builder().start().await;
+    let arrived = mount_gateway(&server, Duration::from_millis(150)).await;
     mount_messages(&server).await;
     let client = Arc::new(client(&server, Arc::new(MemoryStore::default())));
     let account = client
@@ -358,18 +363,9 @@ async fn a_load_during_the_warm_up_uses_its_connection() {
         let client = client.clone();
         async move { client.warm_up().await }
     });
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while server
-            .received_requests()
-            .await
-            .unwrap_or_default()
-            .is_empty()
-        {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("the warm-up never arrived"));
+    tokio::time::timeout(WAIT, arrived.notified())
+        .await
+        .unwrap_or_else(|_| panic!("the warm-up never arrived"));
 
     let report = account
         .load_messages(
@@ -379,22 +375,31 @@ async fn a_load_during_the_warm_up_uses_its_connection() {
         .await
         .unwrap_or_else(|err| panic!("{err}"))
         .unwrap_or_else(|| panic!("a page was loaded"));
-    warming.await.unwrap_or_else(|err| panic!("{err}"));
+    tokio::time::timeout(WAIT, warming)
+        .await
+        .unwrap_or_else(|_| panic!("the warm-up never finished"))
+        .unwrap_or_else(|err| panic!("{err}"));
 
     assert!(!report.new_connection, "{report:?}");
+    account.close();
 }
 
 #[tokio::test]
 async fn a_dropped_warm_up_holds_no_load() {
-    let server = MockServer::start().await;
-    mount_gateway(&server, Duration::from_secs(2)).await;
+    let server = MockServer::builder().start().await;
+    let arrived = mount_gateway(&server, Duration::from_secs(2)).await;
     mount_messages(&server).await;
     let client = client(&server, Arc::new(MemoryStore::default()));
     let account = client
         .account(Token::new("warm-up-test-token.secret".to_owned()), ACCOUNT)
         .unwrap_or_else(|err| panic!("{err}"));
 
-    let _ = tokio::time::timeout(Duration::from_millis(100), client.warm_up()).await;
+    tokio::select! {
+        () = client.warm_up() => panic!("warm-up finished while delayed"),
+        res = tokio::time::timeout(WAIT, arrived.notified()) => {
+            res.unwrap_or_else(|_| panic!("the warm-up never arrived"));
+        }
+    }
     let report = account
         .load_messages(
             Snowflake::new(CHANNEL),
@@ -405,12 +410,14 @@ async fn a_dropped_warm_up_holds_no_load() {
         .unwrap_or_else(|| panic!("a page was loaded"));
 
     assert!(report.queued < Duration::from_millis(250), "{report:?}");
+    account.close();
 }
 
 #[tokio::test]
 async fn the_warm_up_never_fails_and_holds_a_load_briefly_at_most() {
-    let server = MockServer::start().await;
-    mount_gateway(&server, Duration::from_secs(2)).await;
+    let server = MockServer::builder().start().await;
+    // Longer than the cap on how long a load waits behind it, which the load's limit sits between.
+    let arrived = mount_gateway(&server, Duration::from_millis(1500)).await;
     mount_messages(&server).await;
     let client = Arc::new(client(&server, Arc::new(MemoryStore::default())));
     let account = client
@@ -420,6 +427,9 @@ async fn the_warm_up_never_fails_and_holds_a_load_briefly_at_most() {
         let client = client.clone();
         async move { client.warm_up().await }
     });
+    tokio::time::timeout(WAIT, arrived.notified())
+        .await
+        .unwrap_or_else(|_| panic!("the warm-up never arrived"));
 
     let loaded = tokio::time::timeout(
         Duration::from_secs(1),
@@ -436,5 +446,6 @@ async fn the_warm_up_never_fails_and_holds_a_load_briefly_at_most() {
     unreachable.warm_up().await;
 
     assert!(matches!(loaded, Ok(Ok(_))), "{loaded:?}");
-    warming.await.unwrap_or_else(|err| panic!("{err}"));
+    warming.abort();
+    account.close();
 }

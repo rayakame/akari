@@ -41,10 +41,6 @@ struct MessageMenuAreaTests {
         try Self.menu(click, at: point, in: list.window)
     }
 
-    static func views<View: NSView>(_ type: View.Type, in view: NSView) -> [View] {
-        view.subviews.flatMap { ([$0 as? View].compactMap { $0 }) + views(type, in: $0) }
-    }
-
     func messageCell(_ raw: UInt64) throws -> MessageCell {
         try #require(try list.cell(of: raw) as? MessageCell)
     }
@@ -60,9 +56,9 @@ struct MessageMenuAreaTests {
     // "Create Thread" names the message whose menu it is.
     func owner(of menu: NSMenu?) throws -> UInt64? {
         let menu = try #require(menu)
-        let index = try #require(menu.items.firstIndex { $0.title == "Create Thread" })
+        let item = try #require(menu.items.first { $0.title == "Create Thread" })
         actions.calls = []
-        menu.performActionForItem(at: index)
+        NSApp.sendAction(try #require(item.action), to: item.target, from: item)
         let call = try #require(actions.calls.first { $0.hasPrefix("create thread from ") })
         return UInt64(call.dropFirst("create thread from ".count))
     }
@@ -193,7 +189,7 @@ struct MessageMenuAreaTests {
             #expect(try owner(of: try menu(click, at: box.convert(point, to: nil))) == 3)
         }
         let retry = try #require(
-            Self.views(NSButton.self, in: try messageCell(4)).first { $0.title == "Retry" })
+            descendantViews(NSButton.self, in: try messageCell(4)).first { $0.title == "Retry" })
         let onRetry = retry.convert(NSPoint(x: retry.bounds.midX, y: retry.bounds.midY), to: nil)
         #expect(try owner(of: try menu(click, at: onRetry)) == 4)
     }
@@ -273,7 +269,7 @@ struct MessageMenuAreaTests {
         let iconY = notice.isFlipped ? icon.midY : notice.bounds.height - icon.midY
         let box = try #require(ThreadBoxViewTests.boxView(in: try messageCell(4)))
         let retry = try #require(
-            Self.views(NSButton.self, in: try messageCell(5)).first { $0.title == "Retry" })
+            descendantViews(NSButton.self, in: try messageCell(5)).first { $0.title == "Retry" })
         let message = ["Create Thread", "", "Copy Text"]
         let points: [(NSView, NSPoint, [String])] = [
             (cell, NSPoint(x: avatar.midX, y: top + down * (avatar.height / 2 + 4)), message),
@@ -297,7 +293,7 @@ struct MessageMenuAreaTests {
             MainActor.assumeIsolated {
                 shown.append(menu?.items.map(\.title) ?? [])
                 RunLoop.main.perform(inModes: [.eventTracking, .default]) {
-                    MainActor.assumeIsolated { menu?.cancelTracking() }
+                    MainActor.assumeIsolated { menu?.cancelTrackingWithoutAnimation() }
                 }
             }
         }
@@ -322,7 +318,7 @@ extension SessionScreenTests {
         let session = await splitSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { close(window, session) }
         try await waitUntil(host) {
             tables(in: host).count == 2
                 && tables(in: host).allSatisfy { table in

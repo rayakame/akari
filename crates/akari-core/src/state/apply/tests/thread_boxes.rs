@@ -5,13 +5,7 @@ const MESSAGE: u64 = 400_000_000_000_000_050;
 const OTHER_THREAD: u64 = 300_000_000_000_000_030;
 
 fn thread_object(id: u64, count: u32) -> Value {
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
-    let object = thread.as_object_mut().unwrap();
-    object.remove("member");
-    object.remove("newly_created");
-    thread["id"] = id.to_string().into();
+    let mut thread = super::thread_object(id);
     thread["message_count"] = count.into();
     thread
 }
@@ -20,13 +14,6 @@ fn with_thread(mut message: Value, count: u32) -> Value {
     let id: u64 = message["id"].as_str().unwrap().parse().unwrap();
     message["flags"] = 32.into();
     message["thread"] = thread_object(id, count);
-    message
-}
-
-// A message from Mira that mentions nobody.
-fn plain(id: u64, channel: u64) -> Value {
-    let mut message = message(id, channel);
-    message["mentions"] = json!([]);
     message
 }
 

@@ -1,7 +1,27 @@
-# CI's profile: every test runs, a hung one is ended and named, and the results go to Codecov.
+[profile.default]
+slow-timeout = { period = "30s", terminate-after = 3 }
+
+# Start the multi-second tests first so they overlap with the rest of the suite instead of forming a tail.
+[[profile.default.overrides]]
+filter = 'test(the_file_stays_bounded_after_many_flushes) | test(an_unread_consumer_never_stalls_the_connection) | test(closing_or_401_during_thread_join) | test(picks_go_out_one_at_a_time) | test(pacing_stays_per_channel) | test(the_rate_limit_leaves_room_for_heartbeats)'
+priority = 100
+
+[[profile.default.overrides]]
+filter = 'test(a_gateway_that_never_says_hello_fails_the_session) | test(_isnt_held_back_by_the_image_downloads) | test(tests::acks::set_reading_) | binary(gateway_logs) | test(a_message_arriving_while_reading_is_acked) | test(account::tests::reading::reading_an_unread_channel_acks_it) | test(the_started_a_thread_line_is_read_and_acked) | test(switching_channels_stops_the_old_one) | test(a_rejected_token_deletes_the_cache) | test(reading_a_channel_whose_newest_message_was_deleted_acks_it) | test(mark_unread::marking_read_ends_it) | test(mark_unread::leaving_and_coming_back_reads_it_again) | test(a_search_a_new_session_overtook_confirms_and_joins_nothing) | test(a_now_ack_is_resolved_when_it_is_queued) | test(fast_paging_stays_within_the_bucket)'
+priority = 80
+
+[[profile.default.overrides]]
+filter = 'test(forgetting_the_account_mid_stream_leaves_nothing_behind) | test(a_mark_read_during_ready_preparation_is_sent) | test(ready_keeps_a_pending_ack_whose_position_is_unchanged) | test(an_unacknowledged_heartbeat_reconnects_and_resumes) | test(ansi_and_fenced_content_stays_one_valid_bounded_line) | test(deleting_works_without_an_open_index) | test(reconnecting_after_disconnect_still_waits_out_an_invalid_session) | test(an_explicit_ack_goes_ahead_of_a_rate_limited_bulk) | test(an_exhausted_bucket_doesnt_hold_other_acks) | test(slow_sticker_lookups_give_up)'
+priority = 60
+
+# These spawn their own workers, one per core up to eight, so nextest runs nothing beside them.
+[[profile.default.overrides]]
+filter = 'test(steps_grow_linearly_) | test(every_input_parses_on_a_256_kb_stack)'
+threads-required = "num-test-threads"
+
+# CI's profile inherits slow-timeout and priorities from default: every test runs and the results go to Codecov.
 [profile.ci]
 fail-fast = false
-slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.ci.junit]
 path = "junit.xml"

@@ -31,11 +31,11 @@ struct EditWiringTests {
         let session = screens.formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         let newest = account.formattedStore.newest(of: channel)
         let table = try await screens.shown(newest, in: host)
         let controller = try #require(table.delegate as? MessageTableController)
-        let composer = try #require(screens.views(ComposerTextView.self, in: host).first)
+        let composer = try #require(descendantViews(ComposerTextView.self, in: host).first)
         let list = try #require(session.messages)
 
         composer.doCommand(by: #selector(NSResponder.moveUp(_:)))
@@ -249,6 +249,10 @@ struct DeleteQuestionWindowTests {
 
     @Test
     func theQuestionShowsOverTheDimmedSessionAndReturnDeletes() async throws {
+        defer {
+            session.close()
+            view.close()
+        }
         let (row, _) = try rows()
 
         let panel = try await ask(row)
@@ -258,22 +262,24 @@ struct DeleteQuestionWindowTests {
         try await view.waitUntil("the delete") { !account.editCalls.withLock { $0 }.isEmpty }
         #expect(account.editCalls.withLock { $0 } == ["delete \(row.message.id.rawValue)"])
         #expect(session.deleteQuestion == nil)
-        session.close()
     }
 
     @Test
     func cancelDeletesNothing() async throws {
+        defer {
+            session.close()
+            view.close()
+        }
         let (row, other) = try rows()
         let panel = try await ask(row)
         let content = try #require(panel.contentView)
-        let question = try #require(MessageMenuAreaTests.views(MessageQuestionView.self, in: content).first)
+        let question = try #require(descendantViews(MessageQuestionView.self, in: content).first)
 
-        question.cancel.performClick(nil)
+        question.cancel.click()
 
         try await view.waitUntil("closed") { session.deleteQuestion == nil && self.panel == nil }
         try await deleteAfterwards(other)
         #expect(account.editCalls.withLock { $0 } == ["delete \(other.message.id.rawValue)"])
-        session.close()
     }
 
     enum Closing: CaseIterable {
@@ -282,6 +288,10 @@ struct DeleteQuestionWindowTests {
 
     @Test(arguments: Closing.allCases)
     func closingTheWindowAnyWayDeletesNothing(_ closing: Closing) async throws {
+        defer {
+            session.close()
+            view.close()
+        }
         let (row, other) = try rows()
         let panel = try await ask(row)
 
@@ -297,12 +307,15 @@ struct DeleteQuestionWindowTests {
         try await view.waitUntil("closed") { session.deleteQuestion == nil && self.panel == nil }
         try await deleteAfterwards(other)
         #expect(account.editCalls.withLock { $0 } == ["delete \(other.message.id.rawValue)"])
-        session.close()
     }
 
     // The official window takes no first click: the one that brings it back only activates it.
     @Test
     func thePressThatBringsAkariBackLeavesTheQuestion() async throws {
+        defer {
+            session.close()
+            view.close()
+        }
         let (row, _) = try rows()
         let panel = try await ask(row)
         let shield = try #require(self.shield)
@@ -327,28 +340,28 @@ struct DeleteQuestionWindowTests {
         try await view.waitUntil("closed") { session.deleteQuestion == nil && self.panel == nil }
         #expect(account.editCalls.withLock { $0 }.isEmpty, "a press outside deletes nothing")
         #expect(activations.count == 1)
-        session.close()
     }
 
     // As while another app is active; a key panel would close here.
     @Test
     func theQuestionStaysWhenAnotherWindowOfAkariTakesTheKey() async throws {
+        defer {
+            session.close()
+            view.close()
+        }
         let (row, _) = try rows()
         let panel = try await ask(row)
         #expect(keys.made.last === panel)
         let other = TestWindow.make(size: NSSize(width: 400, height: 300))
+        defer { other.close() }
 
         keys.made.append(other)
         notifications.post(name: NSWindow.didBecomeKeyNotification, object: other)
         // A key panel looks at the key a main queue turn after the notification.
-        await withCheckedContinuation { continuation in
-            DispatchQueue.main.async { continuation.resume() }
-        }
+        await nextMainTurns(1)
 
         #expect(session.deleteQuestion != nil)
         #expect(self.panel === panel && panel.isVisible)
         #expect(account.editCalls.withLock { $0 }.isEmpty)
-        other.close()
-        session.close()
     }
 }

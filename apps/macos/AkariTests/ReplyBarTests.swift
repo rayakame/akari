@@ -15,7 +15,12 @@ struct ReplyBarTests {
         var cancels = 0
     }
 
+    final class Windows {
+        var list: [WindowLifetime] = []
+    }
+
     let calls = Calls()
+    private let windows = Windows()
 
     func pending(mention: Bool = true, toggle: Bool = true, name: String = "Ray") -> PendingReply {
         PendingReply(
@@ -27,6 +32,7 @@ struct ReplyBarTests {
         appearance: NSAppearance.Name = .darkAqua
     ) -> ReplyBarView {
         let window = ScaledWindow.make(scale: scale)
+        windows.list.append(WindowLifetime(window))
         window.appearance = NSAppearance(named: appearance)
         let bar = ReplyBarView()
         bar.onJump = { [calls] in calls.jumps += 1 }
@@ -182,9 +188,9 @@ struct ReplyBarTests {
         #expect(bar.hitTest(NSPoint(x: 100, y: 20)) === bar)
         #expect(bar.hitTest(NSPoint(x: 100, y: 1)) === bar, "the clear 3 belong to the band")
 
-        bar.toggle.performClick(nil)
+        bar.toggle.click()
         #expect((calls.toggles, calls.cancels, calls.jumps) == (1, 0, 0))
-        bar.close.performClick(nil)
+        bar.close.click()
         #expect((calls.toggles, calls.cancels, calls.jumps) == (1, 1, 0))
 
         bar.mouseDown(with: try click(.leftMouseDown, at: NSPoint(x: 100, y: 20), in: bar))
@@ -338,7 +344,7 @@ struct ReplyBarScreenTests {
     }
 
     func bar(in host: NSView) -> ReplyBarView? {
-        screens.views(ReplyBarView.self, in: host).first
+        descendantViews(ReplyBarView.self, in: host).first
     }
 
     // A view's frame from the window's top left.
@@ -359,10 +365,10 @@ struct ReplyBarScreenTests {
         let session = screens.formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         let table = try await screens.shown(account.formattedStore.newest(of: channel), in: host)
         let list = try #require(session.messages)
-        let field = try #require(screens.views(ComposerTextView.self, in: host).first?.enclosingScrollView)
+        let field = try #require(descendantViews(ComposerTextView.self, in: host).first?.enclosingScrollView)
         let before = place(of: field)
         let tableBefore = place(of: try #require(table.enclosingScrollView))
 
@@ -400,6 +406,7 @@ struct ReplyBarScreenTests {
             .background(Color(nsColor: Palette.chat))
         let host = NSHostingView(rootView: view)
         let window = TestWindow.make(size: NSSize(width: 400, height: 200))
+        defer { screens.close(window, session) }
         window.appearance = NSAppearance(named: .darkAqua)
         host.frame = NSRect(origin: .zero, size: host.fittingSize)
         window.contentView?.addSubview(host)
@@ -425,7 +432,7 @@ struct ReplyBarScreenTests {
         let session = screens.formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         let table = try await screens.shown(account.formattedStore.newest(of: channel), in: host)
         let list = try #require(session.messages)
 
@@ -437,9 +444,9 @@ struct ReplyBarScreenTests {
         list.composer.startReply(to: try row(37, in: list), shift: false)
         try await screens.waitUntil(host) { (try? cell(37, in: table).isReplyTarget) == true }
         #expect(!(try cell(38, in: table)).isReplyTarget)
-        #expect(screens.views(ReplyBarView.self, in: host).count == 1)
+        #expect(descendantViews(ReplyBarView.self, in: host).count == 1)
 
-        try #require(bar(in: host)).close.performClick(nil)
+        try #require(bar(in: host)).close.click()
         try await screens.waitUntil(host) { bar(in: host) == nil }
         #expect(list.composer.reply == nil)
         #expect(!(try cell(37, in: table)).isReplyTarget)
@@ -450,17 +457,17 @@ struct ReplyBarScreenTests {
         let session = screens.formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         _ = try await screens.shown(account.formattedStore.newest(of: channel), in: host)
         let list = try #require(session.messages)
         list.composer.startReply(to: try row(38, in: list), shift: false)
         try await screens.waitUntil(host) { bar(in: host)?.toggle.title == "ON" }
 
-        try #require(bar(in: host)).toggle.performClick(nil)
+        try #require(bar(in: host)).toggle.click()
         try await screens.waitUntil(host) { bar(in: host)?.toggle.title == "OFF" }
         #expect(list.composer.reply?.mention == false)
 
-        try #require(bar(in: host)).toggle.performClick(nil)
+        try #require(bar(in: host)).toggle.click()
         try await screens.waitUntil(host) { bar(in: host)?.toggle.title == "ON" }
         #expect(list.composer.reply?.mention == true)
     }
@@ -472,7 +479,7 @@ struct ReplyBarScreenTests {
         let session = screens.formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         let table = try await screens.shown(account.formattedStore.newest(of: channel), in: host)
         let controller = try #require(table.delegate as? MessageTableController)
         let index = try #require(controller.timeline.items.firstIndex { $0.id == .message(message(60)) })
@@ -514,7 +521,7 @@ struct ReplyBarScreenTests {
         let session = screens.formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         _ = try await screens.shown(account.formattedStore.newest(of: channel), in: host)
         let hidden = try screens.newestRowHidden(in: host)
         let list = try #require(session.messages)
@@ -537,12 +544,12 @@ struct ReplyBarScreenTests {
             height: .constant(56), onSubmit: {}, onEscape: {}, autoFocus: false, focusRequests: 1)
         let host = NSHostingView(rootView: field)
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window) }
         host.layoutSubtreeIfNeeded()
-        let composer = try #require(screens.views(ComposerTextView.self, in: host).first)
+        let composer = try #require(descendantViews(ComposerTextView.self, in: host).first)
         try #require(composer.isEditable)
 
-        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        await nextMainTurns(1)
 
         #expect(window.firstResponder !== composer)
     }
@@ -552,9 +559,9 @@ struct ReplyBarScreenTests {
         let session = screens.formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         let table = try await screens.shown(account.formattedStore.newest(of: channel), in: host)
-        let composer = try #require(screens.views(ComposerTextView.self, in: host).first)
+        let composer = try #require(descendantViews(ComposerTextView.self, in: host).first)
         try #require(composer.isEditable)
         window.makeFirstResponder(table)
         try #require(window.firstResponder === table)
@@ -571,11 +578,11 @@ struct ReplyBarScreenTests {
         let session = screens.formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         _ = try await screens.shown(account.formattedStore.newest(of: channel), in: host)
-        let composer = try #require(screens.views(ComposerTextView.self, in: host).first)
+        let composer = try #require(descendantViews(ComposerTextView.self, in: host).first)
         try #require(composer.isEditable)
-        let text = try #require(screens.views(MessageTextView.self, in: host).first { $0.string.count > 2 })
+        let text = try #require(descendantViews(MessageTextView.self, in: host).first { $0.string.count > 2 })
         window.makeFirstResponder(text)
         text.setSelectedRange(NSRange(location: 0, length: 2))
         try #require(window.firstResponder === text)
@@ -591,9 +598,9 @@ struct ReplyBarScreenTests {
         let session = screens.formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         _ = try await screens.shown(account.formattedStore.newest(of: channel), in: host)
-        let composer = try #require(screens.views(ComposerTextView.self, in: host).first)
+        let composer = try #require(descendantViews(ComposerTextView.self, in: host).first)
         try #require(composer.isEditable)
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
         host.addSubview(field)
@@ -613,9 +620,9 @@ struct ReplyBarScreenTests {
         let session = screens.formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         _ = try await screens.shown(account.formattedStore.newest(of: channel), in: host)
-        let composer = try #require(screens.views(ComposerTextView.self, in: host).first)
+        let composer = try #require(descendantViews(ComposerTextView.self, in: host).first)
         let list = try #require(session.messages)
         list.composer.draft = "kept"
         list.composer.startReply(to: try row(38, in: list), shift: false)
@@ -650,7 +657,7 @@ struct ReplyEscapeScreenTests {
         let session = screens.formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         let table = try await screens.shown(account.formattedStore.newest(of: channel), in: host)
         let controller = try #require(table.delegate as? MessageTableController)
         let list = try #require(session.messages)
@@ -661,13 +668,13 @@ struct ReplyEscapeScreenTests {
         try #require(!controller.isPinnedToBottom)
         let origin = clip.bounds.origin
         list.composer.startReply(to: try #require(list.rows.dropLast().last), shift: false)
-        try await screens.waitUntil(host) { !screens.views(ReplyBarView.self, in: host).isEmpty }
-        let composer = try #require(screens.views(ComposerTextView.self, in: host).first)
+        try await screens.waitUntil(host) { !descendantViews(ReplyBarView.self, in: host).isEmpty }
+        let composer = try #require(descendantViews(ComposerTextView.self, in: host).first)
 
         composer.onEscape()
         #expect(list.composer.reply == nil)
         #expect(session.escaping == nil, "no jump to the present is on its way")
-        try await screens.waitUntil(host) { screens.views(ReplyBarView.self, in: host).isEmpty }
+        try await screens.waitUntil(host) { descendantViews(ReplyBarView.self, in: host).isEmpty }
         #expect(clip.bounds.origin == origin)
         #expect(account.markedRead.withLock { $0 }.isEmpty)
 
@@ -685,6 +692,7 @@ struct ReplyBridgeTests {
     func theLastShownJumpOnlyGrows() async throws {
         let account = FormattedAccount(contents: ["test"])
         let session = SessionScreenTests().formattedSession(account)
+        defer { session.close() }
         let messages = try #require(session.messages)
         let bridge = MessageListBridge(
             messages: messages, link: MessageTableLink(),
@@ -709,6 +717,7 @@ struct ReplyEscapeBridgeTests {
         account.formattedStore.answerable.withLock { $0 = true }
         account.formattedStore.add(60, to: FormattedStore.channelIds[0])
         let session = SessionScreenTests().formattedSession(account)
+        defer { session.close() }
         let messages = try #require(session.messages)
         let bridge = MessageListBridge(
             messages: messages, link: MessageTableLink(),
@@ -743,6 +752,7 @@ struct ReplyEscapeRaceTests {
     func escapeCancelsTheReplyAtOnceAndADeletionAfterItMarksNothing() async throws {
         account.formattedStore.answerable.withLock { $0 = true }
         let session = SessionScreenTests().formattedSession(account)
+        defer { session.close() }
         let messages = try #require(session.messages)
         let bridge = MessageListBridge(
             messages: messages, link: MessageTableLink(),
@@ -754,7 +764,7 @@ struct ReplyEscapeRaceTests {
         #expect(messages.composer.reply == nil)
         messages.composer.apply(
             EventBatch([.messageDeleted(channelId: answered.message.channelId, messageId: answered.id)]))
-        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        await nextMainTurns(1)
         await Task.yield()
 
         #expect(account.markedRead.withLock { $0 }.isEmpty)

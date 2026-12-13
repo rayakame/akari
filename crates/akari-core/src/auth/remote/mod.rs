@@ -576,18 +576,12 @@ mod tests {
         }
     }
 
-    struct NoStore;
+    use crate::client::tests::{NoStore, properties};
 
-    impl crate::TokenStore for NoStore {
-        fn load(&self, _: Snowflake<UserMarker>) -> Result<Option<Token>, crate::TokenStoreError> {
-            Ok(None)
-        }
-        fn save(&self, _: Snowflake<UserMarker>, _: &Token) -> Result<(), crate::TokenStoreError> {
-            Ok(())
-        }
-        fn delete(&self, _: Snowflake<UserMarker>) -> Result<(), crate::TokenStoreError> {
-            Ok(())
-        }
+    async fn next_qr(qr: &QrLogin) -> Result<QrEvent, LoginError> {
+        tokio::time::timeout(Duration::from_secs(5), qr.next())
+            .await
+            .expect("QR login event never arrived")
     }
 
     #[tokio::test]
@@ -602,24 +596,13 @@ mod tests {
                 }
             }
         });
-        let host = crate::properties::HostInfo {
-            os: crate::properties::DesktopOs::Linux,
-            os_version: "6.8.0".to_owned(),
-            kernel_release: "6.8.0".to_owned(),
-            arch: crate::properties::Arch::X64,
-            system_locale: "en-US".to_owned(),
-        };
-        let properties = crate::properties::ClientProperties::desktop(
-            &host,
-            &crate::properties::ClientBuild::current(crate::properties::DesktopOs::Linux),
-        );
         let endpoints = crate::Endpoints {
             remote_auth: format!("ws://{address}/?v=2"),
             allow_plaintext: true,
             ..crate::Endpoints::default()
         };
         let client =
-            DiscordClient::with_endpoints(properties, Arc::new(NoStore), endpoints).unwrap();
+            DiscordClient::with_endpoints(properties(), Arc::new(NoStore), endpoints).unwrap();
 
         let qr = QrLogin::start_with(client, Duration::from_millis(50)).unwrap();
         // Only a guard: three keys are made in a debug build, and a failure waits before the next.
@@ -722,7 +705,7 @@ mod tests {
 
         assert!(qr.shared.lock().events.len() <= MAX_QUEUED);
         let end = loop {
-            if let Err(err) = qr.next().await {
+            if let Err(err) = next_qr(&qr).await {
                 break err;
             }
         };
@@ -735,8 +718,8 @@ mod tests {
         qr.shared.push(Err(LoginError::Expired));
         qr.shared.finish();
 
-        assert!(matches!(qr.next().await, Err(LoginError::Expired)));
-        assert!(matches!(qr.next().await, Err(LoginError::NoPendingStep)));
+        assert!(matches!(next_qr(&qr).await, Err(LoginError::Expired)));
+        assert!(matches!(next_qr(&qr).await, Err(LoginError::NoPendingStep)));
     }
 
     #[tokio::test]
@@ -749,9 +732,14 @@ mod tests {
             panic!("the QR task broke");
         });
 
-        assert!(task.await.is_err());
-        assert!(matches!(qr.next().await, Err(LoginError::RemoteAuth(_))));
-        assert!(matches!(qr.next().await, Err(LoginError::NoPendingStep)));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .expect("panic task timed out")
+                .is_err()
+        );
+        assert!(matches!(next_qr(&qr).await, Err(LoginError::RemoteAuth(_))));
+        assert!(matches!(next_qr(&qr).await, Err(LoginError::NoPendingStep)));
     }
 
     #[tokio::test]
@@ -765,7 +753,7 @@ mod tests {
             shared.finish();
         }
 
-        assert!(matches!(qr.next().await, Err(LoginError::Expired)));
-        assert!(matches!(qr.next().await, Err(LoginError::NoPendingStep)));
+        assert!(matches!(next_qr(&qr).await, Err(LoginError::Expired)));
+        assert!(matches!(next_qr(&qr).await, Err(LoginError::NoPendingStep)));
     }
 }

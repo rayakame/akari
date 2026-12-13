@@ -1,4 +1,4 @@
-use super::corpus::{cases, corpus_dir, files};
+use super::corpus::all_cases;
 use crate::source_range;
 
 fn select(source: &str, part: &str, nth: usize) -> std::ops::Range<usize> {
@@ -8,16 +8,14 @@ fn select(source: &str, part: &str, nth: usize) -> std::ops::Range<usize> {
 
 #[test]
 fn the_whole_selection_maps_to_the_whole_source() {
-    for (file, text) in files(&corpus_dir()) {
-        for case in cases(&file, &text) {
-            let source = &case.input;
-            assert_eq!(
-                source_range(source, 0..source.len()),
-                0..source.len(),
-                "{file} / {}",
-                case.name
-            );
-        }
+    for (file, case) in all_cases() {
+        let source = &case.input;
+        assert_eq!(
+            source_range(source, 0..source.len()),
+            0..source.len(),
+            "{file} / {}",
+            case.name
+        );
     }
 }
 

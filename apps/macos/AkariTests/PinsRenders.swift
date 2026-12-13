@@ -163,6 +163,10 @@ struct PinsRenders {
             let width = MessageQuestionLayout.width
             let height = view.height(for: question, width: width, maxHeight: 800)
             let window = ScaledWindow.make(scale: 2)
+            defer {
+                window.contentView = nil
+                window.close()
+            }
             window.appearance = NSAppearance(named: name)
             window.setContentSize(NSSize(width: width + 40, height: height + 40))
             let backdrop = FlippedView()

@@ -12,12 +12,9 @@ import Testing
 @Suite(.serialized)
 final class ThreadBrowserWindowsTests {
     // The session's window says it's key, so its composer takes the focus as the app's does.
-    final class KeyWindow: OutOfSightWindow {
+    final class KeyWindow: KeyOutOfSightWindow {
         var minimized = 0
         var fullScreens = 0
-
-        override var isKeyWindow: Bool { true }
-        override var canBecomeKey: Bool { true }
 
         override func performMiniaturize(_ sender: Any?) {
             minimized += 1
@@ -35,6 +32,8 @@ final class ThreadBrowserWindowsTests {
     let notifications = NotificationCenter()
     var keyed: [NSWindow] = []
     var activations = 0
+    // Closed with the test: the browser looks at the key a turn after it moved.
+    var others: [NSWindow] = []
 
     init() {
         store.lines = true
@@ -62,13 +61,24 @@ final class ThreadBrowserWindowsTests {
 
     // A test's instance can go away off the main thread.
     deinit {
+        nonisolated(unsafe) let session = session
+        nonisolated(unsafe) let host = host
         nonisolated(unsafe) let window = window
+        nonisolated(unsafe) let others = others
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
+                others.forEach { $0.close() }
+                session.closeThreadBrowser()
+                session.close()
+                host.rootView = AnyView(EmptyView())
+                host.layoutSubtreeIfNeeded()
                 for child in window.childWindows ?? [] {
                     child.orderOut(nil)
+                    child.close()
                 }
+                window.contentView = nil
                 window.orderOut(nil)
+                window.close()
             }
         }
     }
@@ -78,19 +88,8 @@ final class ThreadBrowserWindowsTests {
         _ what: String = "", _ condition: () throws -> Bool,
         sourceLocation: SourceLocation = #_sourceLocation
     ) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while ContinuousClock.now < deadline {
-            host.layoutSubtreeIfNeeded()
-            if try condition() {
-                return
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        Issue.record("not within 5 s: \(what)", sourceLocation: sourceLocation)
-    }
-
-    func views<View: NSView>(_ type: View.Type, in view: NSView) -> [View] {
-        (view as? View).map { [$0] } ?? [] + view.subviews.flatMap { views(type, in: $0) }
+        try await AkariTests.waitUntil(
+            what, layingOut: host, condition, sourceLocation: sourceLocation)
     }
 
     var shield: ShieldWindow? {
@@ -102,11 +101,11 @@ final class ThreadBrowserWindowsTests {
     }
 
     var composer: ComposerTextView? {
-        views(ComposerTextView.self, in: host).first { $0.window != nil }
+        descendantViews(ComposerTextView.self, in: host).first { $0.window != nil }
     }
 
     var searchField: NSTextField? {
-        panel?.contentView.flatMap { views(NSTextField.self, in: $0).first { $0.isEditable } }
+        panel?.contentView.flatMap { descendantViews(NSTextField.self, in: $0).first { $0.isEditable } }
     }
 
     func ready() async throws -> ComposerTextView {
@@ -128,13 +127,11 @@ final class ThreadBrowserWindowsTests {
 
     // Measured from the window's top left, as the screen tests measured the overlays.
     func fromTop(_ rect: NSRect) -> NSRect {
-        NSRect(
-            x: rect.minX - window.frame.minX, y: window.frame.maxY - rect.maxY,
-            width: rect.width, height: rect.height)
+        window.rectFromTop(rect)
     }
 
     func screenPoint(fromTop x: CGFloat, _ y: CGFloat) -> NSPoint {
-        NSPoint(x: window.frame.minX + x, y: window.frame.maxY - y)
+        window.screenPoint(fromTop: x, y)
     }
 
     // Of this test's windows, the one a click at `point` (screen coordinates) goes to: the
@@ -152,14 +149,7 @@ final class ThreadBrowserWindowsTests {
     }
 
     func mouse(_ type: NSEvent.EventType, at point: NSPoint, in target: NSWindow, settle: Bool = true) throws -> NSEvent {
-        if settle {
-            try settleEvents(in: target)
-        }
-        return try #require(
-            NSEvent.mouseEvent(
-                with: type, location: target.convertPoint(fromScreen: point), modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber,
-                context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        try target.screenMouse(type, at: point, settle: settle)
     }
 
     func click(at point: NSPoint, in target: NSWindow) throws {
@@ -168,11 +158,7 @@ final class ThreadBrowserWindowsTests {
     }
 
     func key(_ code: UInt16, _ characters: String, in target: NSWindow) throws -> NSEvent {
-        try #require(
-            NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                windowNumber: target.windowNumber, context: nil, characters: characters,
-                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+        try #require(keyDown(characters, keyCode: code, windowNumber: target.windowNumber))
     }
 
     // Its right edge on the Threads button's: 1044, the pins button's 32 and 8 left of its 1084.
@@ -295,7 +281,7 @@ final class ThreadBrowserWindowsTests {
         try #require(editor.hasMarkedText() && browser.firstResponder === editor)
 
         browser.sendEvent(try key(53, "\u{1b}", in: browser))
-        try await Task.sleep(for: .milliseconds(100))
+        await quiet(for: .milliseconds(100))
 
         #expect(session.threadBrowser != nil)
         #expect(browser.isVisible)
@@ -331,9 +317,7 @@ final class ThreadBrowserWindowsTests {
 
     // The panel looks at the key a main queue turn after the notification.
     func nextTurn() async {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.main.async { continuation.resume() }
-        }
+        await nextMainTurns(1)
     }
 
     func close(_ closing: Closing) async throws {
@@ -349,6 +333,11 @@ final class ThreadBrowserWindowsTests {
             let x = NSPoint(x: browser.frame.maxX - 1 - 16 - 16, y: browser.frame.maxY - 1 - 8 - 24)
             try click(at: x, in: browser)
         case .row:
+            // Ensure the browser's active thread rows have laid out before clicking the first card.
+            try await waitUntil("the first thread card") {
+                browser.contentView?.layoutSubtreeIfNeeded()
+                return session.threadBrowser?.sections.isEmpty == false
+            }
             // The first card: 8 + 48 + 8 + 24 + 8 below the modal's top, 16 in.
             let card = NSPoint(x: browser.frame.minX + 100, y: browser.frame.maxY - 1 - 8 - 48 - 40 - 36)
             try click(at: card, in: browser)
@@ -370,7 +359,9 @@ final class ThreadBrowserWindowsTests {
             // ⌘`, or the Window menu.
             takeKey(window)
         case .keyToAnotherWindow:
-            takeKey(TestWindow.make(size: NSSize(width: 400, height: 300)))
+            let other = TestWindow.make(size: NSSize(width: 400, height: 300))
+            others.append(other)
+            takeKey(other)
         }
     }
 
@@ -379,6 +370,7 @@ final class ThreadBrowserWindowsTests {
     func aBrowserThatLostTheKeyLeavesItWhereItWent() async throws {
         try await opened(.popout)
         let other = TestWindow.make(size: NSSize(width: 400, height: 300))
+        defer { other.close() }
 
         takeKey(other)
 
@@ -397,6 +389,7 @@ final class ThreadBrowserWindowsTests {
         try await opened(.modal)
         let browser = try #require(self.panel)
         var undo: () -> Void = {}
+        defer { undo() }
         switch keeper {
         case .thePanelAgain:
             takeKey(browser)
@@ -406,16 +399,20 @@ final class ThreadBrowserWindowsTests {
             takeKey(child)
             undo = {
                 browser.removeChildWindow(child)
-                child.orderOut(nil)
+                child.close()
             }
         case .aSheetOfThePanel:
             let sheet = TestWindow.panel(size: NSSize(width: 200, height: 100), style: [.titled])
             // AppKit moves a sheet onto a screen whatever its window.
             sheet.alphaValue = 0
+            sheet.animationBehavior = .none
             browser.beginSheet(sheet, completionHandler: nil)
             #expect(sheet.sheetParent === browser)
             takeKey(sheet)
-            undo = { browser.endSheet(sheet) }
+            undo = {
+                browser.endSheet(sheet)
+                sheet.close()
+            }
         case .aQuestionOverTheWindow:
             let question = ChildWindows(keyable: true)
             question.focus = WindowFocus(
@@ -435,7 +432,6 @@ final class ThreadBrowserWindowsTests {
 
         #expect(session.threadBrowser != nil, "\(keeper)")
         #expect(self.panel === browser && browser.isVisible, "\(keeper)")
-        undo()
     }
 
     // Another non-modal popout over the same window replaces the browser instead of keeping it open.
@@ -471,7 +467,8 @@ final class ThreadBrowserWindowsTests {
         question.closesOnDeactivate = false
         question.restoresFocus = true
         question.focus = WindowFocus(
-            makeKey: { [weak self] in self?.keyed.append($0) }, keyWindow: { [weak self] in self?.keyed.last })
+            makeKey: { [weak self] in self?.keyed.append($0) },
+            keyWindow: { [weak self] in self?.keyed.last }, notifications: notifications)
         question.show(
             AnyView(Color.clear),
             at: NSRect(x: window.frame.midX - 100, y: window.frame.midY - 50, width: 200, height: 100),
@@ -552,23 +549,11 @@ final class ThreadBrowserWindowsTests {
         #expect(item.keyEquivalentModifierMask == [.control, .command])
 
         try await opened(.popout)
-        FullScreen.toggle(from: try #require(self.panel))
+        let panel = try #require(self.panel)
+        FullScreen.toggle(from: panel)
         #expect(window.fullScreens == 1)
         FullScreen.toggle(from: window)
         #expect(window.fullScreens == 2)
-    }
-
-    // Its own center: AppKit's observers would take the test's window for one in full screen.
-    @Test
-    func theMenusTitleSaysWhatItWillDo() async {
-        let center = NotificationCenter()
-        let state = FullScreen.State(center: center)
-        #expect(state.title == "Enter Full Screen")
-
-        center.post(name: NSWindow.didEnterFullScreenNotification, object: window)
-        #expect(state.title == "Exit Full Screen")
-        center.post(name: NSWindow.didExitFullScreenNotification, object: window)
-        #expect(state.title == "Enter Full Screen")
     }
 
     // The window grows: the shield with it, the modal stays centered.
@@ -601,7 +586,7 @@ final class ThreadBrowserWindowsTests {
     func line() async throws -> MessageTextView {
         var found: MessageTextView?
         try await waitUntil("the line") {
-            found = views(MessageTextView.self, in: host).first {
+            found = descendantViews(MessageTextView.self, in: host).first {
                 $0.string.contains("See all threads") && $0.window != nil
             }
             return found != nil
@@ -678,6 +663,24 @@ final class ThreadBrowserWindowsTests {
         window.appearance = NSAppearance(named: .aqua)
         #expect(panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua)
         #expect(shield.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua)
+    }
+}
+
+@MainActor
+struct FullScreenTitleTests {
+    // Its own center: AppKit's observers would take the test's window for one in full screen.
+    @Test
+    func theMenusTitleSaysWhatItWillDo() {
+        let window = TestWindow.make(size: NSSize(width: 200, height: 200))
+        defer { window.close() }
+        let center = NotificationCenter()
+        let state = FullScreen.State(center: center)
+        #expect(state.title == "Enter Full Screen")
+
+        center.post(name: NSWindow.didEnterFullScreenNotification, object: window)
+        #expect(state.title == "Exit Full Screen")
+        center.post(name: NSWindow.didExitFullScreenNotification, object: window)
+        #expect(state.title == "Enter Full Screen")
     }
 }
 

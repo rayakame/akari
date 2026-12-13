@@ -88,7 +88,7 @@ struct EmojiPickerRenders {
         try await loaded(harness)
         try save(harness.view, "3-sticky-pushed", theme: theme, note: "Smileys pushed up by People")
 
-        harness.view.strip.buttons[harness.view.strip.buttons.count - 1].performClick(nil)
+        harness.view.strip.buttons[harness.view.strip.buttons.count - 1].click()
         try save(harness.view, "4-flags", theme: theme, note: "the strip's Flags")
     }
 
@@ -115,7 +115,7 @@ struct EmojiPickerRenders {
         try await loaded(harness)
         try save(harness.view, "9-skin-tone", theme: theme, note: "People & Body in the medium tone")
 
-        harness.view.toneButton.performClick(nil)
+        harness.view.toneButton.click()
         harness.command(#selector(NSResponder.moveDown(_:)))
         try save(harness.view, "10-skin-tone-list", theme: theme, note: "the list open, None under the keys")
     }
@@ -127,7 +127,8 @@ struct EmojiPickerRenders {
         let list = BarList(scale: 2, height: 300)
         list.window.appearance = NSAppearance(named: appearance)
         list.actions.picking = ReactionsModel(store: account.reactionsStore, account: account)
-        list.controller.emojiPicker.windows.focus = WindowFocus(makeKey: { _ in }, keyWindow: { nil })
+        list.controller.emojiPicker.windows.focus = WindowFocus(
+            makeKey: { _ in }, keyWindow: { nil }, notifications: NotificationCenter())
         list.actions.bars[2] = ([.addReaction, .createThread, .more], [.copyLink, .more])
         list.actions.quick[2] = ["💯", "😆", "💖"].map { QuickReaction(emoji: .unicode($0), mine: false) }
         list.show([
@@ -137,12 +138,12 @@ struct EmojiPickerRenders {
             row(3, by: author(3, "Mira"), at: list.noon + 600, content: "below"),
         ])
         try list.hover(2)
-        try #require(list.bar.button(.addReaction)).performClick(nil)
+        try #require(list.bar.button(.addReaction)).click()
         try list.hover(3)
         try save(list, "7-row-while-open", theme: theme, note: "row 2 lit with its bar, Add Reaction selected, pointer over row 3")
         list.controller.emojiPicker.close()
 
-        try #require((try list.cell(of: 2) as? MessageCell)?.reactions?.add).performClick(nil)
+        try #require((try list.cell(of: 2) as? MessageCell)?.reactions?.add).click()
         try list.hover(3)
         try save(list, "8-add-button-open", theme: theme, note: "row 2's add button lit, its bar's Add Reaction not")
         list.controller.emojiPicker.close()

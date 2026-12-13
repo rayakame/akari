@@ -2,17 +2,13 @@
 // tests racing a thread-local subscriber can hide the logs this test checks.
 mod support;
 
-use std::sync::Arc;
-
 use akari_core::model::Snowflake;
-use akari_core::{DiscordClient, Endpoints, Token};
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
-use tokio::time::{Instant, sleep};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::support::gateway::{Logs, WAIT, accept, handshake, send};
+use crate::support::gateway::{Logs, WAIT, send};
+use crate::support::online_account;
 
 const DM: u64 = 300_000_000_000_000_010;
 const STRANGER: &str = "100000000000000002";
@@ -21,7 +17,7 @@ const STRANGER: &str = "100000000000000002";
 #[tokio::test]
 async fn a_refused_scan_logs_its_kind_not_discords_answer() {
     let logs = Logs::capture();
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(method("PATCH"))
         .and(path(format!("/api/v9/channels/{DM}/explicit-media")))
         .respond_with(ResponseTemplate::new(400).set_body_json(json!({
@@ -33,34 +29,12 @@ async fn a_refused_scan_logs_its_kind_not_discords_answer() {
         })))
         .mount(&server)
         .await;
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap_or_else(|err| panic!("bind failed: {err}"));
-    let address = listener
-        .local_addr()
-        .unwrap_or_else(|err| panic!("no address: {err}"));
-    let endpoints = Endpoints {
-        gateway: format!("ws://{address}/"),
-        api: format!("{}/api/v9/", server.uri()),
-        allow_plaintext: true,
-        ..Endpoints::default()
-    };
-    let client =
-        DiscordClient::with_endpoints(support::properties(), Arc::new(support::NoStore), endpoints)
-            .unwrap_or_else(|err| panic!("client setup failed: {err}"));
-    let account = client
-        .account(
-            Token::new("scan-log-test-token.secret".to_owned()),
-            Snowflake::new(1),
-        )
-        .unwrap_or_else(|err| panic!("{err}"));
-    account.connect().unwrap_or_else(|err| panic!("{err}"));
-    let mut ws = accept(&listener).await;
-    assert_eq!(handshake(&mut ws).await["op"], 2);
-    let mut ready: Value = serde_json::from_str(include_str!("fixtures/ready.json"))
-        .unwrap_or_else(|err| panic!("{err}"));
-    ready["d"]["resume_gateway_url"] = format!("ws://{address}/resume").into();
-    send(&mut ws, ready).await;
+    let (account, _subscription, mut ws) = online_account(
+        &format!("{}/api/v9/", server.uri()),
+        "scan-log-test-token.secret",
+        1,
+    )
+    .await;
     account.view_channel(Snowflake::new(DM));
     let mut message: Value = serde_json::from_str(include_str!("fixtures/message_create.json"))
         .unwrap_or_else(|err| panic!("{err}"));
@@ -82,21 +56,7 @@ async fn a_refused_scan_logs_its_kind_not_discords_answer() {
     )
     .await;
 
-    let deadline = Instant::now() + WAIT;
-    let line = loop {
-        let text = logs.text();
-        if let Some(line) = text
-            .lines()
-            .find(|line| line.contains("explicit media scan not asked"))
-        {
-            break line.to_owned();
-        }
-        assert!(
-            Instant::now() < deadline,
-            "no failed scan was logged: {text}"
-        );
-        sleep(std::time::Duration::from_millis(20)).await;
-    };
+    let line = logs.wait_for("explicit media scan not asked", WAIT).await;
     account.close();
 
     assert!(line.contains("captcha_required"), "{line}");

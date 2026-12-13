@@ -127,10 +127,11 @@ struct ThreadBoxViewTests {
 
     // The bottom of a text's ink without descenders, in points from the view's top: its baseline.
     static func baseline(of rect: NSRect, in rep: NSBitmapImageRep) -> CGFloat? {
+        let rendered = Rendered(rep: rep, scale: 2)
         var last: Int?
         for y in Int(rect.minY * 2)..<Int(rect.maxY * 2) {
             let inked = (Int(rect.minX * 2)..<Int(rect.maxX * 2)).contains { x in
-                guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else {
+                guard let color = rendered.pixel(x, y) else {
                     return false
                 }
                 return color.alphaComponent > 0.5 && color.brightnessComponent > 0.5
@@ -483,7 +484,7 @@ struct ThreadBoxViewTests {
         let (_, view) = try shown()
         actions.calls = []
 
-        view.performClick(nil)
+        view.click()
 
         #expect(actions.calls == ["thread 20 from 10"])
     }
@@ -604,6 +605,28 @@ struct ThreadBoxViewTests {
             let index = list.index(of: raw)
             #expect(list.table.rect(ofRow: index).height == list.fittingHeight(ofRow: index), "\(raw)")
         }
+    }
+
+    @Test
+    func theBoxsNewestMessageIsBuiltOnceForItsRow() {
+        final class Builds {
+            var ids: [MessageId] = []
+        }
+        let builds = Builds()
+        let fixture = MessageListFixture { message, revealed, now, times in
+            builds.ids.append(message.id)
+            return MessageText.build(message, revealed: revealed, now: now, times: times)
+        }
+        fixture.show([
+            row(
+                20, by: author(2, "Ray"), at: newest, content: "test", hasThread: true,
+                threadBox: box())
+        ])
+
+        _ = fixture.controller.cell(forRow: fixture.index(of: 20))
+        _ = fixture.controller.cell(forRow: fixture.index(of: 20))
+
+        #expect(builds.ids.filter { $0 == latest().id } == [latest().id])
     }
 }
 

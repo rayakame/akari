@@ -52,6 +52,21 @@ enum TestWindow {
                 defer: false), at: origin)
     }
 
+    static func key(
+        size: NSSize, style: NSWindow.StyleMask = [.titled], content: NSView? = nil,
+        orderedFront: Bool = true, display: Bool = false
+    ) -> KeyOutOfSightWindow {
+        let window = hide(
+            KeyOutOfSightWindow(
+                contentRect: NSRect(origin: .zero, size: size), styleMask: style,
+                backing: .buffered, defer: false))
+        window.contentView = content
+        if orderedFront { window.orderFrontRegardless() }
+        if content != nil { window.layoutIfNeeded() }
+        if display { window.displayIfNeeded() }
+        return window
+    }
+
     /// A window on the main screen, shown: only for what's measured on screen and run when asked
     /// (the performance probe), never for a test of the suite.
     static func visible(size: NSSize, style: NSWindow.StyleMask) -> NSWindow {
@@ -80,6 +95,7 @@ enum TestWindow {
     }
 
     private static func hidden<W: NSWindow>(_ window: W) -> W {
+        TestGIF.warmHeavyURL()
         window.isReleasedWhenClosed = false
         TestHost.keepOutOfSight(window)
         Releases.watch(window)

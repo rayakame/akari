@@ -9,7 +9,13 @@ import Testing
 // line starts at the same place within its line.
 @MainActor
 struct MessageBoxTests {
-    let window = TestWindow.make(size: NSSize(width: 600, height: 300))
+    let window: NSWindow
+    private let windowLifetime: WindowLifetime
+
+    init() {
+        window = TestWindow.make(size: NSSize(width: 600, height: 300))
+        windowLifetime = WindowLifetime(window)
+    }
 
     struct Laid {
         let cell: MessageCell
@@ -39,10 +45,8 @@ struct MessageBoxTests {
             let frame = view.convert(view.bounds, to: cell)
             return (cell.isFlipped ? frame.minY : cell.bounds.height - frame.maxY) + y - boxTop
         }
-        func views(_ view: NSView) -> [NSView] {
-            [view] + view.subviews.flatMap(views)
-        }
-        let shown = views(cell).filter { !$0.isHiddenOrHasHiddenAncestor }
+        let shown = ([cell] + descendantViews(NSView.self, in: cell))
+            .filter { !$0.isHiddenOrHasHiddenAncestor }
         let avatar = shown.first { $0 is ImageLayerView }.map { fromBoxTop($0, 0) }
         let name = shown.compactMap { $0 as? NSTextField }.first { $0.stringValue == "Mira" }
             .map { fromBoxTop($0, $0.firstBaselineOffsetFromTop) }

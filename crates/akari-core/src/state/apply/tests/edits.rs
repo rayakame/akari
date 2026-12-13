@@ -23,12 +23,6 @@ fn mine(id: u64, channel: u64) -> Value {
     message
 }
 
-fn viewing(channel: u64) -> State {
-    let mut state = ready_state();
-    state.view_channel(id(channel), &mut Vec::new());
-    state
-}
-
 fn general() -> State {
     let mut state = viewing(GENERAL);
     apply(&mut state, "MESSAGE_CREATE", mine(10, GENERAL));
@@ -136,15 +130,11 @@ fn starter_text(state: &State) -> String {
 
 fn forum_post() -> State {
     let mut state = ready_state();
-    let mut forum = fixture(include_str!(
-        "../../../../tests/fixtures/channel_guild_text.json"
-    ));
+    let mut forum = channel_guild_text_value();
     forum["id"] = FORUM.to_string().into();
     forum["type"] = 15.into();
     apply(&mut state, "CHANNEL_CREATE", forum);
-    let mut post = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut post = thread_create_value();
     post["id"] = POST.to_string().into();
     post["parent_id"] = FORUM.to_string().into();
     apply(&mut state, "THREAD_CREATE", post);

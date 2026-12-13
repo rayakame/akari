@@ -11,6 +11,7 @@ final class ComposerTextViewTests {
     let scrollView: NSScrollView
     let textView: ComposerTextView
     let window: NSWindow
+    private let windowLifetime: WindowLifetime
     var submits = 0
     var escapes = 0
     var serverReads = 0
@@ -21,14 +22,15 @@ final class ComposerTextViewTests {
     init() {
         (scrollView, textView) = ComposerTextView.scrollable()
         window = TestWindow.make(size: NSSize(width: 500, height: 400))
+        windowLifetime = WindowLifetime(window)
         scrollView.frame = NSRect(x: 0, y: 0, width: 500, height: 56)
         window.contentView?.addSubview(scrollView)
-        textView.onSubmit = { [unowned self] in submits += 1 }
-        textView.onEscape = { [unowned self] in escapes += 1 }
-        textView.onShiftEscape = { [unowned self] in serverReads += 1 }
-        textView.onEditLastMessage = { [unowned self] in editLast += 1 }
-        textView.onShiftPageUp = { [unowned self] in unreadJumps += 1 }
-        textView.currentEvent = { [unowned self] in event }
+        textView.onSubmit = { [weak self] in self?.submits += 1 }
+        textView.onEscape = { [weak self] in self?.escapes += 1 }
+        textView.onShiftEscape = { [weak self] in self?.serverReads += 1 }
+        textView.onEditLastMessage = { [weak self] in self?.editLast += 1 }
+        textView.onShiftPageUp = { [weak self] in self?.unreadJumps += 1 }
+        textView.currentEvent = { [weak self] in self?.event }
         window.makeFirstResponder(textView)
     }
 
@@ -170,8 +172,8 @@ final class ComposerTextViewTests {
 
     @Test
     func pastedRichTextArrivesPlain() throws {
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("app.akari.tests.\(UUID())"))
-        defer { pasteboard.releaseGlobally() }
+        let board = PrivatePasteboard()
+        let pasteboard = board.pasteboard
         let rich = NSAttributedString(
             string: "bold red",
             attributes: [.font: NSFont.boldSystemFont(ofSize: 30), .foregroundColor: NSColor.red])
@@ -278,7 +280,7 @@ final class ComposerTextViewTests {
     func typeAndSettle(_ text: String, into view: ComposerTextView) {
         window.makeFirstResponder(view)
         view.insertText(text, replacementRange: view.selectedRange())
-        RunLoop.current.run(until: Date() + 0.05)
+        pumpMainRunLoop()
     }
 
     @Test
@@ -310,13 +312,13 @@ final class ComposerTextViewTests {
     }
 
     @Test
-    func theComposerTakesFocusOnceTheWindowIsKey() {
+    func theComposerTakesFocusOnceTheWindowIsKey() async throws {
         window.makeFirstResponder(nil)
         let (coordinator, view) = field()
         _ = coordinator
 
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
-        RunLoop.current.run(until: Date() + 0.05)
+        try await eventually { window.firstResponder === view }
 
         #expect(window.firstResponder === view)
     }

@@ -15,7 +15,7 @@ const VOICE: u64 = 300_000_000_000_000_003;
 const DM: u64 = 300_000_000_000_000_010;
 const GROUP: u64 = 300_000_000_000_000_011;
 
-fn dispatch(name: &str, data: &Value) -> DispatchEvent {
+pub(crate) fn dispatch(name: &str, data: &Value) -> DispatchEvent {
     let payload = json!({"op": 0, "s": 1, "t": name, "d": data});
     match decode(payload.to_string().as_bytes()) {
         Ok(GatewayEvent::Dispatch { event, .. }) => event,
@@ -23,7 +23,7 @@ fn dispatch(name: &str, data: &Value) -> DispatchEvent {
     }
 }
 
-fn fixture(json: &str) -> Value {
+pub(crate) fn fixture(json: &str) -> Value {
     serde_json::from_str(json).unwrap()
 }
 
@@ -40,8 +40,75 @@ fn started_when_made(mut thread: Value) -> Value {
     thread
 }
 
-fn ready_value() -> Value {
-    fixture(include_str!("../../../tests/fixtures/ready.json"))["d"].clone()
+pub(crate) fn ready_value() -> Value {
+    static READY: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    READY
+        .get_or_init(|| fixture(include_str!("../../../tests/fixtures/ready.json"))["d"].clone())
+        .clone()
+}
+
+pub(crate) fn guild_create_value() -> Value {
+    static GUILD_CREATE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    GUILD_CREATE
+        .get_or_init(|| fixture(include_str!("../../../tests/fixtures/guild_create.json")))
+        .clone()
+}
+
+pub(crate) fn thread_create_value() -> Value {
+    static THREAD_CREATE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    THREAD_CREATE
+        .get_or_init(|| fixture(include_str!("../../../tests/fixtures/thread_create.json")))
+        .clone()
+}
+
+pub(crate) fn channel_guild_text_value() -> Value {
+    static CHANNEL_GUILD_TEXT: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    CHANNEL_GUILD_TEXT
+        .get_or_init(|| {
+            fixture(include_str!(
+                "../../../tests/fixtures/channel_guild_text.json"
+            ))
+        })
+        .clone()
+}
+
+pub(crate) fn channel_thread_value() -> Value {
+    static CHANNEL_THREAD: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    CHANNEL_THREAD
+        .get_or_init(|| fixture(include_str!("../../../tests/fixtures/channel_thread.json")))
+        .clone()
+}
+
+pub(crate) fn thread_object(id: u64) -> Value {
+    let mut thread = thread_create_value();
+    let object = thread.as_object_mut().unwrap();
+    object.remove("member");
+    object.remove("newly_created");
+    object.insert("id".to_owned(), id.to_string().into());
+    thread
+}
+
+fn ready_where(edit: impl FnOnce(&mut Value)) -> State {
+    let mut ready = ready_value();
+    edit(&mut ready);
+    state_from(&ready)
+}
+
+fn read_state(state: &State, channel: u64) -> Option<(Option<u64>, u32)> {
+    state
+        .read_state(Snowflake::new(channel))
+        .map(|read| (read.acked.map(|id| id.get()), read.mentions))
+}
+
+// A message from Mira that mentions nobody.
+fn plain(id: u64, channel: u64) -> Value {
+    let mut message = message(id, channel);
+    message["mentions"] = json!([]);
+    message
+}
+
+fn ack(channel: u64, message: u64) -> Value {
+    json!({"channel_id": channel.to_string(), "message_id": message.to_string(), "version": 1})
 }
 
 fn state_from(ready: &Value) -> State {
@@ -52,6 +119,19 @@ fn state_from(ready: &Value) -> State {
 
 fn ready_state() -> State {
     state_from(&ready_value())
+}
+
+fn viewing(channel: u64) -> State {
+    let mut state = ready_state();
+    state.view_channel(Snowflake::new(channel), &mut Vec::new());
+    state
+}
+
+fn message_page(messages: &[Value]) -> Vec<model::Message> {
+    messages
+        .iter()
+        .map(|message| serde_json::from_str(&message.to_string()).unwrap())
+        .collect()
 }
 
 fn apply(state: &mut State, name: &str, data: Value) -> Vec<String> {
@@ -152,7 +232,7 @@ fn channel_ids(channels: Vec<Arc<Channel>>) -> Vec<u64> {
 }
 
 fn guild_create(id: u64) -> Value {
-    let mut guild = fixture(include_str!("../../../tests/fixtures/guild_create.json"));
+    let mut guild = guild_create_value();
     guild["id"] = id.to_string().into();
     guild["properties"]["id"] = id.to_string().into();
     guild
@@ -465,7 +545,7 @@ fn channel_events_add_update_and_remove() {
 #[test]
 fn thread_events_add_update_and_remove() {
     let mut state = ready_state();
-    let thread = fixture(include_str!("../../../tests/fixtures/thread_create.json"));
+    let thread = thread_create_value();
     let mut archived = thread.clone();
     archived["thread_metadata"]["archived"] = true.into();
 
@@ -723,7 +803,10 @@ fn a_later_ready_implies_the_channels_of_guilds_that_go_away() {
 }
 
 fn message(id: u64, channel: u64) -> Value {
-    let mut message = fixture(include_str!("../../../tests/fixtures/message_create.json"));
+    static MESSAGE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    let mut message = MESSAGE
+        .get_or_init(|| fixture(include_str!("../../../tests/fixtures/message_create.json")))
+        .clone();
     message["id"] = id.to_string().into();
     message["channel_id"] = channel.to_string().into();
     message
@@ -911,16 +994,10 @@ fn channel_writes_find_threads_without_scanning_every_channel() {
         "CHANNEL_UPDATE",
         json!({"id": GENERAL.to_string(), "topic": "changed"}),
     );
-    let mut created = fixture(include_str!(
-        "../../../tests/fixtures/channel_guild_text.json"
-    ));
+    let mut created = channel_guild_text_value();
     created["id"] = "300000000000000040".into();
     apply(&mut state, "CHANNEL_CREATE", created);
-    apply(
-        &mut state,
-        "THREAD_CREATE",
-        fixture(include_str!("../../../tests/fixtures/thread_create.json")),
-    );
+    apply(&mut state, "THREAD_CREATE", thread_create_value());
 
     assert_eq!(thread_scans(), before);
 }
@@ -1158,10 +1235,7 @@ fn a_window_opened_before_the_first_ready_survives_it() {
             &mut Vec::new(),
         )
         .unwrap();
-    let page: Vec<model::Message> = [message(10, GENERAL), message(11, GENERAL)]
-        .into_iter()
-        .map(|value| serde_json::from_str(&value.to_string()).unwrap())
-        .collect();
+    let page = message_page(&[message(10, GENERAL), message(11, GENERAL)]);
     state.finish_load(ticket, page, true, &mut Vec::new());
 
     let events = apply(&mut state, "READY", ready_value());
@@ -1185,10 +1259,7 @@ fn a_window_loaded_before_first_ready_is_marked_stale() {
             &mut Vec::new(),
         )
         .unwrap();
-    let page: Vec<model::Message> = [message(10, GENERAL), message(11, GENERAL)]
-        .into_iter()
-        .map(|value| serde_json::from_str(&value.to_string()).unwrap())
-        .collect();
+    let page = message_page(&[message(10, GENERAL), message(11, GENERAL)]);
     state.finish_load(ticket, page, true, &mut Vec::new());
 
     let events = apply(&mut state, "READY", ready_value());

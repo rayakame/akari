@@ -22,7 +22,7 @@ final class ThreadMembershipTests {
             state.list([channel(11)] + (listed ? [started] : []), in: 1)
             state.channels[id(31)] = started
         }
-        let session = SessionModel(userId: id(1), account: account) { _ in }
+        let session = testSession(userId: id(1), account: account) { _ in }
         session.start()
         session.open(.guild(id(1)))
         session.open(channel: id(11))

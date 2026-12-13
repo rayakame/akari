@@ -89,6 +89,7 @@ nonisolated final class ForumAccount: Account, @unchecked Sendable {
     }
 
     override func store() -> Store { forumStore }
+    override func close() {}
     override func openForum(forumId: ChannelId?) {}
     override func refreshForum(forumId: ChannelId) { refreshes.withLock { $0 += 1 } }
     override func loadOlderPosts(forumId: ChannelId, view: ForumView) async throws {}
@@ -270,10 +271,10 @@ nonisolated final class ForumStore: Store, @unchecked Sendable {
                     : "It would be great if the settings window followed the system's appearance.",
                 timestamp: ForumFakes.now, editedTimestamp: nil, pinned: false,
                 mentionEveryone: false, attachments: [], embeds: [], stickers: [],
-                componentsV2: false, delivery: .sent, formatted: formattedText(content: ""), mentionsMe: false,
+                componentsV2: false, delivery: .sent, formatted: cachedFormattedText(""), mentionsMe: false,
                 reference: nil, hasThread: false, mentions: [], call: nil, roleSubscription: nil,
                 purchasedProduct: nil, actor: nil, applicationName: nil, embedFields: [])
-            message.formatted = formattedText(content: message.content)
+            message.formatted = cachedFormattedText(message.content)
             if index == 1 {
                 message.attachments = [forumPicture(post: postId)]
             }

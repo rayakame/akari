@@ -364,9 +364,7 @@ fn a_muted_channel_and_an_unjoined_thread_have_no_dot() {
     assert!(!unread(&muted, GENERAL));
 
     let mut state = ready_state();
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut thread = thread_create_value();
     thread.as_object_mut().unwrap().remove("member");
     thread["id"] = "300000000000000031".into();
     thread["last_pin_timestamp"] = PINNED.into();
@@ -383,9 +381,7 @@ fn a_muted_channel_and_an_unjoined_thread_have_no_dot() {
 fn an_archived_thread_and_a_resource_channel_have_no_dot() {
     const SIDE: u64 = 300_000_000_000_000_032;
     let mut state = ready_state();
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut thread = thread_create_value();
     thread["id"] = SIDE.to_string().into();
     thread["member"] = json!({"flags": 0, "join_timestamp": PINNED});
     thread["last_pin_timestamp"] = LATER.into();
@@ -473,9 +469,7 @@ fn a_pin_time_alone_is_no_channel_update_at_ready() {
 #[test]
 fn a_thread_object_brings_its_pin_time_and_says_so() {
     let mut state = ready_state();
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut thread = thread_create_value();
     thread["id"] = "300000000000000031".into();
     thread["member"] = json!({"flags": 0, "join_timestamp": PINNED});
     apply(&mut state, "THREAD_CREATE", thread.clone());
@@ -495,9 +489,7 @@ fn a_thread_object_brings_its_pin_time_and_says_so() {
 #[test]
 fn a_thread_object_without_a_pin_time_keeps_the_known_one() {
     let mut state = ready_state();
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut thread = thread_create_value();
     thread["id"] = "300000000000000031".into();
     thread["member"] = json!({"flags": 0, "join_timestamp": PINNED});
     thread["last_pin_timestamp"] = PINNED.into();

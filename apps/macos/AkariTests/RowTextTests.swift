@@ -51,6 +51,10 @@ struct RowTextTests {
         #expect(builds.counts.isEmpty, "\(builds.counts)")
 
         let window = TestWindow.make(size: NSSize(width: 725, height: 431))
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         let container = try #require(window.contentView)
         container.addSubview(controller.scrollView)
         #expect(builds.counts.isEmpty, "\(builds.counts)")

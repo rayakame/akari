@@ -26,10 +26,7 @@ struct ModalCloseButtonTests {
     func drawn(_ token: NSColor, over surface: NSColor, _ appearance: NSAppearance.Name) throws
         -> NSColor?
     {
-        try Rendered(
-            Color(nsColor: surface).overlay(Color(nsColor: token)).ignoresSafeArea(),
-            appearance: appearance, size: NSSize(width: 10, height: 10)
-        ).color(5, 5)
+        try Rendered.token(token, over: surface, appearance: appearance)
     }
 
     // The glyph's extreme pixel: the brightest on dark, the darkest on light.
@@ -140,10 +137,7 @@ struct BrowserButtonTests {
     }
 
     func drawn(_ token: NSColor) throws -> NSColor? {
-        try Rendered(
-            Color(nsColor: Palette.surfaceHigh).overlay(Color(nsColor: token)).ignoresSafeArea(),
-            size: NSSize(width: 10, height: 10)
-        ).color(5, 5)?.usingColorSpace(.sRGB)
+        try Rendered.token(token, over: Palette.surfaceHigh)
     }
 
     @Test
@@ -156,19 +150,6 @@ struct BrowserButtonTests {
         #expect(abs(idle.brightnessComponent - idleInk.brightnessComponent) < 0.03, "\(idle)")
         #expect(
             abs(hovered.brightnessComponent - hoveredInk.brightnessComponent) < 0.03, "\(hovered)")
-    }
-
-    func handAreas<Content: View>(in view: Content, size: NSSize) -> [NSRect] {
-        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
-        let window = TestWindow.make(size: size)
-        window.contentView = host
-        host.layoutSubtreeIfNeeded()
-        func areas(_ view: NSView) -> [CursorArea.Area] {
-            ((view as? CursorArea.Area).map { [$0] } ?? []) + view.subviews.flatMap(areas)
-        }
-        return areas(host).filter { $0.cursor == .pointingHand }.map {
-            $0.convert($0.bounds, to: nil)
-        }
     }
 
     @Test

@@ -1033,6 +1033,23 @@ fn an_echo_replaces_its_pending_message() {
     assert!(harness.outbox().is_empty());
 }
 
+// A copy the window already shows, from a page or a create without its nonce, is only replaced.
+#[test]
+fn an_echo_of_a_shown_message_replaces_its_pending_one_without_an_update() {
+    let mut harness = Harness::viewing(LIMITS);
+    harness.queue(pending(500, "hi"));
+    harness.live(wire(20));
+    let mut echoed = echo(20, 500);
+    echoed.content = "hi".to_owned();
+
+    let events = harness.live(echoed);
+
+    assert_eq!(events, ["Replaced(500 -> 20)"]);
+    assert_eq!(harness.ids(), [20]);
+    assert_eq!(harness.content(20), "hi");
+    assert!(harness.outbox().is_empty());
+}
+
 // The POST's answer can come after the gateway's echo, with a copy older than what came since.
 #[test]
 fn a_late_response_keeps_the_reactions_the_message_got_since_its_echo() {

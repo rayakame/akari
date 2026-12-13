@@ -68,12 +68,15 @@ struct ForumLookTests {
     // The columns (points) of bright text between rows `top` and `bottom`, left of `x1`.
     func inkRight(_ image: Rendered, x1: CGFloat, from top: CGFloat, to bottom: CGFloat) -> CGFloat {
         var right = 0
+        let limit = Int(x1 * image.scale)
         for row in Int(top * image.scale)..<Int(bottom * image.scale) {
-            for column in 0..<Int(x1 * image.scale)
-            where (image.pixel(column, row)?.brightnessComponent ?? 0) > 0.6
-                && (image.pixel(column, row)?.saturationComponent ?? 1) < 0.2
-            {
-                right = max(right, column)
+            for column in stride(from: limit - 1, through: right, by: -1) {
+                if let pixel = image.pixel(column, row),
+                    pixel.brightnessComponent > 0.6, pixel.saturationComponent < 0.2
+                {
+                    right = column
+                    break
+                }
             }
         }
         return CGFloat(right + 1) / image.scale
@@ -83,7 +86,7 @@ struct ForumLookTests {
     // 12 semibold capitals on #5966f2, 8 after the title, its text 2 above the title's baseline.
     @Test
     func aNewPostHasThePillAfterItsTitle() throws {
-        let plain = try page(session(unread: [0]))
+        let plain = try baselinePage(unread: [0])
         let image = try page(session(unread: [0], new: [0]))
         let background = image.color(4, 4)
         let cards = Array(boxes(image, x: 50, background: background).dropFirst(2))
@@ -109,10 +112,7 @@ struct ForumLookTests {
         // Round ends: the box's corner is the card, its middle the fill; white letters inside.
         #expect(!blurple(image.color(badge.minX + 0.5, badge.minY + 0.5)))
         // #5966f2, as a swatch of it draws in the same window.
-        let swatch = try Rendered(
-            Color(nsColor: NSColor(hex: "#5966f2")).frame(width: 20, height: 20),
-            size: NSSize(width: 20, height: 20), scale: 2)
-        #expect(near(image.color(badge.minX + 4, badge.midY), swatch.color(10, 10)))
+        #expect(near(image.color(badge.minX + 4, badge.midY), try Rendered.token(NSColor(hex: "#5966f2"))))
         #expect(brightest(image, x0: badge.minX + 8, x1: badge.maxX - 8, y0: badge.minY, y1: badge.maxY) > 0.97)
     }
 
@@ -165,9 +165,13 @@ struct ForumLookTests {
     func aNewGalleryCardsTitleStaysWhereItIs() throws {
         var fakes = ForumFakes()
         fakes.untagged = true
-        let plain = try #require(fakes.session().forum)
+        let plainSession = fakes.session()
+        defer { plainSession.close() }
+        let plain = try #require(plainSession.forum)
         fakes.new = [4]
-        let new = try #require(fakes.session().forum)
+        let newSession = fakes.session()
+        defer { newSession.close() }
+        let new = try #require(newSession.forum)
         let size = CGSize(width: 320, height: ForumMeasures.galleryCardHeight(width: 320))
         func lines(_ forum: ForumModel) throws -> [(top: CGFloat, bottom: CGFloat)] {
             let image = try Rendered(
@@ -186,7 +190,9 @@ struct ForumLookTests {
 
     @Test
     func aNewCardSaysSo() throws {
-        let forum = try #require(session(new: [0]).forum)
+        let session = session(new: [0])
+        defer { session.close() }
+        let forum = try #require(session.forum)
 
         #expect(ForumListCard.label(forum.posts[0]).hasSuffix(", new"))
         #expect(!ForumListCard.label(forum.posts[1]).contains("new"))
@@ -195,7 +201,9 @@ struct ForumLookTests {
     // The gallery's pill ends the author's row, at its top.
     @Test
     func aNewGalleryCardHasThePillInItsAuthorRow() throws {
-        let forum = try #require(session(unread: [0], new: [0]).forum)
+        let session = session(unread: [0], new: [0])
+        defer { session.close() }
+        let forum = try #require(session.forum)
         let size = CGSize(width: 320, height: ForumMeasures.galleryCardHeight(width: 320))
         func card(_ index: Int) throws -> Rendered {
             try Rendered(
@@ -262,7 +270,25 @@ struct ForumLookTests {
         return found
     }
 
+    private struct BaselineKey: Hashable {
+        let unread: Set<Int>
+        let scale: CGFloat
+    }
+
+    private static var baselines: [BaselineKey: Rendered] = [:]
+
+    func baselinePage(unread: Set<Int> = [], scale: CGFloat = 2) throws -> Rendered {
+        let key = BaselineKey(unread: unread, scale: scale)
+        if let cached = Self.baselines[key] {
+            return cached
+        }
+        let rendered = try page(session(unread: unread), scale: scale)
+        Self.baselines[key] = rendered
+        return rendered
+    }
+
     func page(_ session: SessionModel, scale: CGFloat = 2) throws -> Rendered {
+        defer { session.close() }
         let forum = try #require(session.forum)
         return try Rendered(
             ForumPage(forum: forum, session: session, now: ForumFakes.now)
@@ -273,7 +299,7 @@ struct ForumLookTests {
     // At 1× (CI's runner) edges round to whole points.
     @Test(arguments: [1, 2] as [CGFloat])
     func cardsAre16ApartAndThePill19AboveThem(scale: CGFloat) throws {
-        let image = try page(session(), scale: scale)
+        let image = try baselinePage(scale: scale)
         let near = scale == 1 ? 1 : 0.5
         let background = image.color(4, 4)
 
@@ -295,7 +321,7 @@ struct ForumLookTests {
     // Discord's secondary control: a 12 % fill and a 1 pt border on the page.
     @Test(arguments: [1, 2] as [CGFloat])
     func sortAndViewHasAFillAndABorder(scale: CGFloat) throws {
-        let image = try page(session(), scale: scale)
+        let image = try baselinePage(scale: scale)
         let background = try #require(image.color(4, 4))
         let pill = try #require(boxes(image, x: 50, background: background).dropFirst().first)
 
@@ -308,7 +334,7 @@ struct ForumLookTests {
     // Title, preview and footer spread over the card as Discord's, its footer 14 above its bottom.
     @Test(arguments: [1, 2] as [CGFloat])
     func aCardsLinesSpreadAsDiscords(scale: CGFloat) throws {
-        let image = try page(session(), scale: scale)
+        let image = try baselinePage(scale: scale)
         let background = image.color(4, 4)
         let card = try #require(boxes(image, x: 50, background: background).dropFirst(2).first)
 
@@ -326,7 +352,7 @@ struct ForumLookTests {
     // beside "Ray:", at the text's size, clear of the title and the footer.
     @Test(arguments: ["🗿", "<:pog:5>", "🗿🗿 <:pog:5>"])
     func anEmojiOnlyPreviewStaysOnItsLine(content: String) throws {
-        let plain = try page(session())
+        let plain = try baselinePage()
         let image = try page(session(firstMessage: content))
         let background = image.color(4, 4)
         let card = try #require(boxes(image, x: 50, background: background).dropFirst(2).first)
@@ -358,7 +384,7 @@ struct ForumLookTests {
     // Discord's unread look: an unread post's title and preview bright, a read one's muted.
     @Test(arguments: [1, 2] as [CGFloat])
     func anUnreadCardIsBrightAndAReadOneMuted(scale: CGFloat) throws {
-        let image = try page(session(unread: [0]), scale: scale)
+        let image = try baselinePage(unread: [0], scale: scale)
         let background = image.color(4, 4)
         let cards = Array(boxes(image, x: 50, background: background).dropFirst(2))
         try #require(cards.count >= 2)
@@ -382,7 +408,9 @@ struct ForumLookTests {
     // VoiceOver hears what the bright title shows.
     @Test
     func anUnreadCardSaysSo() throws {
-        let forum = try #require(session(unread: [0]).forum)
+        let session = session(unread: [0])
+        defer { session.close() }
+        let forum = try #require(session.forum)
 
         #expect(ForumListCard.label(forum.posts[0]).hasSuffix(", unread"))
         #expect(!ForumListCard.label(forum.posts[1]).contains("unread"))
@@ -406,6 +434,7 @@ struct ForumLookTests {
     @Test
     func theHeadersSymbolIsTheHeaderIconsGray() throws {
         let session = session()
+        defer { session.close() }
         let forum = try #require(session.forum?.channel)
         let image = try Rendered(
             ChannelHeader(
@@ -424,14 +453,33 @@ struct ForumLookTests {
 extension Rendered {
     // In a plain window at `scale`: CI's runner draws at 1×, a Retina Mac at 2×.
     init<Content: View>(_ view: Content, size: NSSize, scale: CGFloat) throws {
-        let window = ScaledWindow.make(scale: scale)
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.setContentSize(size)
-        let host = NSHostingView(rootView: view)
-        window.contentView = host
-        host.layoutSubtreeIfNeeded()
-        rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: rep)
-        self.scale = CGFloat(rep.pixelsWide) / host.bounds.width
+        var capturedRep: NSBitmapImageRep?
+        var capturedScale: CGFloat = scale
+        var failure: (any Error)?
+        autoreleasepool {
+            let window = ScaledWindow.make(scale: scale)
+            defer {
+                window.contentView = nil
+                window.close()
+            }
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.setContentSize(size)
+            let host = NSHostingView(rootView: view)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            do {
+                let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                capturedRep = bitmap
+                capturedScale = CGFloat(bitmap.pixelsWide) / host.bounds.width
+            } catch {
+                failure = error
+            }
+            Releases.watch(window)
+        }
+        if let failure {
+            throw failure
+        }
+        self.init(rep: try #require(capturedRep), scale: capturedScale)
     }
 }

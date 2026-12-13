@@ -277,7 +277,7 @@ final class SessionPinQuestionTests {
             state.windows[id(11)] = window([100, 101])
             state.allow(allowed(pin: true), message: 100, in: 11)
         }
-        session = SessionModel(userId: id(1), account: account) { _ in }
+        session = testSession(userId: id(1), account: account) { _ in }
         session.start()
         session.open(.guild(id(1)))
         session.open(channel: id(11))

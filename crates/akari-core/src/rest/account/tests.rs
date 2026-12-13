@@ -1,8 +1,10 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 use wiremock::matchers::{header, method, path, query_param};
-use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 use super::*;
 use crate::gateway::fake::client_with;
@@ -13,11 +15,21 @@ const CHANNEL: u64 = 300_000_000_000_000_002;
 const MESSAGES: &str = "/api/v9/channels/300000000000000002/messages";
 
 fn page() -> Value {
-    serde_json::from_str(include_str!("../../../tests/fixtures/messages_page.json")).unwrap()
+    static PAGE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    PAGE.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../tests/fixtures/messages_page.json")).unwrap()
+    })
+    .clone()
 }
 
 fn created() -> Value {
-    serde_json::from_str(include_str!("../../../tests/fixtures/message_create.json")).unwrap()
+    static CREATED: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    CREATED
+        .get_or_init(|| {
+            serde_json::from_str(include_str!("../../../tests/fixtures/message_create.json"))
+                .unwrap()
+        })
+        .clone()
 }
 
 async fn rest(server: &MockServer) -> AccountRest {
@@ -64,7 +76,7 @@ fn chain(err: &dyn std::error::Error) -> String {
 
 #[tokio::test]
 async fn requests_carry_the_token_and_client_headers() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(method("GET"))
         .and(path(MESSAGES))
         .and(header("authorization", TOKEN))
@@ -85,7 +97,7 @@ async fn requests_carry_the_token_and_client_headers() {
 
 #[tokio::test]
 async fn list_queries_use_one_cursor() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(MESSAGES))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
         .mount(&server)
@@ -120,7 +132,7 @@ async fn list_queries_use_one_cursor() {
 
 #[tokio::test]
 async fn a_page_comes_back_oldest_first() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(MESSAGES))
         .and(query_param("limit", "3"))
         .respond_with(ResponseTemplate::new(200).set_body_json(page()))
@@ -149,7 +161,7 @@ async fn a_page_comes_back_oldest_first() {
 
 #[tokio::test]
 async fn a_broken_message_in_a_page_is_skipped() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     let mut broken = page();
     broken[1]["author"] = json!({"username": "no id"});
     Mock::given(path(MESSAGES))
@@ -169,9 +181,9 @@ async fn a_broken_message_in_a_page_is_skipped() {
 
 #[tokio::test]
 async fn a_429_is_retried_after_its_retry_after() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(MESSAGES))
-        .respond_with(rate_limited(Some(0.05)))
+        .respond_with(rate_limited(Some(0.01)))
         .up_to_n_times(1)
         .mount(&server)
         .await;
@@ -193,7 +205,7 @@ async fn a_429_is_retried_after_its_retry_after() {
 
 #[tokio::test]
 async fn a_429_without_a_delay_is_not_retried() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(MESSAGES))
         .respond_with(rate_limited(None))
         .mount(&server)
@@ -214,7 +226,7 @@ async fn a_429_without_a_delay_is_not_retried() {
 
 #[tokio::test]
 async fn retries_stop_after_three() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(MESSAGES))
         .respond_with(rate_limited(Some(0.01)))
         .mount(&server)
@@ -240,7 +252,7 @@ async fn retries_stop_after_three() {
 
 #[tokio::test]
 async fn a_long_rate_limit_fails_instead_of_waiting() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(MESSAGES))
         .respond_with(rate_limited(Some(60.0)))
         .mount(&server)
@@ -270,27 +282,26 @@ async fn a_long_rate_limit_fails_instead_of_waiting() {
 
 #[tokio::test]
 async fn a_server_error_says_so() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
+    let rest = rest(&server).await;
     Mock::given(path(MESSAGES))
         .respond_with(ResponseTemplate::new(500))
         .mount(&server)
         .await;
-    let with_body = MockServer::start().await;
+    let bare = rest
+        .list_messages(channel(), Query::Latest, 3)
+        .await
+        .unwrap_err();
+
+    server.reset().await;
     Mock::given(path(MESSAGES))
         .respond_with(
             ResponseTemplate::new(503)
                 .set_body_json(json!({"message": "503: Service Unavailable", "code": 0})),
         )
-        .mount(&with_body)
+        .mount(&server)
         .await;
-
-    let bare = rest(&server)
-        .await
-        .list_messages(channel(), Query::Latest, 3)
-        .await
-        .unwrap_err();
-    let coded = rest(&with_body)
-        .await
+    let coded = rest
         .list_messages(channel(), Query::Latest, 3)
         .await
         .unwrap_err();
@@ -307,7 +318,8 @@ async fn a_server_error_says_so() {
 
 #[tokio::test]
 async fn a_502_is_retried_once() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
+    let rest = rest(&server).await;
     Mock::given(path(MESSAGES))
         .respond_with(ResponseTemplate::new(502))
         .up_to_n_times(1)
@@ -317,29 +329,23 @@ async fn a_502_is_retried_once() {
         .respond_with(ResponseTemplate::new(200).set_body_json(page()))
         .mount(&server)
         .await;
-    let failing = MockServer::start().await;
+    let recovered = rest.list_messages(channel(), Query::Latest, 3).await;
+
+    server.reset().await;
     Mock::given(path(MESSAGES))
         .respond_with(ResponseTemplate::new(504))
-        .mount(&failing)
+        .mount(&server)
         .await;
-
-    let recovered = rest(&server)
-        .await
-        .list_messages(channel(), Query::Latest, 3)
-        .await;
-    let failed = rest(&failing)
-        .await
-        .list_messages(channel(), Query::Latest, 3)
-        .await;
+    let failed = rest.list_messages(channel(), Query::Latest, 3).await;
 
     assert!(recovered.is_ok());
     assert!(failed.is_err());
-    assert_eq!(requests(&failing).await.len(), 2);
+    assert_eq!(requests(&server).await.len(), 2);
 }
 
 #[tokio::test]
 async fn a_send_retry_keeps_its_nonce() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .and(path(MESSAGES))
         .respond_with(ResponseTemplate::new(502))
@@ -374,7 +380,7 @@ async fn a_send_retry_keeps_its_nonce() {
 
 #[tokio::test]
 async fn a_401_stops_every_later_request() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(MESSAGES))
         .respond_with(
             ResponseTemplate::new(401)
@@ -401,7 +407,7 @@ async fn a_401_stops_every_later_request() {
 
 #[tokio::test]
 async fn a_captcha_is_reported_not_solved() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(MESSAGES))
         .respond_with(ResponseTemplate::new(400).set_body_json(json!({
             "captcha_key": ["captcha-required"],
@@ -428,7 +434,7 @@ async fn a_captcha_is_reported_not_solved() {
 
 #[tokio::test]
 async fn api_errors_keep_status_code_and_message() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(MESSAGES))
         .respond_with(
             ResponseTemplate::new(403)
@@ -451,7 +457,7 @@ async fn api_errors_keep_status_code_and_message() {
 
 #[tokio::test]
 async fn requests_after_close_fail_with_closed() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     let rest = rest(&server).await;
 
     rest.close();
@@ -466,9 +472,24 @@ async fn requests_after_close_fail_with_closed() {
 
 #[tokio::test]
 async fn a_retry_waiting_when_the_account_closes_is_not_sent() {
-    let server = MockServer::start().await;
+    struct NotifyOnce {
+        arrived: Arc<Notify>,
+        response: ResponseTemplate,
+    }
+    impl Respond for NotifyOnce {
+        fn respond(&self, _: &Request) -> ResponseTemplate {
+            self.arrived.notify_one();
+            self.response.clone()
+        }
+    }
+
+    let server = MockServer::builder().start().await;
+    let arrived = Arc::new(Notify::new());
     Mock::given(path(MESSAGES))
-        .respond_with(rate_limited(Some(0.3)))
+        .respond_with(NotifyOnce {
+            arrived: arrived.clone(),
+            response: rate_limited(Some(0.3)),
+        })
         .up_to_n_times(1)
         .mount(&server)
         .await;
@@ -479,6 +500,9 @@ async fn a_retry_waiting_when_the_account_closes_is_not_sent() {
     let rest = rest(&server).await;
 
     let (result, ()) = tokio::join!(rest.list_messages(channel(), Query::Latest, 3), async {
+        tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+            .await
+            .expect("rate-limited request never arrived");
         tokio::time::sleep(Duration::from_millis(100)).await;
         rest.close();
     });
@@ -489,7 +513,7 @@ async fn a_retry_waiting_when_the_account_closes_is_not_sent() {
 
 #[tokio::test]
 async fn errors_never_contain_the_token() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(MESSAGES))
         .respond_with(
             ResponseTemplate::new(403).set_body_json(json!({"message": "No", "code": 50001})),
@@ -533,7 +557,7 @@ fn last_viewed_rounds_up() {
 #[tokio::test]
 async fn the_date_header_is_read_as_discords_clock() {
     let noon = 1_792_065_600_000; // 2026-10-15T12:00:00Z
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(MESSAGES))
         .respond_with(
             ResponseTemplate::new(404)
@@ -594,7 +618,7 @@ fn held_for(result: &Result<(), Failure>) -> Option<Duration> {
 
 #[tokio::test]
 async fn an_ack_hands_a_429_back_instead_of_retrying_it() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(ACK))
         .respond_with(rate_limited(Some(0.5)))
         .up_to_n_times(1)
@@ -617,7 +641,7 @@ async fn an_ack_hands_a_429_back_instead_of_retrying_it() {
 
 #[tokio::test]
 async fn an_ack_fails_at_once_instead_of_waiting_for_its_bucket() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(ACK))
         .respond_with(
             ResponseTemplate::new(200)
@@ -648,7 +672,7 @@ async fn an_ack_fails_at_once_instead_of_waiting_for_its_bucket() {
 
 #[tokio::test]
 async fn an_ack_hands_a_502_back_instead_of_retrying_it() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(ACK))
         .respond_with(ResponseTemplate::new(502))
         .up_to_n_times(1)
@@ -679,7 +703,7 @@ const SETTINGS_PROTO: &str = "/api/v9/users/@me/settings-proto/1";
 // Only `settings`: the official client adds `required_data_version` to replay an offline edit.
 #[tokio::test]
 async fn a_settings_write_patches_the_proto_alone() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(method("PATCH"))
         .and(path(SETTINGS_PROTO))
         .and(header("authorization", TOKEN))
@@ -700,7 +724,7 @@ async fn a_settings_write_patches_the_proto_alone() {
 
 #[tokio::test]
 async fn a_settings_write_waits_out_a_429() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(SETTINGS_PROTO))
         .respond_with(rate_limited(Some(0.05)))
         .up_to_n_times(1)

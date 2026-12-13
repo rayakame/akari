@@ -12,36 +12,76 @@ struct ThreadsHoverTests {
     // Each wait of the hover suspends here until the test releases it.
     final class Gate: @unchecked Sendable {
         var waits: [Duration] = []
-        private var waiting: [CheckedContinuation<Void, Never>] = []
+        private var waiting: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
         private var released = 0
         private var returned = 0
 
-        func wait(_ duration: Duration) async {
+        func wait(
+            _ duration: Duration,
+            fileID: String = #fileID,
+            filePath: String = #filePath,
+            line: Int = #line,
+            column: Int = #column
+        ) async {
+            let sourceLocation = SourceLocation(
+                fileID: fileID, filePath: filePath, line: line, column: column)
+            let id = UUID()
+            let watchdog = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled, let self,
+                    let index = self.waiting.firstIndex(where: { $0.id == id })
+                else { return }
+                let expired = self.waiting.remove(at: index).continuation
+                self.released += 1
+                Issue.record(
+                    "ThreadsHoverTests.Gate.wait(\(duration)) not released within 5 s",
+                    sourceLocation: sourceLocation)
+                expired.resume()
+            }
+            defer { watchdog.cancel() }
             await withCheckedContinuation { continuation in
                 waits.append(duration)
-                waiting.append(continuation)
+                waiting.append((id, continuation))
             }
             returned += 1
         }
 
         // Ends every wait so far and returns once each is back in its hover, which acts in that
         // same turn; how many turns that takes depends on the machine's load.
-        func release() async {
+        func release(sourceLocation: SourceLocation = #_sourceLocation) async {
             let resumed = waiting
             waiting = []
             released += resumed.count
-            resumed.forEach { $0.resume() }
-            await until { self.returned == self.released }
+            resumed.forEach { $0.continuation.resume() }
+            await until("all released waits returned", sourceLocation: sourceLocation) {
+                self.returned == self.released
+            }
         }
 
-        func waitStarted(_ count: Int) async {
-            await until { self.waits.count >= count }
+        func waitStarted(_ count: Int, sourceLocation: SourceLocation = #_sourceLocation) async {
+            await until("wait count >= \(count)", sourceLocation: sourceLocation) {
+                self.waits.count >= count
+            }
         }
 
-        private func until(_ condition: () -> Bool) async {
-            let deadline = ContinuousClock.now + .seconds(5)
-            while !condition(), ContinuousClock.now < deadline {
+        private func until(
+            _ what: String, sourceLocation: SourceLocation, _ condition: () -> Bool
+        ) async {
+            for _ in 0..<5 {
+                if condition() { return }
                 await Task.yield()
+            }
+            let deadline = ContinuousClock.now + .seconds(5)
+            var delay: Duration = .milliseconds(2)
+            while ContinuousClock.now < deadline {
+                if condition() { return }
+                try? await Task.sleep(for: delay)
+                delay = nextPollDelay(delay)
+            }
+            if !condition() {
+                Issue.record(
+                    "ThreadsHoverTests.Gate timed out after 5 s: \(what)",
+                    sourceLocation: sourceLocation)
             }
         }
     }
@@ -238,10 +278,7 @@ struct MoreActiveThreadsScreenTests {
     let notifications = NotificationCenter()
 
     func settle(until done: () -> Bool) async {
-        let deadline = ContinuousClock.now + .milliseconds(500)
-        repeat {
-            try? await Task.sleep(for: .milliseconds(10))
-        } while !done() && ContinuousClock.now < deadline
+        await AkariTests.settle(for: .milliseconds(500), until: done)
     }
 
     // #new's nine joined threads aren't listed; the popout shows beside #new's row.
@@ -305,7 +342,7 @@ struct MoreActiveThreadsScreenTests {
         let popout = try #require(panel(of: window))
 
         notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
-        await settle { hover.channel == nil }
+        await nextMainTurns(3)
 
         #expect(hover.channel == FakeBrowserStore.parent)
         #expect(panel(of: window) === popout && popout.isVisible)

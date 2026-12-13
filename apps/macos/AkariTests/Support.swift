@@ -3,6 +3,25 @@ import AkariKit
 import AppKit
 import SwiftUI
 import Testing
+import os
+
+@testable import Akari
+
+nonisolated private let parsedTexts = OSAllocatedUnfairLock<[String: FormattedText]>(initialState: [:])
+
+nonisolated func cachedFormattedText(_ content: String) -> FormattedText {
+    if let cached = parsedTexts.withLock({ $0[content] }) {
+        return cached
+    }
+    let parsed = formattedText(content: content)
+    return parsedTexts.withLock {
+        if let existing = $0[content] {
+            return existing
+        }
+        $0[content] = parsed
+        return parsed
+    }
+}
 
 let berlin: Calendar = {
     var calendar = Calendar(identifier: .gregorian)
@@ -59,7 +78,7 @@ func media(
 
 /// An embed's text: markdown for a rich embed, as the core parses it.
 func richText(_ text: String) -> RichText {
-    RichText(text: text, formatted: formattedText(content: text))
+    RichText(text: text, formatted: cachedFormattedText(text))
 }
 
 /// An embed image of message `message`'s embed `embed`.
@@ -116,7 +135,7 @@ func row(
         embeds: embeds, hidesContent: hidesContent, stickers: stickers.enumerated().map { index, name in
             sticker(raw * 10 + UInt64(index), name, format: stickerFormat)
         }, componentsV2: componentsV2,
-        delivery: delivery, formatted: formattedText(content: content), mentionsMe: false,
+        delivery: delivery, formatted: cachedFormattedText(content), mentionsMe: false,
         reference: reference, hasThread: hasThread, mentions: [],
         call: nil, roleSubscription: nil, purchasedProduct: nil, actor: nil,
         applicationName: nil, embedFields: fields)
@@ -125,13 +144,14 @@ func row(
         authorName: authorName, threadBox: threadBox, reply: reply)
 }
 
-func keyDown(_ characters: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags = [])
-    -> NSEvent?
-{
+func keyDown(
+    _ characters: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags = [],
+    windowNumber: Int = 0, timestamp: TimeInterval = 0
+) -> NSEvent? {
     NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0,
-        context: nil, characters: characters, charactersIgnoringModifiers: characters,
-        isARepeat: false, keyCode: keyCode)
+        with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: timestamp,
+        windowNumber: windowNumber, context: nil, characters: characters,
+        charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode)
 }
 
 /// Runs one press and its release while no other test's press is held: AppKit drops a press that
@@ -154,6 +174,136 @@ enum Presses {
         }
         return try await press()
     }
+}
+
+/// An off-screen test window that reports itself as key so clicks and focus reach its views.
+class KeyOutOfSightWindow: OutOfSightWindow {
+    override var isKeyWindow: Bool { true }
+    override var canBecomeKey: Bool { true }
+}
+
+/// All descendant views of `view` matching `type`, in depth-first order.
+@MainActor
+func descendantViews<View: NSView>(_ type: View.Type, in view: NSView) -> [View] {
+    view.subviews.flatMap { subview in
+        [subview as? View].compactMap { $0 } + descendantViews(type, in: subview)
+    }
+}
+
+/// Frames (in window coordinates) of all pointing-hand `CursorArea` subviews inside `view` laid out
+/// at `size`.
+@MainActor
+func handAreas<Content: View>(in view: Content, size: NSSize) -> [NSRect] {
+    let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+    let window = TestWindow.make(size: size)
+    window.contentView = host
+    defer {
+        window.contentView = nil
+        window.close()
+    }
+    host.layoutSubtreeIfNeeded()
+    return descendantViews(CursorArea.Area.self, in: host)
+        .filter { $0.cursor == .pointingHand }.map {
+            $0.convert($0.bounds, to: nil)
+        }
+}
+
+/// Polls `condition` on the main actor (optionally laying out `view` each turn) with yield-first
+/// checks followed by progressive 2 ms to 20 ms backoff, for at most 5 s.
+@MainActor
+func waitUntil(
+    _ what: String = "", layingOut view: NSView? = nil, _ condition: () throws -> Bool,
+    sourceLocation: SourceLocation = #_sourceLocation
+) async throws {
+    for _ in 0..<3 {
+        view?.layoutSubtreeIfNeeded()
+        if try condition() {
+            return
+        }
+        await Task.yield()
+    }
+    let deadline = ContinuousClock.now + .seconds(5)
+    var delay: Duration = .milliseconds(2)
+    while ContinuousClock.now < deadline {
+        view?.layoutSubtreeIfNeeded()
+        if try condition() {
+            return
+        }
+        try await Task.sleep(for: delay)
+        delay = nextPollDelay(delay)
+    }
+    let message: Comment = what.isEmpty ? "not within 5 s" : "not within 5 s: \(what)"
+    Issue.record(message, sourceLocation: sourceLocation)
+}
+
+/// Polls the main actor until `condition` holds, at most 5 s.
+@MainActor
+func eventually(
+    _ condition: @MainActor () throws -> Bool, sourceLocation: SourceLocation = #_sourceLocation
+) async throws {
+    try await waitUntil("", condition, sourceLocation: sourceLocation)
+}
+
+/// Flushes Core Animation and polls `done` with yield-first checks followed by progressive
+/// 2 ms to 20 ms backoff up to `limit`.
+@MainActor
+func settle(for limit: Duration = .seconds(1), until done: () -> Bool) async {
+    CATransaction.flush()
+    for _ in 0..<3 {
+        if done() {
+            return
+        }
+        await Task.yield()
+    }
+    let deadline = ContinuousClock.now + limit
+    var delay: Duration = .milliseconds(2)
+    while !done() && ContinuousClock.now < deadline {
+        try? await Task.sleep(for: delay)
+        delay = nextPollDelay(delay)
+    }
+}
+
+/// Flushes Core Animation and either drains main-queue turns (when `done` is nil) or polls
+/// `done` with progressive 2 ms to 20 ms backoff up to `limit`.
+@MainActor
+func settle(for limit: Duration = .seconds(1), until done: (() -> Bool)? = nil) async {
+    guard let done else {
+        CATransaction.flush()
+        await nextMainTurns(3)
+        return
+    }
+    await settle(for: limit, until: done)
+}
+
+/// Drains `turns` cycles of the main dispatch queue so queued Core Animation completions and
+/// deferred AppKit callbacks settle without fixed wall-clock sleeps.
+@MainActor
+func nextMainTurns(_ turns: Int = 2) async {
+    for _ in 0..<turns {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+}
+
+// Ahead of a check that something didn't happen: work off the main actor needs wall time.
+@MainActor
+func quiet(for duration: Duration) async {
+    CATransaction.flush()
+    try? await Task.sleep(for: duration)
+    await nextMainTurns(3)
+}
+
+/// Runs one brief default-mode turn of the main run loop synchronously so SwiftUI gestures
+/// process a posted press/release without a long sleep.
+@MainActor
+func pumpMainRunLoop() {
+    RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.002))
+}
+
+/// Progressive polling interval: starts at 2 ms for fast UI updates and backs off to 20 ms.
+func nextPollDelay(_ current: Duration) -> Duration {
+    min(current * 2, .milliseconds(20))
 }
 
 /// Returns once the event queue gives back a location in `window` as it was posted. On macOS 26
@@ -196,8 +346,8 @@ func settleEvents(in window: NSWindow) throws {
 }
 
 // Escape and Cmd+. send the same command, cancelOperation(_:).
-func escapeKey(_ modifiers: NSEvent.ModifierFlags = []) -> NSEvent? {
-    keyDown("\u{1b}", keyCode: 53, modifiers: modifiers)
+func escapeKey(_ modifiers: NSEvent.ModifierFlags = [], windowNumber: Int = 0) -> NSEvent? {
+    keyDown("\u{1b}", keyCode: 53, modifiers: modifiers, windowNumber: windowNumber)
 }
 
 func periodKey(_ modifiers: NSEvent.ModifierFlags) -> NSEvent? {
@@ -209,6 +359,65 @@ func periodKey(_ modifiers: NSEvent.ModifierFlags) -> NSEvent? {
 struct Rendered {
     let rep: NSBitmapImageRep
     let scale: CGFloat
+    private let cache: PixelCache
+
+    // Memoizes `rep.colorAt(x:y:)?.usingColorSpace(.sRGB)` keyed by the raw pixel bytes so pixel
+    // scans return identical colors without repeated ColorSync transforms.
+    private final class PixelCache {
+        private struct Slot {
+            var key: UInt64 = 0
+            var occupied = false
+            var color: NSColor?
+        }
+
+        private let rep: NSBitmapImageRep
+        private let base: UnsafePointer<UInt8>?
+        private let width: Int
+        private let height: Int
+        private let bytesPerRow: Int
+        private let bytesPerPixel: Int
+        private var slots = [Slot](repeating: Slot(), count: 4096)
+
+        init(_ rep: NSBitmapImageRep) {
+            self.rep = rep
+            self.width = rep.pixelsWide
+            self.height = rep.pixelsHigh
+            self.bytesPerRow = rep.bytesPerRow
+            let bpp = rep.bitsPerPixel
+            if !rep.isPlanar, (bpp == 24 || bpp == 32 || bpp == 64), let data = rep.bitmapData {
+                self.base = UnsafePointer(data)
+                self.bytesPerPixel = bpp / 8
+            } else {
+                self.base = nil
+                self.bytesPerPixel = 0
+            }
+        }
+
+        func pixel(_ x: Int, _ y: Int) -> NSColor? {
+            guard x >= 0, y >= 0, x < width, y < height else {
+                return nil
+            }
+            guard let base else {
+                return rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
+            }
+            let p = base + y * bytesPerRow + x * bytesPerPixel
+            var key: UInt64 = 0
+            memcpy(&key, p, bytesPerPixel)
+            let index = Int((key &* 0x9E37_79B9_7F4A_7C15) &>> 52)
+            if slots[index].occupied, slots[index].key == key {
+                return slots[index].color
+            }
+            let converted = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
+            slots[index] = Slot(key: key, occupied: true, color: converted)
+            return converted
+        }
+    }
+
+    init(rep: NSBitmapImageRep, scale: CGFloat) {
+        self.rep = rep
+        self.scale = scale
+        self.cache = PixelCache(rep)
+    }
 
     init<Content: View>(
         _ view: Content, appearance: NSAppearance.Name = .darkAqua,
@@ -241,11 +450,46 @@ struct Rendered {
         if let failure {
             throw failure
         }
-        rep = try #require(capturedRep)
-        scale = capturedScale
+        self.init(rep: try #require(capturedRep), scale: capturedScale)
     }
 
     var width: CGFloat { CGFloat(rep.pixelsWide) / scale }
+
+    private struct SwatchKey: Hashable {
+        let color: ObjectIdentifier
+        let surface: ObjectIdentifier?
+        let appearance: NSAppearance.Name
+    }
+
+    private static var swatches: [SwatchKey: (keep: (NSColor, NSColor?), drawn: NSColor?)] = [:]
+
+    /// Renders a 10×10 swatch of `color` (optionally overlaid on `surface`) once per
+    /// `(color, surface, appearance)` and returns its sRGB sample at `(5, 5)`.
+    static func token(
+        _ color: NSColor, over surface: NSColor? = nil,
+        appearance: NSAppearance.Name = .darkAqua
+    ) throws -> NSColor? {
+        let key = SwatchKey(
+            color: ObjectIdentifier(color), surface: surface.map(ObjectIdentifier.init),
+            appearance: appearance)
+        if let cached = swatches[key] {
+            return cached.drawn
+        }
+        let drawn: NSColor?
+        if let surface {
+            drawn = try Rendered(
+                Color(nsColor: surface).overlay(Color(nsColor: color)).ignoresSafeArea(),
+                appearance: appearance, size: NSSize(width: 10, height: 10)
+            ).color(5, 5)
+        } else {
+            drawn = try Rendered(
+                Color(nsColor: color).ignoresSafeArea(), appearance: appearance,
+                size: NSSize(width: 10, height: 10)
+            ).color(5, 5)
+        }
+        swatches[key] = ((color, surface), drawn)
+        return drawn
+    }
 
     /// The pixel at a point, measured from the top left.
     func color(_ x: CGFloat, _ y: CGFloat) -> NSColor? {
@@ -253,7 +497,7 @@ struct Rendered {
     }
 
     func pixel(_ x: Int, _ y: Int) -> NSColor? {
-        rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
+        cache.pixel(x, y)
     }
 
     /// The first pixel row below `y` whose color at `x` differs from the color at `y`.
@@ -362,5 +606,103 @@ struct ShownWindows {
     func expectNoneLeft(sourceLocation: SourceLocation = #_sourceLocation) {
         let left = Self.visible().subtracting(before)
         #expect(left.isEmpty, "\(left.count) of the test's windows left on screen", sourceLocation: sourceLocation)
+    }
+}
+
+/// Clears a test window's content view and closes it on the next main-queue turn once its
+/// owning test harness goes out of scope.
+final class WindowLifetime {
+    let window: NSWindow
+    let beforeClose: (@MainActor () -> Void)?
+
+    init(_ window: NSWindow, beforeClose: (@MainActor () -> Void)? = nil) {
+        self.window = window
+        self.beforeClose = beforeClose
+    }
+
+    deinit {
+        nonisolated(unsafe) let window = window
+        let beforeClose = beforeClose
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                beforeClose?()
+                window.contentView = nil
+                window.close()
+            }
+        }
+    }
+}
+
+extension NSView {
+    /// Rasterizes `rect` (or the view's `bounds`) into a `Rendered` bitmap.
+    @MainActor
+    func rendered(in rect: NSRect? = nil) throws -> Rendered {
+        layoutSubtreeIfNeeded()
+        let target = rect ?? bounds
+        let rep = try #require(bitmapImageRepForCachingDisplay(in: target))
+        cacheDisplay(in: target, to: rep)
+        return Rendered(rep: rep, scale: CGFloat(rep.pixelsWide) / target.width)
+    }
+}
+
+extension NSButton {
+    /// Fires the button's action with `performClick`'s state transition, without its highlight delay.
+    @MainActor
+    func click() {
+        guard isEnabled else {
+            return
+        }
+        setNextState()
+        _ = sendAction(action, to: target)
+    }
+}
+
+extension NSView {
+    /// Auto Layout's `fittingSize.height` when constrained to `width`.
+    @MainActor
+    func fittingHeight(atWidth width: CGFloat) -> CGFloat {
+        translatesAutoresizingMaskIntoConstraints = false
+        let constraint = widthAnchor.constraint(equalToConstant: width)
+        constraint.isActive = true
+        defer {
+            constraint.isActive = false
+            translatesAutoresizingMaskIntoConstraints = true
+        }
+        layoutSubtreeIfNeeded()
+        return fittingSize.height
+    }
+}
+
+extension NSWindow {
+    @MainActor
+    func rectFromTop(_ rect: NSRect) -> NSRect {
+        NSRect(
+            x: rect.minX - frame.minX, y: frame.maxY - rect.maxY,
+            width: rect.width, height: rect.height)
+    }
+
+    @MainActor
+    func screenPoint(fromTop x: CGFloat, _ y: CGFloat) -> NSPoint {
+        NSPoint(x: frame.minX + x, y: frame.maxY - y)
+    }
+
+    @MainActor
+    func screenMouse(_ type: NSEvent.EventType, at point: NSPoint, settle: Bool = true) throws -> NSEvent {
+        if settle {
+            try settleEvents(in: self)
+        }
+        return try #require(
+            NSEvent.mouseEvent(
+                with: type, location: convertPoint(fromScreen: point), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    @MainActor
+    func screenClick(at point: NSPoint) async throws {
+        try await Presses.one {
+            sendEvent(try screenMouse(.leftMouseDown, at: point))
+            sendEvent(try screenMouse(.leftMouseUp, at: point, settle: false))
+        }
     }
 }

@@ -43,10 +43,9 @@ struct WindowChromeTests {
         defer { shared.text = "Akari" }
 
         shared.text = "testserver"
-        for _ in 0..<40 where window.title != "testserver" {
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        try await Task.sleep(for: .milliseconds(300))
+        try await eventually { window.title == "testserver" }
+        await quiet(for: .milliseconds(300))
+        window.contentView?.superview?.layoutSubtreeIfNeeded()
 
         #expect(window.title == "testserver")
         let shown = nativeTitles(in: window).map { "\(type(of: $0)) at \($0.frame)" }
@@ -58,10 +57,9 @@ struct WindowChromeTests {
         guard let content = window.contentView, let frame = content.superview else {
             return []
         }
-        func views(_ view: NSView) -> [NSView] {
-            [view] + view.subviews.flatMap(views)
-        }
-        return frame.subviews.filter { $0 !== content }.flatMap(views).filter { view in
+        return frame.subviews.filter { $0 !== content }
+            .flatMap { [$0] + descendantViews(NSView.self, in: $0) }
+            .filter { view in
             guard let field = view as? NSTextField, field.stringValue == window.title else {
                 return false
             }
@@ -72,14 +70,15 @@ struct WindowChromeTests {
 
     // SwiftUI styles its window once it shows, so wait until that's done.
     private func mainWindow() async throws -> NSWindow {
-        for _ in 0..<40 {
-            if let window = NSApp.windows.first(where: { $0.isVisible && $0.title == "Akari" }) {
-                try await Task.sleep(for: .milliseconds(200))
-                return window
-            }
-            try await Task.sleep(for: .milliseconds(50))
+        var found: NSWindow?
+        try await waitUntil("main window") {
+            found = NSApp.windows.first(where: {
+                $0.isVisible && $0.title == "Akari" && $0.styleMask.contains(.fullSizeContentView)
+                    && $0.titleVisibility == .hidden
+            })
+            return found != nil
         }
-        throw CancellationError()
+        return try #require(found)
     }
 }
 
@@ -93,6 +92,8 @@ nonisolated private final class EmptyAccount: Account, @unchecked Sendable {
     required init(unsafeFromHandle handle: UInt64) {
         fatalError("a fake has no Rust object")
     }
+
+    override func close() {}
 
     override func store() -> Store {
         EmptyStore()

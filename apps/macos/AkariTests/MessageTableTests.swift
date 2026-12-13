@@ -60,6 +60,7 @@ struct MessageTableTests {
     let notifications: NotificationCenter
     let controller: MessageTableController
     let window: NSWindow
+    private let windowLifetime: WindowLifetime
 
     init() {
         self.init(onScreen: MessageTableController.isOnScreen)
@@ -76,7 +77,9 @@ struct MessageTableTests {
             pointer: { [pointer] in pointer.location }, notifications: notifications,
             onScreen: onScreen)
         controller.liveScrollQuiet = Self.noQuietTime
+        controller.modifiers = { [] }
         window = TestWindow.make(size: NSSize(width: 600, height: 400), style: [.titled, .resizable])
+        windowLifetime = WindowLifetime(window)
         window.contentView = controller.scrollView
         window.layoutIfNeeded()
     }
@@ -104,16 +107,7 @@ struct MessageTableTests {
 
     // What Auto Layout gives the row's cell at the table's width, as automatic row heights do.
     func fittingHeight(ofRow row: Int) -> CGFloat {
-        let cell = controller.cell(forRow: row)
-        cell.translatesAutoresizingMaskIntoConstraints = false
-        let width = cell.widthAnchor.constraint(equalToConstant: table.tableColumns[0].width)
-        width.isActive = true
-        defer {
-            width.isActive = false
-            cell.translatesAutoresizingMaskIntoConstraints = true
-        }
-        cell.layoutSubtreeIfNeeded()
-        return cell.fittingSize.height
+        controller.cell(forRow: row).fittingHeight(atWidth: table.tableColumns[0].width)
     }
 
     func show(_ rows: [MessageListModel.Row]) {
@@ -350,8 +344,9 @@ struct MessageTableTests {
     }
 
     // Every third message formatted, as in a channel with a few code blocks and lists.
-    func formattedMix(_ count: Int) -> [MessageListModel.Row] {
+    static func formattedMix(_ count: Int) -> [MessageListModel.Row] {
         let contents = FormattedSamples.contents
+        let noon = berlinTime(2026, 10, 10, 12, 0)
         return (1...count).map { number in
             row(
                 UInt64(number), by: author(UInt64(2 + number % 2)), at: noon + Double(number) * 600,
@@ -363,14 +358,31 @@ struct MessageTableTests {
     // As SwiftUI makes a list for a channel the user returns to: filled, placed, then sized.
     // The counts put different rows at the top edge.
     @Test
-    func aListFilledBeforeItHasASizeLandsOnItsNewestMessage() throws {
+    static func aListFilledBeforeItHasASizeLandsOnItsNewestMessage() throws {
+        let all = formattedMix(70)
+        let window = TestWindow.make(size: NSSize(width: 725, height: 431))
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        let container = try #require(window.contentView)
+        let now = berlinTime(2026, 10, 12, 15, 0)
+        var built: [MessageId: MessageText.Built] = [:]
+        let build: MessageTableController.Build = { message, revealed, date, times in
+            if revealed.isEmpty, let cached = built[message.id] {
+                return cached
+            }
+            let result = MessageText.build(message, revealed: revealed, now: date, times: times)
+            if revealed.isEmpty {
+                built[message.id] = result
+            }
+            return result
+        }
         var missed: [Int: CGFloat] = [:]
         for count in 30...70 {
             let controller = MessageTableController(
-                calendar: { berlin }, now: { berlinTime(2026, 10, 12, 15, 0) }, pointer: { nil })
-            controller.show(MessageTableState(rows: formattedMix(count), reachedOldest: true))
-            let window = TestWindow.make(size: NSSize(width: 725, height: 431))
-            let container = try #require(window.contentView)
+                calendar: { berlin }, now: { now }, pointer: { nil }, build: build)
+            controller.show(MessageTableState(rows: Array(all.prefix(count)), reachedOldest: true))
             container.addSubview(controller.scrollView)
             controller.scrollView.frame = container.bounds
             window.layoutIfNeeded()
@@ -382,6 +394,7 @@ struct MessageTableTests {
             if newest > shown + 0.5 {
                 missed[count] = newest - shown
             }
+            controller.scrollView.removeFromSuperview()
         }
 
         #expect(missed.isEmpty, "\(missed.sorted { $0.key < $1.key })")
@@ -438,9 +451,7 @@ struct MessageTableTests {
     }
 
     func textFields(in view: NSView) -> [NSTextField] {
-        view.subviews.flatMap { subview in
-            (subview as? NSTextField).map { [$0] } ?? textFields(in: subview)
-        }
+        descendantViews(NSTextField.self, in: view)
     }
 
     // What a cell shows as text, labels and selectable text alike, in the order of its views.
@@ -567,6 +578,10 @@ struct MessageTableTests {
             tableView: table, calendar: { berlin }, now: { berlinTime(2026, 10, 10, 15, 0) },
             pointer: { pointer.location }, notifications: center)
         let window = TestWindow.make(size: NSSize(width: 600, height: 400))
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         window.contentView = controller.scrollView
         controller.scrollView.scrollerStyle = .overlay
         // Highlighted, so a box that changes shows.
@@ -608,7 +623,7 @@ struct MessageTableTests {
         center.post(name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
 
         #expect(redraws())
-        try await Task.sleep(for: .milliseconds(50))
+        try await eventually { hovered() }
         #expect(hovered())
     }
 
@@ -680,22 +695,13 @@ struct MessageTableTests {
 
     // A test's window never becomes key, and a window that isn't hands a first click to no text
     // view; this one says it is, so clicks reach views as the user's would.
-    final class KeyWindow: OutOfSightWindow {
-        override var isKeyWindow: Bool { true }
-        override var canBecomeKey: Bool { true }
-    }
+    typealias KeyWindow = KeyOutOfSightWindow
 
     // The list, moved into a window that takes clicks as a key window does.
     func keyWindow() -> NSWindow {
-        let key = TestWindow.hide(
-            KeyWindow(
-                contentRect: NSRect(origin: .zero, size: window.contentRect(forFrameRect: window.frame).size), styleMask: window.styleMask,
-                backing: .buffered, defer: false))
-        key.contentView = controller.scrollView
-        key.orderFront(nil)
-        key.layoutIfNeeded()
-        key.displayIfNeeded()
-        return key
+        TestWindow.key(
+            size: window.contentRect(forFrameRect: window.frame).size, style: window.styleMask,
+            content: controller.scrollView, display: true)
     }
 
     // A click, double click or drag as the window gets it: the release waits in the queue for
@@ -896,7 +902,7 @@ struct MessageTableTests {
         #expect(!line.isHiddenOrHasHiddenAncestor && line.shownName == "Ray")
         #expect(line.content.shownText.string == "the original message")
         #expect(textFields(in: line).isEmpty && messageTexts(in: line).isEmpty)
-        #expect(!MessageMenuAreaTests.views(NSView.self, in: line).contains { $0 is NSText })
+        #expect(!descendantViews(NSView.self, in: line).contains { $0 is NSText })
 
         for field in fields {
             #expect(!field.isSelectable, "\(field.stringValue)")
@@ -905,9 +911,7 @@ struct MessageTableTests {
     }
 
     func messageTexts(in view: NSView) -> [MessageTextView] {
-        view.subviews.flatMap { subview in
-            (subview as? MessageTextView).map { [$0] } ?? messageTexts(in: subview)
-        }
+        descendantViews(MessageTextView.self, in: view)
     }
 
     @Test
@@ -930,12 +934,13 @@ struct MessageTableTests {
     func inkMiddle(of view: NSView) throws -> CGFloat {
         let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsHigh) / view.bounds.height
+        let rendered = Rendered(rep: rep, scale: scale)
         let inked = (0..<rep.pixelsHigh).filter { y in
-            (0..<rep.pixelsWide).contains { x in (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 }
+            (0..<rep.pixelsWide).contains { x in (rendered.pixel(x, y)?.alphaComponent ?? 0) > 0.5 }
         }
         let first = try #require(inked.first)
         let last = try #require(inked.last)
-        let scale = CGFloat(rep.pixelsHigh) / view.bounds.height
         let fromTop = CGFloat(first + last + 1) / 2 / scale
         let y = view.isFlipped ? fromTop : view.bounds.height - fromTop
         return view.convert(NSPoint(x: 0, y: y), to: nil).y
@@ -1109,7 +1114,7 @@ struct MessageTableTests {
         #expect(clip.bounds.origin == bottom)
 
         // Its last notification, and a quiet time that passes.
-        controller.liveScrollQuiet = 0.05
+        controller.liveScrollQuiet = 0.01
         postLiveScroll(NSScrollView.didLiveScrollNotification)
         try await eventually {
             self.window.layoutIfNeeded()
@@ -1139,11 +1144,12 @@ struct MessageTableTests {
         tag.appearance = NSAppearance(named: appearance)
         let rep = try #require(tag.bitmapImageRepForCachingDisplay(in: tag.bounds))
         tag.cacheDisplay(in: tag.bounds, to: rep)
+        let rendered = Rendered(rep: rep, scale: CGFloat(rep.pixelsWide) / tag.bounds.width)
 
         // The text is white; the pill isn't, and an unrendered background is transparent.
         let glyphRows = (0..<rep.pixelsHigh).filter { y in
             (0..<rep.pixelsWide).contains { x in
-                guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else {
+                guard let color = rendered.pixel(x, y) else {
                     return false
                 }
                 let lightest = min(color.redComponent, color.greenComponent, color.blueComponent)
@@ -1561,16 +1567,14 @@ struct MessageTableTests {
         #expect(visible(failed).contains("Not sent."))
         #expect(!visible(try cell(of: 2)).contains("Not sent."))
         let buttons = buttons(in: failed)
-        try #require(buttons.first { $0.title == "Retry" }).performClick(nil)
-        try #require(buttons.first { $0.title == "Delete" }).performClick(nil)
+        try #require(buttons.first { $0.title == "Retry" }).click()
+        try #require(buttons.first { $0.title == "Delete" }).click()
         // The short list also asks for older messages; only the row's actions matter here.
         #expect(actions.calls.filter { !$0.hasPrefix("more") } == ["retry 3", "delete 3"])
     }
 
     func buttons(in view: NSView) -> [NSButton] {
-        view.subviews.flatMap { subview in
-            (subview as? NSButton).map { [$0] } ?? buttons(in: subview)
-        }.filter { !$0.isHiddenOrHasHiddenAncestor }
+        descendantViews(NSButton.self, in: view).filter { !$0.isHiddenOrHasHiddenAncestor }
     }
 
     @Test
@@ -1592,7 +1596,15 @@ struct MessageTableTests {
     }
 
     // 100 one-line messages, 101...200, two minutes apart on one day.
-    var page: [MessageListModel.Row] { messages(100, from: 101) }
+    private static let cachedPage: [MessageListModel.Row] = {
+        let noon = berlinTime(2026, 10, 10, 12, 0)
+        return (0..<100).map { index in
+            let raw = 101 + UInt64(index)
+            return row(raw, by: author(raw % 3 == 0 ? 2 : 1), at: noon + Double(raw) * 120)
+        }
+    }()
+
+    var page: [MessageListModel.Row] { Self.cachedPage }
 
     func heights(_ raws: ClosedRange<UInt64>) -> CGFloat {
         raws.reduce(0) { $0 + table.rect(ofRow: index(of: $1)).height }
@@ -1701,6 +1713,10 @@ struct MessageTableTests {
             calendar: { berlin }, now: { berlinTime(2026, 10, 10, 15, 0) }, pointer: { nil })
         controller.liveScrollQuiet = Self.noQuietTime
         let window = TestWindow.make(size: NSSize(width: 1000, height: 900), style: [.titled, .resizable])
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         window.contentView = controller.scrollView
         window.layoutIfNeeded()
         let clip = controller.scrollView.contentView
@@ -2061,7 +2077,7 @@ struct MessageTableTests {
         #expect(actions.calls.isEmpty)
         let edge = try cell(at: 0)
         #expect(textFields(in: edge).contains { $0.stringValue == "Couldn't load older messages." })
-        try #require(buttons(in: edge).first { $0.title == "Try again" }).performClick(nil)
+        try #require(buttons(in: edge).first { $0.title == "Try again" }).click()
         #expect(actions.calls == ["more older"])
     }
 
@@ -2418,11 +2434,12 @@ struct MessageTableTests {
         let past = bottomClip.originRange.lowerBound - 40
         clip.scroll(to: NSPoint(x: 0, y: past))
         controller.scrollView.reflectScrolledClipView(clip)
-        controller.liveScrollQuiet = 0.05
+        controller.liveScrollQuiet = 0.015
         postLiveScroll(NSScrollView.willStartLiveScrollNotification)
         postLiveScroll(NSScrollView.didLiveScrollNotification)
 
-        try await Task.sleep(for: .seconds(0.9))
+        // The list looks again every quiet + 50 ms; four of those pass with the finger resting.
+        try await Task.sleep(for: .milliseconds(300))
         window.layoutIfNeeded()
 
         #expect(clip.bounds.minY == past)
@@ -2650,7 +2667,7 @@ struct MessageTableTests {
             textFields(in: placeholders).contains {
                 $0.stringValue == "Couldn't load messages." && !$0.isHiddenOrHasHiddenAncestor
             })
-        try #require(buttons(in: placeholders).first { $0.title == "Try again" }).performClick(nil)
+        try #require(buttons(in: placeholders).first { $0.title == "Try again" }).click()
 
         #expect(actions.calls == ["latest"])
     }

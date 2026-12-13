@@ -314,7 +314,7 @@ struct ReactionListTests {
         #expect(!thumbs.isEnabled)
 
         list.actions.calls = []
-        thumbs.performClick(nil)
+        thumbs.click()
         #expect(!list.actions.calls.contains { $0.hasPrefix("toggle") })
     }
 
@@ -335,7 +335,7 @@ struct ReactionListTests {
         list.show(rows(reactions(pill("👍", 2), pill("🎉", mine: true))))
         list.actions.calls = []
 
-        try pills(2).pills[1].performClick(nil)
+        try pills(2).pills[1].click()
 
         #expect(list.actions.calls == ["toggle :tada: on 2 from inlineButton"])
     }
@@ -346,7 +346,7 @@ struct ReactionListTests {
         let changed = reactions(pill("👍", 3, mine: true))
         list.show(rows(changed))
 
-        try pills(2).pills[0].performClick(nil)
+        try pills(2).pills[0].click()
 
         #expect(list.actions.performed.last?.reactions == changed)
     }
@@ -357,7 +357,7 @@ struct ReactionListTests {
         var menus = 0
         list.controller.popUp = { _, _, _ in menus += 1 }
 
-        try pills(2).add.performClick(nil)
+        try pills(2).add.click()
 
         #expect(list.actions.calls.contains("picker for 2 from inlineButton"))
         #expect(list.controller.emojiPicker.windows.panel == nil)
@@ -471,7 +471,10 @@ struct ReactionListTests {
         #expect(!row.pills[0].isRolling, "not in a window that isn't key")
 
         let key = list.keyWindow()
-        defer { key.orderOut(nil) }
+        defer {
+            key.contentView = nil
+            key.close()
+        }
         list.controller.reducesMotion = { true }
         list.show(rows(reactions(pill("👍", 3), pill("🎉", 2), pill("👀", 1))))
         #expect(row.pills[1].countText == "2")
@@ -488,7 +491,10 @@ struct ReactionListTests {
         list.controller.reducesMotion = { false }
         list.show([row(1, by: ray, at: list.noon), join.reacting(reactions(pill("👋", 4)))])
         let key = list.keyWindow()
-        defer { key.orderOut(nil) }
+        defer {
+            key.contentView = nil
+            key.close()
+        }
         let wave = try #require((try list.cell(of: 5) as? NoticeCell)?.reactions?.pills.first)
 
         list.show([row(1, by: ray, at: list.noon), join.reacting(reactions(pill("👋", 5)))])
@@ -508,7 +514,7 @@ struct ReactionListTests {
 
         _ = row.tooltip(try #require(row.pills[0].pill))
         #expect(list.actions.handed["tooltip"]?.reactions == changed)
-        row.add.performClick(nil)
+        row.add.click()
         #expect(list.actions.handed["picker"]?.reactions == changed)
     }
 
@@ -535,7 +541,7 @@ struct ReactionListTests {
         #expect((try list.cell(of: 5) as? NoticeCell)?.reactions === shown, "changed in place")
         list.actions.calls = []
 
-        shown.add.performClick(nil)
+        shown.add.click()
 
         #expect(list.actions.calls == ["picker for 5 from inlineButton"])
         #expect(list.actions.handed["picker"]?.reactions == changed)
@@ -575,7 +581,7 @@ struct ReactionListTests {
         #expect(shown.pills.map(\.countText) == ["4"])
         #expect(cell.convert(shown.pills[0].bounds, from: shown.pills[0]).minX == 72)
         list.actions.calls = []
-        shown.pills[0].performClick(nil)
+        shown.pills[0].click()
         #expect(list.actions.calls == ["toggle :wave: on 5 from inlineButton"])
 
         list.show([row(1, by: ray, at: list.noon), join])
@@ -910,7 +916,7 @@ struct ReactionBarTests {
         try list.hover(2)
         list.actions.calls = []
 
-        list.bar.quickButtons[1].performClick(nil)
+        list.bar.quickButtons[1].click()
 
         #expect(list.actions.calls == ["react :laughing: on 2 from hoverBar"])
     }
@@ -1255,14 +1261,9 @@ final class ReactionMenuActions: MessageListActions {
 extension BarList {
     // The list moved into a window that says it is key, as the user's is.
     func keyWindow() -> NSWindow {
-        let key = TestWindow.hide(
-            MessageTableTests.KeyWindow(
-                contentRect: NSRect(origin: .zero, size: NSSize(width: 600, height: 400)),
-                styleMask: [.titled, .resizable], backing: .buffered, defer: false))
-        key.contentView = controller.scrollView
-        key.orderFront(nil)
-        key.layoutIfNeeded()
-        return key
+        TestWindow.key(
+            size: NSSize(width: 600, height: 400), style: [.titled, .resizable],
+            content: controller.scrollView)
     }
 }
 

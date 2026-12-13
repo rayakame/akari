@@ -139,11 +139,16 @@ struct ReplyRenders {
             let account = FormattedAccount(contents: ["test"], thread: true)
             account.formattedStore.answerable.withLock { $0 = toggle }
             let session = SessionScreenTests().formattedSession(account)
+            defer { session.close() }
             let composer = try #require(session.messages).composer
             if toggle {
                 composer.startReply(to: try #require(session.messages?.rows.last), shift: !mention)
             }
             let window = ScaledWindow.make(scale: 2)
+            defer {
+                window.contentView = nil
+                window.close()
+            }
             window.appearance = NSAppearance(named: name)
             window.setContentSize(NSSize(width: 600, height: 120))
             let content =
@@ -164,7 +169,7 @@ struct ReplyRenders {
                     .background(Color(nsColor: Palette.chat)))
             window.contentView = host
             host.layoutSubtreeIfNeeded()
-            let bar = try #require(SessionScreenTests().views(ReplyBarView.self, in: host).first)
+            let bar = try #require(descendantViews(ReplyBarView.self, in: host).first)
             bar.layoutSubtreeIfNeeded()
             try write(
                 host, file, theme: theme,
@@ -180,6 +185,10 @@ struct ReplyRenders {
         let theme = name == .darkAqua ? "dark" : "light"
         let kind = try #require(JumpBar.kind(atPresent: false, isStale: true, hasRows: true, fromReply: true))
         let window = ScaledWindow.make(scale: 2)
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         window.appearance = NSAppearance(named: name)
         window.setContentSize(NSSize(width: 600, height: 50))
         let host = NSHostingView(

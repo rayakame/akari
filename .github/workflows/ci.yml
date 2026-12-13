@@ -19,7 +19,7 @@ jobs:
   fmt:
     name: rustfmt
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -58,12 +58,18 @@ jobs:
           markdown=false
           while IFS= read -r file; do
             case "$file" in
+              crates/akari-markdown/tests/corpus/*) markdown=true ;;
+              crates/akari-markdown/*.md | crates/akari-markdown/src/tests/*) ;;
               crates/akari-markdown/*) markdown=true ;;
             esac
             case "$file" in
               "" | *.md | docs/* | LICENSE | deny.toml | codecov.yml | renovate.json | .coderabbit.yaml \
-                | .config/nextest.toml | apps/android/* | apps/ios/* | apps/linux/* \
-                | crates/akari-cli/* | crates/akari-markdown/fuzz/* | crates/*/tests/* | crates/*/tests.rs) ;;
+                | .config/nextest.toml | clippy.toml | rustfmt.toml | .gitignore \
+                | apps/android/* | apps/ios/* | apps/linux/* \
+                | crates/akari-cli/* | crates/akari-markdown/fuzz/* | crates/*/examples/* \
+                | crates/*/tests/* | crates/*/tests.rs | crates/*/proptests.rs \
+                | crates/akari-core/src/gateway/connection/fake.rs \
+                | crates/akari-core/src/gateway/settings_proto/encode.rs) ;;
               *) apple=true ;;
             esac
           done <<<"$changed"
@@ -157,12 +163,6 @@ jobs:
         run: |
           xcodebuild -version && swift --version
           echo "version=$(xcodebuild -version | tr -cs '[:alnum:].' '-')" >> "$GITHUB_OUTPUT"
-      # The icon files come from assets/app-icon.svg; a change to it brings them along.
-      - name: Icon files match the master
-        run: |
-          swift apps/macos/make-icons.swift
-          git status --porcelain -- apps/macos/Akari
-          test -z "$(git status --porcelain -- apps/macos/Akari)"
       # The XCFramework and its bindings follow from the crates akari-ffi builds, the lockfile, the
       # toolchain and Xcode. main builds both architectures; a pull request builds this runner's
       # alone, or takes main's.
@@ -173,9 +173,9 @@ jobs:
           path: |
             apps/apple/AkariKit/Frameworks/akari_ffiFFI.xcframework
             apps/apple/AkariKit/Sources/AkariFFI/Generated
-          key: xcframework-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'apps/apple/build-ffi.sh', 'crates/akari-core/**', 'crates/akari-markdown/**', 'crates/akari-ffi/**', 'crates/akari-bindgen/**', '!crates/akari-markdown/fuzz/**', '!crates/*/tests/**', '!crates/*/src/**/tests/**', '!crates/*/src/**/tests.rs', '!**/*.md') }}-${{ github.event_name == 'push' && 'universal' || 'host' }}
+          key: xcframework-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'apps/apple/build-ffi.sh', 'crates/akari-core/**', 'crates/akari-markdown/**', 'crates/akari-ffi/**', 'crates/akari-bindgen/**', '!crates/akari-markdown/fuzz/**', '!crates/*/tests/**', '!crates/*/src/**/tests/**', '!crates/*/src/**/tests.rs', '!crates/*/src/**/proptests.rs', '!crates/akari-core/src/gateway/connection/fake.rs', '!crates/akari-core/src/gateway/settings_proto/encode.rs', '!crates/*/examples/**', '!**/*.md') }}-${{ github.event_name == 'push' && 'universal' || 'host' }}
           restore-keys: |
-            xcframework-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'apps/apple/build-ffi.sh', 'crates/akari-core/**', 'crates/akari-markdown/**', 'crates/akari-ffi/**', 'crates/akari-bindgen/**', '!crates/akari-markdown/fuzz/**', '!crates/*/tests/**', '!crates/*/src/**/tests/**', '!crates/*/src/**/tests.rs', '!**/*.md') }}-
+            xcframework-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'apps/apple/build-ffi.sh', 'crates/akari-core/**', 'crates/akari-markdown/**', 'crates/akari-ffi/**', 'crates/akari-bindgen/**', '!crates/akari-markdown/fuzz/**', '!crates/*/tests/**', '!crates/*/src/**/tests/**', '!crates/*/src/**/tests.rs', '!crates/*/src/**/proptests.rs', '!crates/akari-core/src/gateway/connection/fake.rs', '!crates/akari-core/src/gateway/settings_proto/encode.rs', '!crates/*/examples/**', '!**/*.md') }}-
       - if: steps.restore.outputs.cache-matched-key == ''
         run: rustup toolchain install --no-self-update
       - if: steps.restore.outputs.cache-matched-key == ''
@@ -209,9 +209,20 @@ jobs:
       - name: AkariKit tests
         id: akarikit
         if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
+        timeout-minutes: 15
         run: |
           mkdir -p "$RUNNER_TEMP/akarikit"
-          swift test --package-path apps/apple/AkariKit --enable-code-coverage --xunit-output "$RUNNER_TEMP/akarikit/junit.xml"
+          rc=0
+          swift test --package-path apps/apple/AkariKit --disable-index-store --enable-code-coverage --xunit-output "$RUNNER_TEMP/akarikit/junit.xml" || rc=$?
+          if [ -s "$RUNNER_TEMP/akarikit/junit-swift-testing.xml" ]; then
+            echo "junit=true" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" = 0 ]; then
+            echo "::error::swift test wrote no junit-swift-testing.xml"
+            exit 1
+          else
+            echo "::warning::swift test wrote no junit-swift-testing.xml"
+          fi
+          exit "$rc"
       # SwiftPM exports coverage only when every test passed, and its paths differ between versions.
       - name: AkariKit coverage
         if: ${{ !cancelled() && steps.akarikit.outcome == 'success' }}
@@ -233,7 +244,7 @@ jobs:
           name: akarikit
       # All of AkariKit's tests use Swift Testing, whose results go to the "-swift-testing" file.
       - name: AkariKit test results to Codecov
-        if: ${{ !cancelled() && steps.akarikit.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.akarikit.outputs.junit == 'true' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -246,7 +257,7 @@ jobs:
       - name: Install XcodeGen 2.46.0
         if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
+          curl -fsSL --retry 3 --connect-timeout 10 --max-time 60 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
           echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
@@ -278,6 +289,7 @@ jobs:
           -resultBundlePath "$RUNNER_TEMP/macos.xcresult"
           -test-timeouts-enabled YES -default-test-execution-time-allowance 60
           -maximum-test-execution-time-allowance 120
+          COMPILER_INDEX_STORE_ENABLE=NO
         timeout-minutes: 20
         env:
           TEST_RUNNER_AKARI_SCREEN_TESTS: "1"
@@ -308,9 +320,19 @@ jobs:
       - name: macOS app test results as JUnit
         id: app_junit
         if: ${{ !cancelled() && steps.app.outcome != 'skipped' }}
-        run: python3 .github/scripts/xcresult-junit.py "$RUNNER_TEMP/macos.xcresult" "$RUNNER_TEMP/macos-junit.xml"
+        # Results that can't be read fail the run when the tests passed; after a failure they may be missing.
+        run: |
+          if python3 .github/scripts/xcresult-junit.py "$RUNNER_TEMP/macos.xcresult" "$RUNNER_TEMP/macos-junit.xml"; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          elif [ "$APP" = success ]; then
+            exit 1
+          else
+            echo "::warning::no test results in the macOS result bundle"
+          fi
+        env:
+          APP: ${{ steps.app.outcome }}
       - name: macOS app test results to Codecov
-        if: ${{ !cancelled() && steps.app_junit.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.app_junit.outputs.ready == 'true' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -319,6 +341,13 @@ jobs:
           disable_search: true
           flags: macos
           name: macos
+      # The icon files come from assets/app-icon.svg; a change to it brings them along.
+      - name: Icon files match the master
+        if: ${{ !cancelled() }}
+        run: |
+          swift apps/macos/make-icons.swift
+          git status --porcelain -- apps/macos/Akari
+          test -z "$(git status --porcelain -- apps/macos/Akari)"
 
   fuzz:
     name: fuzz akari-markdown
@@ -343,16 +372,18 @@ jobs:
           tool: cargo-fuzz@0.13.2
       # Two minutes per target, seeded with the corpus files, with debug assertions and overflow checks.
       - name: Fuzz parse
+        timeout-minutes: 10
         working-directory: crates/akari-markdown/fuzz
         run: >-
           cargo fuzz run parse -O -a --target "$FUZZ_TARGET" corpus/parse ../tests/corpus
-          -- -max_total_time=120 -max_len=8192
+          -- -max_total_time=120 -timeout=10 -max_len=8192
       - name: Fuzz source_range
         if: ${{ !cancelled() }}
+        timeout-minutes: 10
         working-directory: crates/akari-markdown/fuzz
         run: >-
           cargo fuzz run source_range -O -a --target "$FUZZ_TARGET" corpus/source_range ../tests/corpus
-          -- -max_total_time=120 -max_len=8192
+          -- -max_total_time=120 -timeout=10 -max_len=8192
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -363,7 +394,7 @@ jobs:
   deny:
     name: cargo-deny bans
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

@@ -32,7 +32,7 @@ final class MessageAvatarTests {
 
     func avatar(of raw: UInt64) throws -> ImageLayerView {
         let cell = try #require(try list.cell(of: raw) as? MessageCell)
-        return try #require(MessageMenuAreaTests.views(ImageLayerView.self, in: cell).first)
+        return try #require(descendantViews(ImageLayerView.self, in: cell).first)
     }
 
     func text(of raw: UInt64) throws -> MessageTextView {
@@ -106,20 +106,20 @@ final class MessageAvatarTests {
                 let cell = list.table.view(atColumn: 0, row: index, makeIfNecessary: false)
                     as? MessageCell, cell.showsHeader,
                 case .message(let row, _) = list.controller.timeline.items[index],
-                let view = MessageMenuAreaTests.views(ImageLayerView.self, in: cell).first
+                let view = descendantViews(ImageLayerView.self, in: cell).first
             else { return nil }
             return (row.message.author.id.rawValue, view)
         }
     }
 
-    /// Scrolls up by 250 points and lets the loads land; false at the top.
+    /// Scrolls up by 250 points and lets layout run; false at the top.
     func scrollUp() async throws -> Bool {
         let clip = list.clip
         let y = max(0, clip.bounds.minY - 250)
         clip.scroll(to: NSPoint(x: 0, y: y))
         list.controller.scrollView.reflectScrolledClipView(clip)
         list.window.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(60))
+        await Task.yield()
         list.window.layoutIfNeeded()
         return y > 0
     }
@@ -136,7 +136,7 @@ final class MessageAvatarTests {
         let followUp = try avatar(of: 2)
         #expect(followUp.isHidden)
         #expect(followUp.content == nil)
-        try await Task.sleep(for: .milliseconds(50))
+        await quiet(for: .milliseconds(50))
         let wanted = ImageKey.avatar(2, animated: true)
         #expect(source.requests.withLock { $0.filter { $0.key == wanted } }.count == 1)
     }
@@ -158,13 +158,8 @@ final class MessageAvatarTests {
             let shown = headerAvatars()
             checked += shown.count
             // Each gets 2 s to land, as a busy machine may need; one that never asked never does.
-            var waiting = shown.filter { $0.view.imageLayer.contents == nil }
-            let deadline = ContinuousClock.now + .seconds(2)
-            while !waiting.isEmpty, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-                waiting = waiting.filter { $0.view.imageLayer.contents == nil }
-            }
-            missing.formUnion(waiting.map(\.raw))
+            await settle(for: .seconds(2)) { shown.allSatisfy { $0.view.imageLayer.contents != nil } }
+            missing.formUnion(shown.filter { $0.view.imageLayer.contents == nil }.map(\.raw))
             if !more {
                 break
             }
@@ -196,12 +191,7 @@ final class MessageAvatarTests {
             let more = try await scrollUp()
             // Each failing avatar gets 2 s to fail; one that never asks never does.
             let failing = headerAvatars().filter { $0.raw % 2 == 1 }
-            var pending = failing.filter { !$0.view.failed }
-            let deadline = ContinuousClock.now + .seconds(2)
-            while !pending.isEmpty, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-                pending = pending.filter { !$0.view.failed }
-            }
+            await settle(for: .seconds(2)) { failing.allSatisfy(\.view.failed) }
             for (raw, view) in failing {
                 #expect(view.failed, "avatar \(raw) never failed")
                 if view.failed {

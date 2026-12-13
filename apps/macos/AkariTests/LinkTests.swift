@@ -135,7 +135,10 @@ struct LinkTests {
     func theDialogEndsWhenDismissed() async throws {
         let window = TestWindow.make(size: NSSize(width: 400, height: 300))
         window.orderFrontRegardless()
-        defer { window.orderOut(nil) }
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         var answers: [LinkFollower.Answer] = []
         let dismiss = LinkConfirmation.ask(
             try #require(URL(string: "https://example.com/a")), in: window
@@ -143,9 +146,7 @@ struct LinkTests {
         #expect(window.attachedSheet != nil)
 
         dismiss()
-        for _ in 0..<50 where answers.isEmpty || window.attachedSheet != nil {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { !answers.isEmpty && window.attachedSheet == nil }
 
         #expect(answers.map(\.open) == [false])
         #expect(window.attachedSheet == nil)

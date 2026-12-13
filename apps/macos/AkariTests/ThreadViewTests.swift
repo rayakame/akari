@@ -320,9 +320,9 @@ struct LockedBannerTests {
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screen.shownWindow(host)
         window.appearance = NSAppearance(named: .darkAqua)
-        defer { window.orderOut(nil) }
+        defer { screen.close(window, session) }
         host.layoutSubtreeIfNeeded()
-        let table = try #require(screen.views(MessageTableView.self, in: host).first)
+        let table = try #require(descendantViews(MessageTableView.self, in: host).first)
         let list = try #require(table.enclosingScrollView)
         let area = list.convert(list.bounds, to: host)
         let rep = try renderedAt2x(host)
@@ -335,7 +335,7 @@ struct LockedBannerTests {
             card = Palette.card.usingColorSpace(.sRGB)
         }
         #expect(same(rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), card))
-        let composer = try #require(screen.views(ComposerTextView.self, in: host).first)
+        let composer = try #require(descendantViews(ComposerTextView.self, in: host).first)
         #expect(!composer.isEditable)
         let controller = try #require(table.delegate as? MessageTableController)
         #expect(controller.state.startRoom == LockedBanner.room)

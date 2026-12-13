@@ -3,7 +3,6 @@
 mod support;
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use akari_core::media::{ImageKey, ImageRequest};
 use akari_core::model::Snowflake;
@@ -20,9 +19,7 @@ const ATTACHMENT: u64 = 400_000_000_000_000_079;
 const TOKEN: &str = "media-log-test-token.secret";
 
 fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() as i64)
+    support::now_secs()
 }
 
 // A PNG header of 1024 × 576.
@@ -37,7 +34,7 @@ fn png() -> Vec<u8> {
 #[tokio::test]
 async fn image_logs_name_keys_never_links_or_signatures() {
     let logs = Logs::capture();
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     let file = format!("/attachments/{CHANNEL}/{ATTACHMENT}/secret-file-name.png");
     let stale = now() + 60;
     let fresh = now() + 86_400;
@@ -48,22 +45,14 @@ async fn image_logs_name_keys_never_links_or_signatures() {
             ex - 86_400
         )
     };
-    let page = json!([{
-        "id": MESSAGE.to_string(),
-        "type": 0,
-        "content": "",
-        "channel_id": CHANNEL.to_string(),
-        "author": {"id": "4243", "username": "mira", "global_name": null,
-                   "avatar": null, "discriminator": "0", "public_flags": 0},
-        "attachments": [{
-            "id": ATTACHMENT.to_string(), "filename": "secret-file-name.png", "size": 2000,
-            "url": link(stale), "proxy_url": link(stale), "width": 1920, "height": 1080
-        }],
-        "embeds": [], "mentions": [], "mention_roles": [],
-        "pinned": false, "mention_everyone": false, "tts": false,
-        "timestamp": "2026-10-11T12:00:00.000000+00:00", "edited_timestamp": null,
-        "flags": 0, "components": []
+    let mut message = support::message_json(MESSAGE, CHANNEL, "");
+    message["author"] = json!({"id": "4243", "username": "mira", "global_name": null,
+                               "avatar": null, "discriminator": "0", "public_flags": 0});
+    message["attachments"] = json!([{
+        "id": ATTACHMENT.to_string(), "filename": "secret-file-name.png", "size": 2000,
+        "url": link(stale), "proxy_url": link(stale), "width": 1920, "height": 1080
     }]);
+    let page = json!([message]);
     Mock::given(path(format!("/api/v9/channels/{CHANNEL}/messages")))
         .respond_with(ResponseTemplate::new(200).set_body_json(page))
         .mount(&server)
@@ -89,8 +78,7 @@ async fn image_logs_name_keys_never_links_or_signatures() {
         )
         .mount(&server)
         .await;
-    let directory = std::env::temp_dir().join(format!("akari-media-logs-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
+    let directory = support::TempDir::new("media-logs");
     let endpoints = Endpoints {
         gateway: "ws://127.0.0.1:9/".to_owned(),
         api: format!("{}/api/v9/", server.uri()),
@@ -102,7 +90,7 @@ async fn image_logs_name_keys_never_links_or_signatures() {
     let client =
         DiscordClient::with_endpoints(support::properties(), Arc::new(support::NoStore), endpoints)
             .unwrap_or_else(|err| panic!("client setup failed: {err}"))
-            .with_image_cache(directory.clone());
+            .with_image_cache(directory.path().to_path_buf());
     let account = client
         .account(Token::new(TOKEN.to_owned()), Snowflake::new(1))
         .unwrap_or_else(|err| panic!("{err}"));
@@ -126,7 +114,6 @@ async fn image_logs_name_keys_never_links_or_signatures() {
         })
         .await;
     account.close();
-    let _ = std::fs::remove_dir_all(&directory);
 
     assert!(image.is_ok(), "{image:?}");
     let text = logs.text();

@@ -345,17 +345,14 @@ fn the_line_text_keeps_every_offset() {
 
 #[test]
 fn every_corpus_input_is_one_line() {
-    use super::corpus::{cases, corpus_dir, files};
     let mut count = 0;
-    for (file, text) in files(&corpus_dir()) {
-        for case in cases(&file, &text) {
-            assert!(
-                !line(&case.input).contains(['\n', '\r']),
-                "{file} / {}",
-                case.name
-            );
-            count += 1;
-        }
+    for (file, case) in super::corpus::all_cases() {
+        assert!(
+            !line(&case.input).contains(['\n', '\r']),
+            "{file} / {}",
+            case.name
+        );
+        count += 1;
     }
     assert!(count > 100, "{count}");
 }
@@ -378,25 +375,12 @@ fn ansi_fenced_block_with_trailing_blank_piece_keeps_non_blank_code() {
 }
 
 fn ansi_and_fences() -> impl Strategy<Value = String> {
-    let token = prop_oneof![
-        4 => Just("```".to_owned()),
-        3 => Just("ansi".to_owned()),
-        4 => Just("\x1b[".to_owned()),
-        2 => Just("\x1b".to_owned()),
-        3 => Just("m".to_owned()),
-        2 => Just(";".to_owned()),
-        2 => Just(":".to_owned()),
-        3 => Just("0".to_owned()),
-        3 => Just("31".to_owned()),
-        3 => Just("\n".to_owned()),
-        2 => Just("\r".to_owned()),
-        3 => Just(" ".to_owned()),
-        2 => Just("`".to_owned()),
-        2 => Just("é".to_owned()),
-        2 => Just("😀".to_owned()),
-        2 => Just("a".to_owned()),
+    const TOKENS: &[&str] = &[
+        "```", "```", "```", "```", "ansi", "ansi", "ansi", "\x1b[", "\x1b[", "\x1b[", "\x1b[",
+        "\x1b", "\x1b", "m", "m", "m", ";", ";", ":", ":", "0", "0", "0", "31", "31", "31", "\n",
+        "\n", "\n", "\r", "\r", " ", " ", " ", "`", "`", "é", "é", "😀", "😀", "a", "a",
     ];
-    proptest::collection::vec(token, 0..80).prop_map(|parts| parts.concat())
+    proptest::collection::vec(prop::sample::select(TOKENS), 0..80).prop_map(|parts| parts.concat())
 }
 
 fn check_reply_invariants(source: &str) -> Result<(), TestCaseError> {
@@ -432,7 +416,11 @@ fn check_reply_invariants(source: &str) -> Result<(), TestCaseError> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(ProptestConfig {
+        cases: 512,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
 
     #[test]
     fn any_content_is_at_most_one_plain_line(source in super::properties::markdown()) {

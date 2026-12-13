@@ -13,7 +13,8 @@ nonisolated final class ReactionsStore: Store, @unchecked Sendable {
         /// What a search for each text finds.
         var found: [String: [PickerEmoji]] = [:]
         var tone = SkinTone.default
-        var quick = ["💯", "😆", "💖"].map(pickerEmoji)
+        nonisolated static let defaultQuick = ["💯", "😆", "💖"].map(pickerEmoji)
+        var quick = Self.defaultQuick
     }
 
     let reacted = OSAllocatedUnfairLock<[Reaction]>(initialState: [])
@@ -109,6 +110,7 @@ nonisolated final class ReactionsAccount: Account, @unchecked Sendable {
     override func requestImage(request: ImageRequest) -> PendingImage { UnavailableImage() }
     override func setReading(channelIds: [ChannelId]) {}
     override func setOpenChannels(channelIds: [ChannelId]) {}
+    override func close() {}
 
     override func reactors(
         channelId: ChannelId, messageId: MessageId, emoji: ReactionEmoji, kind: ReactionKind,
@@ -165,13 +167,18 @@ nonisolated func person(_ raw: UInt64, _ name: String, _ username: String) -> Us
         bot: false, system: false, avatar: .defaultAvatar(index: UInt8(raw % 6)))
 }
 
-nonisolated private let catalog = unicodeEmoji(newest: newestEmojiVersion()).flatMap(\.emojis)
+nonisolated private let catalogByEmoji: [String: PickerEmoji] = Dictionary(
+    unicodeEmoji(newest: newestEmojiVersion())
+        .flatMap(\.emojis)
+        .map { ($0.emoji, PickerEmoji.unicode(emoji: $0)) },
+    uniquingKeysWith: { first, _ in first }
+)
 
 /// A Unicode emoji as the core's picker reads give it.
 nonisolated func pickerEmoji(_ emoji: String) -> PickerEmoji {
-    .unicode(
-        emoji: catalog.first { $0.emoji == emoji }
-            ?? UnicodeEmoji(
+    catalogByEmoji[emoji]
+        ?? .unicode(
+            emoji: UnicodeEmoji(
                 emoji: emoji, name: emoji, shortcodes: [], cldrName: emoji, group: .symbols,
                 skinTones: [], version: EmojiVersion(major: 6, minor: 0)))
 }

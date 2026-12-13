@@ -11,11 +11,14 @@ import Testing
 @MainActor @Suite(.timeLimit(.minutes(1)))
 final class PreviewLineTests {
     let images = TestImages()
-    let window = TestWindow.make(size: NSSize(width: 400, height: 100))
+    let window: NSWindow
+    private let windowLifetime: WindowLifetime
     let now = berlinTime(2026, 10, 10, 15, 0)
     let times = TimestampText(locale: .current, timeZone: .current, calendar: .current)
 
     init() {
+        window = TestWindow.make(size: NSSize(width: 400, height: 100))
+        windowLifetime = WindowLifetime(window)
         window.appearance = NSAppearance(named: .darkAqua)
     }
 
@@ -389,20 +392,21 @@ final class PreviewLineTests {
                 return line.emojiViews.first?.hasImage == true
             }
         }
-        windows.append(scaled)
+        windows.append(WindowLifetime(scaled))
         return (host, line)
     }
 
-    private var windows: [NSWindow] = []
+    private var windows: [WindowLifetime] = []
 
     // The rows (points from the top) of bright, opaque ink in `host` between two columns.
     func ink(_ host: NSView, x0: CGFloat, x1: CGFloat) throws -> (top: CGFloat, bottom: CGFloat) {
         let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: rep)
         let scale = CGFloat(rep.pixelsWide) / host.bounds.width
+        let rendered = Rendered(rep: rep, scale: scale)
         let rows = (0..<rep.pixelsHigh).filter { row in
             (Int(x0 * scale)..<Int(x1 * scale)).contains { column in
-                guard let color = rep.colorAt(x: column, y: row)?.usingColorSpace(.sRGB) else {
+                guard let color = rendered.pixel(column, row) else {
                     return false
                 }
                 return color.alphaComponent > 0.5 && color.brightnessComponent > 0.6

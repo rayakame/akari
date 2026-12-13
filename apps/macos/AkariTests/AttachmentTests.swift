@@ -79,15 +79,20 @@ final class RecordingMediaActions: MessageListActions {
 final class AttachmentTests {
     let images = TestImages()
     // Prefetching waits for a window on screen; the test's never is.
-    let list = MessageTableTests(onScreen: { _ in true })
-    let actions = RecordingMediaActions()
-
-    init() {
-        list.controller.actions = actions
+    private var _list: MessageTableTests?
+    var list: MessageTableTests {
+        if let _list {
+            return _list
+        }
+        let made = MessageTableTests(onScreen: { _ in true })
+        made.controller.actions = actions
         // Wide enough for Discord's 550: the text column is the window less 72 and 16.
-        list.window.setContentSize(NSSize(width: 900, height: 700))
-        list.window.layoutIfNeeded()
+        made.window.setContentSize(NSSize(width: 900, height: 700))
+        made.window.layoutIfNeeded()
+        _list = made
+        return made
     }
+    let actions = RecordingMediaActions()
 
     func show(
         _ files: [AkariFFI.Attachment], content: String = "hi", cache: ImageCache,
@@ -263,6 +268,10 @@ final class AttachmentTests {
         let slow = FakeImageSource.serving(url, pixels: 128, gate: gate)
         let view = ImageLayerView()
         let window = ScaledWindow.make(scale: 2)
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         window.contentView?.addSubview(view)
         view.frame = NSRect(x: 0, y: 0, width: 32, height: 32)
         view.fadesIn = true
@@ -314,7 +323,9 @@ final class AttachmentTests {
     // Discord's spinner after 2 s of loading, top right, 4 in.
     @Test
     func aSlowLoadShowsTheSpinnerAfterTwoSeconds() async throws {
-        show([media(5)], cache: ImageCache(source: FakeImageSource.stalling()))
+        let loaded = Gate()
+        let source = FakeImageSource.serving(try images.png("a", pixels: 640), pixels: 640, gate: loaded)
+        show([media(5)], cache: ImageCache(source: source))
         let tile = try #require(try tiles().first)
         try await Task.sleep(for: .seconds(1.5))
         #expect(!tile.spinnerShown)
@@ -322,6 +333,23 @@ final class AttachmentTests {
         try await eventually { tile.spinnerShown }
 
         #expect(tile.spinnerFrame == NSRect(x: tile.bounds.maxX - 28, y: 4, width: 24, height: 24))
+        let spinner = try #require(spinnerLayer(in: tile))
+        #expect(!spinner.isHidden)
+
+        loaded.fire()
+
+        try await eventually { !tile.spinnerShown }
+        #expect(spinner.isHidden)
+    }
+
+    func spinnerLayer(in tile: MediaTileView) -> CALayer? {
+        func find(in layer: CALayer) -> CALayer? {
+            if layer.frame == tile.spinnerFrame, layer.cornerRadius == 12 {
+                return layer
+            }
+            return layer.sublayers?.lazy.compactMap(find).first
+        }
+        return tile.layer.flatMap(find)
     }
 
     // "Image failed to load." with Akari's symbol; a click asks again (D142's addition).
@@ -334,7 +362,7 @@ final class AttachmentTests {
         #expect(tile.failureText == "Image failed to load.")
         let asked = source.count
 
-        tile.performClick(nil)
+        tile.click()
 
         try await eventually { source.count > asked }
         #expect(actions.opened.isEmpty, "a failed image doesn't open")
@@ -392,10 +420,10 @@ final class AttachmentTests {
         #expect(tile.coverShown == .spoiler)
         #expect(tile.spoilerPillShown)
         #expect(tile.layer?.cornerRadius == 8)
-        try await Task.sleep(for: .milliseconds(100))
+        await quiet(for: .milliseconds(100))
         #expect(mediaRequests(source).isEmpty)
 
-        tile.performClick(nil)
+        tile.click()
         #expect(actions.revealed == [key(5)])
         show([media(5, cover: .spoiler)], cache: cache, revealed: [key(5)])
 
@@ -435,7 +463,7 @@ final class AttachmentTests {
         #expect(tile.eye.symbol == "eye.slash")
         #expect(tile.eye.frame == NSRect(x: tile.bounds.maxX - 36, y: tile.bounds.maxY - 36, width: 32, height: 32))
 
-        tile.eye.performClick(nil)
+        tile.eye.click()
         #expect(actions.toggled == [key(5)])
         show([media(5, width: 1920, height: 1080, cover: .sensitive)], cache: cache, shownSensitive: [key(5)])
         let shown = try #require(try tiles().first)
@@ -485,9 +513,9 @@ final class AttachmentTests {
         #expect(tiles[1].showsPlay)
         #expect(!tiles[0].showsPlay)
 
-        tiles[0].performClick(nil)
-        tiles[1].performClick(nil)
-        try #require(try fileRows().first).name.performClick(nil)
+        tiles[0].click()
+        tiles[1].click()
+        try #require(try fileRows().first).name.click()
 
         let keys = [5, 6, 7].map {
             ImageKey.attachment(
@@ -513,7 +541,7 @@ final class AttachmentTests {
                 attachmentId: AttachmentId(rawValue: UInt64($0)))
         }
 
-        try tiles()[2].performClick(nil)
+        try tiles()[2].click()
 
         let shown = try #require(viewer.view)
         #expect(shown.model.items.map(\.key) == [keys[0], keys[2]], "the sensitive one stays out")
@@ -523,7 +551,7 @@ final class AttachmentTests {
         #expect(actions.opened.isEmpty)
 
         viewer.close()
-        try #require(try fileRows().first).name.performClick(nil)
+        try #require(try fileRows().first).name.click()
         #expect(actions.opened == [keys[3]])
     }
 
@@ -542,14 +570,14 @@ final class AttachmentTests {
         }
 
         show(files, cache: ImageCache(source: FakeImageSource.stalling()))
-        try tiles()[0].performClick(nil)
+        try tiles()[0].click()
         #expect(viewer.view?.model.items.map(\.key) == [keys[0]])
         viewer.close()
 
         show(
             files, cache: ImageCache(source: FakeImageSource.stalling()), revealed: [key(6)],
             shownSensitive: [key(8)])
-        try tiles()[0].performClick(nil)
+        try tiles()[0].click()
         #expect(viewer.view?.model.items.map(\.key) == [keys[0], keys[1], keys[3]])
     }
 
@@ -678,7 +706,7 @@ final class AttachmentTests {
         let tile = try #require(try tiles().first)
         list.pointer.location = tile.convert(NSPoint(x: tile.bounds.midX, y: tile.bounds.midY), to: nil)
         list.controller.pointerMoved()
-        try await Task.sleep(for: .milliseconds(100))
+        await quiet(for: .milliseconds(100))
 
         #expect(tile.picture.player == nil)
         #expect(source.count == 1, "only the author's avatar")
@@ -699,7 +727,7 @@ final class AttachmentTests {
         let cell = try #require(try list.cell(of: 500) as? MessageCell)
         let tile = try #require(cell.attachments?.tiles.first)
 
-        tile.performClick(nil)
+        tile.click()
         #expect(actions.revealed == [pending])
         shownRow([pending])
 
@@ -738,7 +766,7 @@ final class AttachmentTests {
         #expect(tiles[0].alt.frame.minX == 4.5)
         #expect(tiles[0].alt.frame.maxY == tiles[0].bounds.maxY - 4)
 
-        tiles[0].alt.performClick(nil)
+        tiles[0].alt.click()
         let popover = try #require(list.controller.altText)
         let content = try #require(popover.contentViewController as? AltTextController)
         #expect(content.text == "a cat")
@@ -752,7 +780,7 @@ final class AttachmentTests {
         #expect(list.clip.bounds.origin == resting, "no scroll closed it")
         #expect(list.controller.altText == nil)
         popover.close()
-        try self.tiles()[0].alt.performClick(nil)
+        try self.tiles()[0].alt.click()
         let reopened = try #require(list.controller.altText)
         list.clip.scroll(to: NSPoint(x: 0, y: list.clip.bounds.minY + 1))
         list.controller.scrollView.reflectScrolledClipView(list.clip)
@@ -894,7 +922,7 @@ final class AttachmentTests {
         let other = MessageTableTests(onScreen: { _ in false })
         other.controller.show(MessageTableState(rows: rows, reachedOldest: true, images: ImageCacheRef(ImageCache(source: hidden))))
         other.controller.prefetchMedia()
-        try await Task.sleep(for: .milliseconds(50))
+        await quiet(for: .milliseconds(50))
         #expect(other.controller.prefetching.isEmpty)
     }
 
@@ -912,7 +940,7 @@ final class AttachmentTests {
             let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
             let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
             #expect(hit === view, "\(String(describing: hit))")
-            (hit as? NSButton)?.performClick(nil)
+            (hit as? NSButton)?.click()
         }
 
         click(tiles[0])
@@ -1118,20 +1146,18 @@ final class AttachmentDownloadTests {
     func downloadShowsTheSavePanelOverTheWindow() async throws {
         list.controller.chooseSaveURL = nil
         list.window.orderFrontRegardless()
+        defer { list.window.orderOut(nil) }
         show([file(9, "notes.pdf")])
         let row = try #require(try attachments().files.first)
 
-        row.download.performClick(nil)
+        row.download.click()
 
-        for _ in 0..<100 where list.window.attachedSheet == nil {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { self.list.window.attachedSheet != nil }
         let sheet = try #require(list.window.attachedSheet as? NSSavePanel, "the save panel")
         #expect(sheet.nameFieldStringValue == "notes.pdf")
         list.window.endSheet(sheet, returnCode: .cancel)
         try await eventually { self.list.window.attachedSheet == nil }
         #expect(actions.saveAttempts == 0)
-        list.window.orderOut(nil)
     }
 
     // A save that fails once its window has gone says nothing there.
@@ -1146,7 +1172,7 @@ final class AttachmentDownloadTests {
             return destination
         }
 
-        row.download.performClick(nil)
+        row.download.click()
         try await eventually { self.actions.saveAttempts == 1 }
         await Task.yield()
 
@@ -1223,7 +1249,7 @@ final class AttachmentDownloadTests {
         let row = try #require(try attachments().files.first)
         hover(row, at: NSPoint(x: 20, y: row.bounds.midY))
 
-        row.download.performClick(nil)
+        row.download.click()
 
         try await eventually { !self.actions.saved.isEmpty }
         #expect(asked == ["notes.pdf"])
@@ -1242,13 +1268,13 @@ final class AttachmentDownloadTests {
             return nil
         }
 
-        video.download.performClick(nil)
+        video.download.click()
         try await eventually { self.asked == ["clip.mp4"] }
         #expect(actions.saved.isEmpty)
 
         actions.failsSaves = true
         list.controller.chooseSaveURL = { [destination] _ in destination }
-        video.download.performClick(nil)
+        video.download.click()
         try await eventually { !self.failures.isEmpty }
         #expect(failures == [ViewerActions.saveFailed])
     }
@@ -1258,13 +1284,14 @@ final class AttachmentDownloadTests {
 @MainActor @Suite(.timeLimit(.minutes(1)))
 struct AttachmentDrawingTests {
     // The layer tree as Core Animation composites it at `scale`, read from the top left.
+    // Dark on the view itself: callers resolve their colors after the window has gone.
     func drawn(_ view: NSView, scale: CGFloat) throws -> NSBitmapImageRep {
-        let window = ScaledWindow.make(scale: scale)
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.setContentSize(view.frame.size)
-        window.contentView = view
-        view.layoutSubtreeIfNeeded()
-        return try Self.layerImage(of: view, scale: scale)
+        view.appearance = NSAppearance(named: .darkAqua)
+        return try ScaledWindow.with(scale: scale, size: view.frame.size) { window in
+            window.contentView = view
+            view.layoutSubtreeIfNeeded()
+            return try Self.layerImage(of: view, scale: scale)
+        }
     }
 
     // A view's layer tree where it is, its top left first, over `backdrop` if given.
@@ -1298,14 +1325,13 @@ struct AttachmentDrawingTests {
     func playKeepsItsSize(scale: CGFloat) throws {
         let tile = MediaTileView()
         tile.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
-        let window = ScaledWindow.make(scale: scale)
-        window.setContentSize(tile.frame.size)
-        window.contentView = tile
-        tile.configure(MediaTileView.Content(attachment: media(5, "clip.mp4", kind: .video)))
-        // AppKit puts the subviews' layers into the tree when the window displays.
-        window.displayIfNeeded()
-
-        let rep = try Self.layerImage(of: tile, scale: scale)
+        let rep = try ScaledWindow.with(scale: scale, size: tile.frame.size, appearance: nil) { window in
+            window.contentView = tile
+            tile.configure(MediaTileView.Content(attachment: media(5, "clip.mp4", kind: .video)))
+            // AppKit puts the subviews' layers into the tree when the window displays.
+            window.displayIfNeeded()
+            return try Self.layerImage(of: tile, scale: scale)
+        }
         // 18 right of the middle: inside the circle, outside the 24 pt symbol.
         let beside = try #require(rep.colorAt(x: Int((150 + 18) * scale), y: Int(100 * scale)))
         #expect(beside.redComponent < 0.5, "the dark circle, not the symbol: \(beside)")
@@ -1319,23 +1345,23 @@ struct AttachmentDrawingTests {
     func playIsDimmedUntilTheVideoIsHovered() throws {
         let tile = MediaTileView()
         tile.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
-        let window = ScaledWindow.make(scale: 2)
-        window.setContentSize(tile.frame.size)
-        window.contentView = tile
-        tile.configure(MediaTileView.Content(attachment: media(5, "clip.mp4", kind: .video)))
-        window.displayIfNeeded()
-        func symbol() throws -> CGFloat {
-            let rep = try Self.layerImage(of: tile, scale: 2, over: .black)
-            return try #require(rep.colorAt(x: 151 * 2, y: 100 * 2)).redComponent
+        try ScaledWindow.with(scale: 2, size: tile.frame.size, appearance: nil) { window in
+            window.contentView = tile
+            tile.configure(MediaTileView.Content(attachment: media(5, "clip.mp4", kind: .video)))
+            window.displayIfNeeded()
+            @MainActor func symbol() throws -> CGFloat {
+                let rep = try Self.layerImage(of: tile, scale: 2, over: .black)
+                return try #require(rep.colorAt(x: 151 * 2, y: 100 * 2)).redComponent
+            }
+
+            let idle = try symbol()
+            tile.isHovered = true
+            tile.layoutSubtreeIfNeeded()
+            let hovered = try symbol()
+
+            #expect(abs(idle - 0.6) < 0.03, "\(idle)")
+            #expect(abs(hovered - 0.8) < 0.03, "\(hovered)")
         }
-
-        let idle = try symbol()
-        tile.isHovered = true
-        tile.layoutSubtreeIfNeeded()
-        let hovered = try symbol()
-
-        #expect(abs(idle - 0.6) < 0.03, "\(idle)")
-        #expect(abs(hovered - 0.8) < 0.03, "\(hovered)")
     }
 
     // A file's Download: the 32 box on base-low past the card's corner, ringed in the chat's color.
@@ -1348,13 +1374,13 @@ struct AttachmentDrawingTests {
         let container = FlippedView(frame: NSRect(x: 0, y: 0, width: 460, height: 100))
         container.wantsLayer = true
         container.addSubview(row)
-        let window = ScaledWindow.make(scale: 2)
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.setContentSize(container.frame.size)
-        window.contentView = container
-        container.layoutSubtreeIfNeeded()
-        window.displayIfNeeded()
-        let rep = try Self.layerImage(of: container, scale: 2, over: .white)
+        container.appearance = NSAppearance(named: .darkAqua)
+        let rep = try ScaledWindow.with(scale: 2, size: container.frame.size) { window in
+            window.contentView = container
+            container.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            return try Self.layerImage(of: container, scale: 2, over: .white)
+        }
         var panel: NSColor?
         var chat: NSColor?
         container.effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -1426,6 +1452,7 @@ struct AttachmentDrawingTests {
             $0[httpsKey] = "HTTPS://cdn.discordapp.com/attachments/1001/1/b.zip"
         }
         let session = SessionScreenTests().formattedSession(account)
+        defer { session.close() }
         let messages = try #require(session.messages)
         var opened: [URL] = []
         let bridge = MessageListBridge(

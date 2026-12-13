@@ -6,7 +6,13 @@ import Testing
 
 @MainActor
 struct MessageTextDrawingTests {
-    let window = TestWindow.make(size: NSSize(width: 500, height: 300))
+    let window: NSWindow
+    private let windowLifetime: WindowLifetime
+
+    init() {
+        window = TestWindow.make(size: NSSize(width: 500, height: 300))
+        windowLifetime = WindowLifetime(window)
+    }
 
     // The chat's background under the text, so sampled pixels are opaque and compare closely.
     final class Backdrop: NSView {

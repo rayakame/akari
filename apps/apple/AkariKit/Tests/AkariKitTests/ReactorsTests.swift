@@ -1226,7 +1226,7 @@ final class SessionReactionsTests {
             state.allow(reacting(remove: true), message: 100, in: 11)
             state.reactions[id(100)] = [reaction("👍", 2)]
         }
-        session = SessionModel(userId: id(1), account: account) { _ in }
+        session = testSession(userId: id(1), account: account) { _ in }
         session.start()
         session.open(.guild(id(1)))
         session.open(channel: id(11))

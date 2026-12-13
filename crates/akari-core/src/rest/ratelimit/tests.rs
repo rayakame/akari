@@ -55,7 +55,10 @@ async fn requests_on_one_route_run_one_at_a_time_in_order() {
 
     drop(first);
     for task in tasks {
-        task.await.unwrap();
+        timeout(HOUR, task)
+            .await
+            .expect("route task timed out")
+            .unwrap();
     }
 
     assert_eq!(*order.lock().unwrap(), [0, 1, 2, 3, 4]);
@@ -160,7 +163,10 @@ async fn never_more_than_50_requests_in_any_second() {
         })
         .collect();
     for task in tasks {
-        task.await.unwrap();
+        timeout(HOUR, task)
+            .await
+            .expect("global rate task timed out")
+            .unwrap();
     }
 
     let mut starts = starts.lock().unwrap().clone();
@@ -223,7 +229,10 @@ async fn a_retry_keeps_its_place_on_the_route() {
     assert!(matches!(renewed, Ok(Ok(_))));
     assert!(!waiting.is_finished());
     drop(permit);
-    waiting.await.unwrap();
+    timeout(HOUR, waiting)
+        .await
+        .expect("waiting retry task timed out")
+        .unwrap();
 }
 
 #[tokio::test(start_paused = true)]

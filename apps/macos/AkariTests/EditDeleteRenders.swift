@@ -182,7 +182,8 @@ struct EditDeleteRenders {
         var notes: [String] = []
         for raw: UInt64 in [1, 2] {
             let cell = try #require(try list.cell(of: raw) as? MessageCell)
-            let text = try #require(texts(in: cell).first { $0.string.contains("(edited)") })
+            let text = try #require(
+                descendantViews(MessageTextView.self, in: cell).first { $0.string.contains("(edited)") })
             let range = (text.string as NSString).range(of: "(edited)")
             if let layout = text.layoutManager, let container = text.textContainer {
                 var rect = layout.boundingRect(
@@ -213,6 +214,10 @@ struct EditDeleteRenders {
             let view = MessageQuestionView()
             let height = view.height(for: question, width: MessageQuestionLayout.width, maxHeight: 800)
             let window = ScaledWindow.make(scale: 2)
+            defer {
+                window.contentView = nil
+                window.close()
+            }
             window.appearance = NSAppearance(named: name)
             window.setContentSize(NSSize(width: MessageQuestionLayout.width + 40, height: height + 40))
             let backdrop = FlippedView()
@@ -230,9 +235,5 @@ struct EditDeleteRenders {
                     "cancel \(box(view.cancel, in: backdrop))", "delete \(box(view.confirm, in: backdrop))",
                 ])
         }
-    }
-
-    func texts(in view: NSView) -> [MessageTextView] {
-        view.subviews.flatMap { ($0 as? MessageTextView).map { [$0] } ?? texts(in: $0) }
     }
 }

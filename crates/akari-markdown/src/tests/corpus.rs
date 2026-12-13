@@ -169,6 +169,17 @@ pub(crate) fn run_cases(files: &[(String, String)]) -> Vec<Failure> {
     failures
 }
 
+pub(crate) fn all_cases() -> Vec<(String, Case)> {
+    files(&corpus_dir())
+        .into_iter()
+        .flat_map(|(file, text)| {
+            cases(&file, &text)
+                .into_iter()
+                .map(move |case| (file.clone(), case))
+        })
+        .collect()
+}
+
 #[test]
 fn the_corpus_matches() {
     let failures = run_cases(&files(&corpus_dir()));

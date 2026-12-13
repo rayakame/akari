@@ -42,6 +42,7 @@ nonisolated final class GuildAccount: Account, @unchecked Sendable {
     override func setReading(channelIds: [ChannelId]) {}
 
     override func setOpenChannels(channelIds: [ChannelId]) {}
+    override func close() {}
 
     override func markRead(channelId: ChannelId) {
         markedRead.withLock { $0.append(channelId) }

@@ -32,7 +32,7 @@ final class StickerTests {
     }
 
     func stickerViews(_ cell: MessageCell) -> [StickerView] {
-        MessageMenuAreaTests.views(StickerView.self, in: cell).filter { !$0.isHiddenOrHasHiddenAncestor }
+        descendantViews(StickerView.self, in: cell).filter { !$0.isHiddenOrHasHiddenAncestor }
     }
 
     @Test
@@ -108,7 +108,7 @@ final class StickerTests {
         #expect(sticker.symbolName == "face.smiling")
         #expect(sticker.caption == "dance")
         #expect(sticker.picture.isHidden)
-        try await Task.sleep(for: .milliseconds(50))
+        await quiet(for: .milliseconds(50))
         let asked = source.requests.withLock { $0.filter { if case .sticker = $0.key { true } else { false } } }
         #expect(asked.isEmpty)
     }
@@ -229,7 +229,7 @@ final class StickerTests {
             fullDate: "")
 
         #expect(cell.animatesStickers)
-        #expect(MessageMenuAreaTests.views(StickerView.self, in: cell).first?.picture.animates == true)
+        #expect(descendantViews(StickerView.self, in: cell).first?.picture.animates == true)
     }
 
     // A sticker takes a click (its popout) and shows the hand through the list's authority;

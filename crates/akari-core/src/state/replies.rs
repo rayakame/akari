@@ -365,10 +365,9 @@ impl ReplyTargets {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     use proptest::prelude::*;
-    use serde_json::json;
 
     use super::*;
     use crate::state::types::{Delivery, Discriminator};
@@ -377,21 +376,25 @@ mod tests {
     const IDS: [u64; 6] = [1, 2, 3, 4, 5, 6];
 
     fn author() -> Arc<User> {
-        Arc::new(User {
-            id: UserId::new(1),
-            username: "ann".into(),
-            global_name: None,
-            discriminator: Discriminator::Migrated,
-            avatar: None,
-            bot: false,
-            system: false,
-            public_flags: 0,
-        })
+        static AUTHOR: std::sync::OnceLock<Arc<User>> = std::sync::OnceLock::new();
+        AUTHOR
+            .get_or_init(|| {
+                Arc::new(User {
+                    id: UserId::new(1),
+                    username: "ann".into(),
+                    global_name: None,
+                    discriminator: Discriminator::Migrated,
+                    avatar: None,
+                    bot: false,
+                    system: false,
+                    public_flags: 0,
+                })
+            })
+            .clone()
     }
 
     fn ts(v: u8) -> Timestamp {
-        serde_json::from_value(json!(format!("2026-11-15T12:00:{v:02}+00:00")))
-            .expect("valid timestamp")
+        Timestamp::from_unix_millis(1_794_744_000_000 + i64::from(v) * 1_000)
     }
 
     fn preview(text: u8, edited: bool) -> Arc<ReplyPreview> {
@@ -476,12 +479,8 @@ mod tests {
         ]
     }
 
-    fn pinned_ids(pinned: u8) -> BTreeSet<MessageId> {
-        IDS.iter()
-            .enumerate()
-            .filter(|(idx, _)| (pinned & (1 << idx)) != 0)
-            .map(|(_, &raw)| MessageId::new(raw))
-            .collect()
+    fn is_pinned(pinned: u8, mid: MessageId) -> bool {
+        (pinned & (1 << (mid.get() - 1))) != 0
     }
 
     proptest! {
@@ -544,7 +543,6 @@ mod tests {
                     }
                     Op::Trim { ch: c, limit, pinned } => {
                         let ch = ChannelId::new(CHANNELS[usize::from(c)]);
-                        let pinned_set = pinned_ids(pinned);
                         let present_before: Vec<(u64, MessageId)> = IDS
                             .iter()
                             .map(|&raw| MessageId::new(raw))
@@ -553,11 +551,11 @@ mod tests {
                             .collect();
                         let pinned_present = present_before
                             .iter()
-                            .filter(|(_, mid)| pinned_set.contains(mid))
+                            .filter(|(_, mid)| is_pinned(pinned, *mid))
                             .count();
-                        targets.keep(ch, limit, |mid| pinned_set.contains(&mid));
+                        targets.keep(ch, limit, |mid| is_pinned(pinned, mid));
                         for &(_, mid) in &present_before {
-                            if pinned_set.contains(&mid) {
+                            if is_pinned(pinned, mid) {
                                 prop_assert!(targets.has(ch, mid));
                             }
                         }
@@ -566,7 +564,7 @@ mod tests {
                         let mut max_evicted_fed = 0u64;
                         let mut min_kept_loose_fed = u64::MAX;
                         for &(fed, mid) in &present_before {
-                            if !pinned_set.contains(&mid) {
+                            if !is_pinned(pinned, mid) {
                                 if targets.has(ch, mid) {
                                     min_kept_loose_fed = min_kept_loose_fed.min(fed);
                                 } else {
@@ -579,15 +577,14 @@ mod tests {
                     }
                     Op::Prune { ch: c, pinned } => {
                         let ch = ChannelId::new(CHANNELS[usize::from(c)]);
-                        let pinned_set = pinned_ids(pinned);
                         let present_before: Vec<MessageId> = IDS
                             .iter()
                             .map(|&raw| MessageId::new(raw))
                             .filter(|mid| targets.has(ch, *mid))
                             .collect();
-                        targets.prune(ch, |mid| pinned_set.contains(&mid));
+                        targets.prune(ch, |mid| is_pinned(pinned, mid));
                         for mid in present_before {
-                            let expected = pinned_set.contains(&mid);
+                            let expected = is_pinned(pinned, mid);
                             prop_assert_eq!(targets.has(ch, mid), expected);
                             if !expected {
                                 model_fed.remove(&(ch, mid));

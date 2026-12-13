@@ -1095,9 +1095,7 @@ fn creating_a_thread_is_can_start_threads_answer() {
 }
 
 fn thread_of_m(parent: u64) -> Value {
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut thread = thread_create_value();
     thread["id"] = M.to_string().into();
     thread["parent_id"] = parent.to_string().into();
     thread["member"]["id"] = M.to_string().into();

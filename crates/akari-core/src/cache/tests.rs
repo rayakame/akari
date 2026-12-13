@@ -924,6 +924,37 @@ fn an_unwritable_directory_runs_without_a_cache() {
 }
 
 #[test]
+fn a_file_sqlite_cant_read_is_discarded_and_rebuilt() {
+    let dir = TempDir::new();
+    let mut cache = open(&dir);
+    write_entities(&mut cache, &entities());
+    drop(cache);
+    raw(&dir.file(ME)).execute_batch("DROP TABLE meta").unwrap();
+
+    let opened = Cache::open_or_rebuild(&dir.file(ME), UserId::new(ME)).unwrap();
+
+    assert_eq!(opened.discarded, Some(Discarded::Unreadable));
+    assert!(opened.cache.read_entities().unwrap().value == Entities::default());
+}
+
+#[tokio::test]
+async fn a_cache_thread_that_cant_open_answers_nothing() {
+    let dir = TempDir::new();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    // Root ignores the permissions, so there is nothing to test.
+    if fs::write(dir.path().join("probe"), b"").is_ok() {
+        return;
+    }
+
+    let thread = CacheThread::start(dir.file(ME), UserId::new(ME));
+
+    let read = tokio::time::timeout(std::time::Duration::from_secs(5), thread.read_entities())
+        .await
+        .expect("the cache thread never answered");
+    assert!(read.is_none());
+}
+
+#[test]
 fn a_busy_file_is_left_alone() {
     let dir = TempDir::new();
     let mut cache = open(&dir);
@@ -1049,8 +1080,17 @@ fn window(viewed_at: i64, messages: Vec<Arc<Message>>) -> CachedWindow {
 }
 
 fn messages(channel: u64, ids: std::ops::Range<u64>, content: &str) -> Vec<Arc<Message>> {
-    ids.map(|id| Arc::new(message(channel, id, content)))
-        .collect()
+    let template = message(channel, 0, content);
+    ids.map(|id| {
+        Arc::new(Message {
+            id: Snowflake::new(id),
+            timestamp: time(
+                1_700_000_000_000_000_000 + i64::try_from(id % 1_000_000).unwrap() * 1_000_000,
+            ),
+            ..template.clone()
+        })
+    })
+    .collect()
 }
 
 // Each window's channel exists, or the flush drops the window as gone.
@@ -1449,23 +1489,32 @@ async fn a_removed_channel_loses_its_messages() {
 async fn the_file_stays_bounded_after_many_flushes() {
     let dir = TempDir::new();
     let thread = started(&dir).await;
-    let round = |round: u64| {
-        snapshot((1..=10).map(move |channel| {
+    let body = "text ".repeat(40);
+    let windows = |round: u64| {
+        let body = &body;
+        (1..=10).map(move |channel| {
             let first = round * 1_000_000 + channel * 1000;
             (
                 channel,
-                window(5, messages(channel, first..first + 50, &"text ".repeat(40))),
+                window(5, messages(channel, first..first + 50, body)),
             )
-        }))
+        })
     };
-    thread.flush(round(0)).await.unwrap();
-    thread.checkpoint().await;
+    let initial = snapshot(windows(0));
+    let entities = initial.entities.clone();
+    thread.flush(initial).await.unwrap();
     let first = files_size(&dir.file(ME));
 
     for n in 1..=200 {
-        thread.flush(round(n)).await.unwrap();
+        let next = Snapshot {
+            entities: entities.clone(),
+            windows: windows(n)
+                .map(|(channel, cached)| (Snowflake::new(channel), cached))
+                .collect(),
+            ..Snapshot::default()
+        };
+        thread.flush(next).await.unwrap();
     }
-    thread.checkpoint().await;
 
     let after = files_size(&dir.file(ME));
     assert!(
@@ -1541,7 +1590,13 @@ async fn a_held_thread_queues_its_commands() {
     assert!(!flush.is_finished());
 
     release.send(()).unwrap();
-    assert!(flush.await.unwrap().is_some());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), flush)
+            .await
+            .expect("held flush never finished after release")
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]

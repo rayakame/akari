@@ -33,12 +33,6 @@ fn cover(state: &State, channel: u64, id: u64, spoilered: bool) -> Option<MediaC
     state.shown_embeds(&message, spoilered, wall_millis())[0].cover
 }
 
-fn viewing(channel: u64) -> State {
-    let mut state = ready_state();
-    state.view_channel(Snowflake::new(channel), &mut Vec::new());
-    state
-}
-
 // Module 294520: a person's embed with media Discord hasn't scanned waits for the scan where the
 // settings cover it; a bot's doesn't; the scan is asked with the attachments'.
 #[test]

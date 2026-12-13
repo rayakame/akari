@@ -161,6 +161,32 @@ impl TransportError {
 mod tests {
     use super::*;
 
+    #[test]
+    fn websocket_failures_are_told_apart() {
+        use tokio_tungstenite::tungstenite::Error;
+        use tokio_tungstenite::tungstenite::error::{CapacityError, ProtocolError};
+
+        let kind = |err| TransportError::from_tungstenite(err).kind();
+
+        assert_eq!(kind(Error::ConnectionClosed), TransportErrorKind::Connect);
+        assert_eq!(
+            kind(Error::Io(std::io::ErrorKind::ConnectionReset.into())),
+            TransportErrorKind::Connect
+        );
+        assert_eq!(
+            kind(Error::Protocol(ProtocolError::ResetWithoutClosingHandshake)),
+            TransportErrorKind::Protocol
+        );
+        assert_eq!(
+            kind(Error::Capacity(CapacityError::MessageTooLong {
+                size: 2,
+                max_size: 1
+            })),
+            TransportErrorKind::Protocol
+        );
+        assert_eq!(kind(Error::AttackAttempt), TransportErrorKind::Protocol);
+    }
+
     #[tokio::test]
     async fn reqwest_failures_drop_the_url() {
         let err = reqwest::Client::new()

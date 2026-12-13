@@ -32,14 +32,7 @@ struct SidebarResizerCursorTests {
                     .frame(width: 4, height: 100)
                     .frame(width: 100, height: 100, alignment: .leading)
                     .takingFirstClicks()))
-        let window = TestWindow.hide(
-            MessageTableTests.KeyWindow(
-                contentRect: NSRect(origin: .zero, size: NSSize(width: 100, height: 100)), styleMask: [.titled],
-                backing: .buffered, defer: false))
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.orderFrontRegardless()
-        host.layoutSubtreeIfNeeded()
+        let window = TestWindow.key(size: NSSize(width: 100, height: 100), content: host)
         return (window, host)
     }
 
@@ -49,13 +42,13 @@ struct SidebarResizerCursorTests {
         let cursor = ResizeCursor(push: { calls.append("push") }, pop: { calls.append("pop") })
         var width: CGFloat = 300
         let (window, _) = hosted(cursor, width: Binding(get: { width }, set: { width = $0 }))
-        defer { window.orderOut(nil) }
+        defer {
+            window.contentView = nil
+            window.close()
+        }
 
         try ResizeCursorTests().drag(in: window, from: NSPoint(x: 2, y: 50), by: 60, release: false)
-        let deadline = ContinuousClock.now + .seconds(5)
-        while width == 300, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { width != 300 }
         #expect(width != 300)
         #expect(cursor.pushed, "held with the pointer off the edge")
 
@@ -66,9 +59,7 @@ struct SidebarResizerCursorTests {
                     timestamp: ProcessInfo.processInfo.systemUptime,
                     windowNumber: window.windowNumber, context: nil, eventNumber: 0,
                     clickCount: 1, pressure: 1)), atStart: false)
-        while cursor.pushed, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { !cursor.pushed }
         #expect(calls == ["push", "pop"])
     }
 
@@ -78,14 +69,16 @@ struct SidebarResizerCursorTests {
         let cursor = ResizeCursor(push: {}, pop: { pops += 1 })
         var width: CGFloat = 300
         let (window, host) = hosted(cursor, width: Binding(get: { width }, set: { width = $0 }))
-        defer { window.orderOut(nil) }
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         cursor.hover(true)
 
         host.rootView = AnyView(EmptyView())
-        let deadline = ContinuousClock.now + .seconds(5)
-        while pops == 0, ContinuousClock.now < deadline {
+        try await eventually {
             host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(20))
+            return pops > 0
         }
 
         #expect(pops == 1)

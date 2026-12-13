@@ -34,12 +34,6 @@ fn cover(state: &State, channel: u64, id: u64) -> Option<MediaCover> {
     state.shown_attachments(&message, wall_millis())[0].cover
 }
 
-fn viewing(channel: u64) -> State {
-    let mut state = ready_state();
-    state.view_channel(Snowflake::new(channel), &mut Vec::new());
-    state
-}
-
 // Defaults (filter non-friends): a stranger's unscanned media in a DM waits for its scan; a
 // friend's and a guild's don't.
 #[test]
@@ -209,15 +203,11 @@ fn nothing_is_due_where_nothing_is_covered() {
 }
 
 fn nsfw_channels(state: &mut State) {
-    let mut nsfw = fixture(include_str!(
-        "../../../../tests/fixtures/channel_guild_text.json"
-    ));
+    let mut nsfw = channel_guild_text_value();
     nsfw["id"] = NSFW.to_string().into();
     nsfw["nsfw"] = true.into();
     apply(state, "CHANNEL_CREATE", nsfw);
-    let mut thread = fixture(include_str!(
-        "../../../../tests/fixtures/channel_thread.json"
-    ));
+    let mut thread = channel_thread_value();
     thread["id"] = NSFW_THREAD.to_string().into();
     thread["parent_id"] = NSFW.to_string().into();
     apply(state, "THREAD_CREATE", thread);
@@ -461,18 +451,14 @@ fn a_media_channels_posts_hide_download_options() {
     const ORPHAN: u64 = 300_000_000_000_000_048;
     let mut state = ready_state();
     let channel = |id: u64, kind: u8, flags: u64| {
-        let mut channel = fixture(include_str!(
-            "../../../../tests/fixtures/channel_guild_text.json"
-        ));
+        let mut channel = channel_guild_text_value();
         channel["id"] = id.to_string().into();
         channel["type"] = kind.into();
         channel["flags"] = flags.into();
         channel
     };
     let thread = |id: u64, parent: u64| {
-        let mut thread = fixture(include_str!(
-            "../../../../tests/fixtures/channel_thread.json"
-        ));
+        let mut thread = channel_thread_value();
         thread["id"] = id.to_string().into();
         thread["parent_id"] = parent.to_string().into();
         thread

@@ -82,11 +82,11 @@ final class FakeImageSource: ImageSource, @unchecked Sendable {
     var count: Int { requests.withLock { $0.count } }
 }
 
-/// Fires once; waiters return at once afterwards.
-final class Gate: Sendable {
+/// Fires once; waiters return at once afterwards, or fail after `timeout` if never fired.
+nonisolated final class Gate: Sendable {
     private struct State {
         var fired = false
-        var waiting: [CheckedContinuation<Void, Never>] = []
+        var waiting: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -97,14 +97,38 @@ final class Gate: Sendable {
             defer { state.waiting = [] }
             return state.waiting
         }
-        waiting.forEach { $0.resume() }
+        waiting.forEach { $0.continuation.resume() }
     }
 
-    func wait() async {
+    func wait(
+        timeout: Duration = .seconds(5),
+        fileID: String = #fileID,
+        filePath: String = #filePath,
+        line: Int = #line,
+        column: Int = #column
+    ) async {
+        let sourceLocation = SourceLocation(
+            fileID: fileID, filePath: filePath, line: line, column: column)
+        let id = UUID()
+        let watchdog = Task.detached { [state] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled else { return }
+            let expired = state.withLock { state -> CheckedContinuation<Void, Never>? in
+                guard let index = state.waiting.firstIndex(where: { $0.id == id }) else {
+                    return nil
+                }
+                return state.waiting.remove(at: index).continuation
+            }
+            if let expired {
+                Issue.record("Gate.wait() did not fire within \(timeout)", sourceLocation: sourceLocation)
+                expired.resume()
+            }
+        }
+        defer { watchdog.cancel() }
         await withCheckedContinuation { continuation in
             let fired = state.withLock { state in
                 if !state.fired {
-                    state.waiting.append(continuation)
+                    state.waiting.append((id, continuation))
                 }
                 return state.fired
             }
@@ -115,18 +139,27 @@ final class Gate: Sendable {
     }
 }
 
-/// PNG files written for a test, deleted with it.
+/// Solid-color PNG fixtures shared across the test run and cleaned up at process exit.
 final class TestImages {
-    let directory = FileManager.default.temporaryDirectory.appending(
-        path: "akari-app-images-\(UUID().uuidString)", directoryHint: .isDirectory)
-
-    init() {
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    nonisolated private struct Key: Hashable {
+        let name: String
+        let width: Int
+        let height: Int
+        let r: Int
+        let g: Int
+        let b: Int
+        let a: Int
     }
 
-    deinit {
-        try? FileManager.default.removeItem(at: directory)
-    }
+    nonisolated private static let directory: URL = {
+        let url = FileManager.default.temporaryDirectory.appending(
+            path: "akari-app-images-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        atexit_b { try? FileManager.default.removeItem(at: url) }
+        return url
+    }()
+
+    nonisolated private static let cached = OSAllocatedUnfairLock<[Key: URL]>(initialState: [:])
 
     /// A square PNG of `pixels` filled with `color` (RGBA 0–255).
     func png(_ name: String, pixels: Int, color: [Int] = [255, 0, 0, 255]) throws -> URL {
@@ -135,7 +168,14 @@ final class TestImages {
 
     /// A PNG of `width` × `height` filled with `color` (RGBA 0–255).
     func png(_ name: String, width: Int, height: Int, color: [Int] = [255, 0, 0, 255]) throws -> URL {
-        let url = directory.appending(path: "\(name).png")
+        let key = Key(
+            name: name, width: width, height: height, r: color[0], g: color[1], b: color[2], a: color[3])
+        if let existing = Self.cached.withLock({ $0[key] }) {
+            return existing
+        }
+        let filename = "\(name)-\(width)x\(height)-\(color[0])-\(color[1])-\(color[2])-\(color[3]).png"
+        let temp = Self.directory.appending(path: "\(UUID().uuidString)-\(filename)")
+        let final = Self.directory.appending(path: filename)
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         let context = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -146,12 +186,17 @@ final class TestImages {
                 blue: CGFloat(color[2]) / 255, alpha: CGFloat(color[3]) / 255))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         let destination = CGImageDestinationCreateWithURL(
-            url as CFURL, UTType.png.identifier as CFString, 1, nil)!
+            temp as CFURL, UTType.png.identifier as CFString, 1, nil)!
         CGImageDestinationAddImage(destination, context.makeImage()!, nil)
         guard CGImageDestinationFinalize(destination) else {
             throw CocoaError(.fileWriteUnknown)
         }
-        return url
+        try? FileManager.default.moveItem(at: temp, to: final)
+        try? FileManager.default.removeItem(at: temp)
+        return Self.cached.withLock {
+            $0[key] = final
+            return final
+        }
     }
 
     /// AkariKit's animated WebP fixture.
@@ -166,21 +211,6 @@ extension ImageKey {
             userId: UserId(rawValue: raw),
             hash: (animated ? "a_" : "") + "0123456789abcdef0123456789abcdef")
     }
-}
-
-/// Polls the main actor until `condition` holds, at most 5 s.
-@MainActor
-func eventually(
-    _ condition: @MainActor () throws -> Bool, sourceLocation: SourceLocation = #_sourceLocation
-) async throws {
-    let deadline = ContinuousClock.now + .seconds(5)
-    while ContinuousClock.now < deadline {
-        if try condition() {
-            return
-        }
-        try await Task.sleep(for: .milliseconds(10))
-    }
-    Issue.record("not within 5 s", sourceLocation: sourceLocation)
 }
 
 /// The frames `picture` shows over the next `count` changes of its frame, on the app's clock.
@@ -204,11 +234,16 @@ func frames(of picture: ImageLayerView, count: Int, sourceLocation: SourceLocati
 
 /// The images log's lines while `body` runs; suites running side by side each get every line.
 @MainActor
-func imageLog(_ body: () async throws -> Void) async rethrows -> [String] {
+func imageLog(
+    until logged: (([String]) -> Bool)? = nil, _ body: () async throws -> Void
+) async rethrows -> [String] {
     let lines = OSAllocatedUnfairLock<[String]>(initialState: [])
     let id = ImageLogReaders.add { line in lines.withLock { $0.append(line) } }
     defer { ImageLogReaders.remove(id) }
     try await body()
+    if let logged {
+        await settle(for: .seconds(5)) { logged(lines.withLock { $0 }) }
+    }
     return lines.withLock { $0 }
 }
 

@@ -591,3 +591,14 @@ fn a_merged_image_keeps_its_cover() {
     let full: Vec<Embed> = (0..4).map(|n| image(n, 0)).chain([image(9, 16)]).collect();
     assert_eq!(shown(full)[0].cover, None, "a fifth image isn't shown");
 }
+
+// A kind newer than Akari shows as a plain card: its description, no markdown, no fields.
+#[test]
+fn an_unknown_kind_shows_as_a_plain_card() {
+    let shown = shown(vec![embed("a_kind_from_the_future")]);
+
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].kind, EmbedKind::Other);
+    assert!(!shown[0].markdown && !shown[0].fields);
+    assert!(shown[0].description);
+}

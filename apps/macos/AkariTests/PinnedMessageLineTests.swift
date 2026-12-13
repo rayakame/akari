@@ -261,7 +261,7 @@ struct PinnedMessageLineScreenTests {
         let session = screens.formattedSession(account)
         let host = NSHostingView(rootView: SessionScreen(session: session))
         let window = screens.shownWindow(host)
-        defer { window.orderOut(nil) }
+        defer { screens.close(window, session) }
         let table = try await screens.shown(account.formattedStore.newest(of: channel), in: host)
         let controller = try #require(table.delegate as? MessageTableController)
         let pinned = MessageId(rawValue: channel.rawValue * 1000 + 5)
@@ -276,7 +276,7 @@ struct PinnedMessageLineScreenTests {
         let line = try #require(
             table.view(atColumn: 0, row: table.numberOfRows - 1, makeIfNecessary: false)
                 as? NoticeCell)
-        let text = try #require(screens.views(MessageTextView.self, in: line).first)
+        let text = try #require(descendantViews(MessageTextView.self, in: line).first)
         let link = try #require(try attribute(.link, of: "a message", in: text))
 
         text.clicked(onLink: link, at: try index(of: "a message", in: text))

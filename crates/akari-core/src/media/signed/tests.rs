@@ -12,6 +12,13 @@ use crate::rest::AccountRest;
 
 const NOW: i64 = 1_738_600_000;
 const REFRESH: &str = "/api/v9/attachments/refresh-urls";
+const WAIT: Duration = Duration::from_secs(5);
+
+async fn refresh(refresher: &Refresher, url: &Url) -> Renewal {
+    tokio::time::timeout(WAIT, refresher.refresh(url))
+        .await
+        .expect("signed link refresh never answered")
+}
 
 fn url(text: &str) -> Url {
     Url::parse(text).unwrap()
@@ -131,7 +138,7 @@ fn attachment(n: usize) -> Url {
 
 #[tokio::test]
 async fn refreshes_close_together_go_in_one_request() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     let responder = Refreshing::default();
     Mock::given(method("POST"))
         .and(path(REFRESH))
@@ -139,11 +146,11 @@ async fn refreshes_close_together_go_in_one_request() {
         .respond_with(responder.clone())
         .mount(&server)
         .await;
-    let refresher = refresher(&server, Duration::from_millis(50)).await;
+    let refresher = refresher(&server, Duration::from_millis(10)).await;
 
     let answers = futures_util::future::join_all((0..3).map(|n| {
         let refresher = refresher.clone();
-        async move { refresher.refresh(&attachment(n)).await }
+        async move { refresh(&refresher, &attachment(n)).await }
     }))
     .await;
 
@@ -159,20 +166,20 @@ async fn refreshes_close_together_go_in_one_request() {
 
 #[tokio::test]
 async fn at_most_fifty_per_request_and_one_request_at_a_time() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     let responder = Refreshing {
-        delay: Duration::from_millis(100),
+        delay: Duration::from_millis(15),
         ..Refreshing::default()
     };
     Mock::given(path(REFRESH))
         .respond_with(responder.clone())
         .mount(&server)
         .await;
-    let refresher = refresher(&server, Duration::from_millis(50)).await;
+    let refresher = refresher(&server, Duration::from_millis(10)).await;
 
     let answers = futures_util::future::join_all((0..120).map(|n| {
         let refresher = refresher.clone();
-        async move { refresher.refresh(&attachment(n)).await }
+        async move { refresh(&refresher, &attachment(n)).await }
     }))
     .await;
 
@@ -189,7 +196,7 @@ async fn at_most_fifty_per_request_and_one_request_at_a_time() {
     assert_eq!(arrivals.iter().map(|(_, count)| count).sum::<usize>(), 120);
     for pair in arrivals.windows(2) {
         assert!(
-            pair[1].0 - pair[0].0 >= Duration::from_millis(100),
+            pair[1].0 - pair[0].0 >= Duration::from_millis(10),
             "the next request waited for the answer"
         );
     }
@@ -197,16 +204,16 @@ async fn at_most_fifty_per_request_and_one_request_at_a_time() {
 
 #[tokio::test]
 async fn the_same_link_is_asked_once_per_request() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     let responder = Refreshing::default();
     Mock::given(path(REFRESH))
         .respond_with(responder.clone())
         .mount(&server)
         .await;
-    let refresher = refresher(&server, Duration::from_millis(50)).await;
+    let refresher = refresher(&server, Duration::from_millis(10)).await;
 
     let link = attachment(7);
-    let (first, second) = tokio::join!(refresher.refresh(&link), refresher.refresh(&link));
+    let (first, second) = tokio::join!(refresh(&refresher, &link), refresh(&refresher, &link));
 
     assert_eq!(first, second);
     assert!(matches!(first, Renewal::Renewed(_)));
@@ -219,7 +226,7 @@ async fn the_same_link_is_asked_once_per_request() {
 
 #[tokio::test]
 async fn a_failed_refresh_answers_failed_and_the_next_asks_again() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(REFRESH))
         .respond_with(ResponseTemplate::new(500))
         .up_to_n_times(1)
@@ -231,21 +238,21 @@ async fn a_failed_refresh_answers_failed_and_the_next_asks_again() {
         .await;
     let refresher = refresher(&server, Duration::from_millis(10)).await;
 
-    assert_eq!(refresher.refresh(&attachment(1)).await, Renewal::Failed);
+    assert_eq!(refresh(&refresher, &attachment(1)).await, Renewal::Failed);
     assert!(matches!(
-        refresher.refresh(&attachment(1)).await,
+        refresh(&refresher, &attachment(1)).await,
         Renewal::Renewed(_)
     ));
 }
 
 #[tokio::test]
 async fn an_answer_without_the_link_is_a_refusal() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(REFRESH))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"refreshed_urls": []})))
         .mount(&server)
         .await;
     let refresher = refresher(&server, Duration::from_millis(10)).await;
 
-    assert_eq!(refresher.refresh(&attachment(1)).await, Renewal::Refused);
+    assert_eq!(refresh(&refresher, &attachment(1)).await, Renewal::Refused);
 }

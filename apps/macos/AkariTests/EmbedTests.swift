@@ -9,15 +9,20 @@ import Testing
 // GIFVs, the link text hidden under its image, covers, and the list's clicks.
 @MainActor @Suite(.timeLimit(.minutes(1)))
 final class EmbedTests {
-    let list = MessageTableTests(onScreen: { _ in true })
+    private var _list: MessageTableTests?
+    var list: MessageTableTests {
+        if let _list {
+            return _list
+        }
+        let made = MessageTableTests(onScreen: { _ in true })
+        made.controller.actions = actions
+        made.window.setContentSize(NSSize(width: 900, height: 700))
+        made.window.layoutIfNeeded()
+        _list = made
+        return made
+    }
     let actions = RecordingMediaActions()
     let cache = ImageCache(source: FakeImageSource.stalling())
-
-    init() {
-        list.controller.actions = actions
-        list.window.setContentSize(NSSize(width: 900, height: 700))
-        list.window.layoutIfNeeded()
-    }
 
     func show(
         _ embeds: [Embed], content: String = "https://example.com/", hidesContent: Bool = false,
@@ -158,7 +163,8 @@ final class EmbedTests {
     func theLinkUnderItsImageIsHidden() throws {
         let image = embed(kind: .image, inline: true, title: nil, description: nil, media: [embedImage(640, 480)])
         show([image], hidesContent: true)
-        let text = try #require(try cell().subviews(of: MessageTextView.self).first { $0.string.contains("example") })
+        let text = try #require(
+            descendantViews(MessageTextView.self, in: try cell()).first { $0.string.contains("example") })
         #expect(text.isHidden)
     }
 
@@ -169,7 +175,7 @@ final class EmbedTests {
         let view = try #require(try views().first)
         #expect(view.textViews.allSatisfy { $0.isHidden }, "nothing of its text")
         let cover = try #require(view.subviews.compactMap { $0 as? MediaTileView }.first { !$0.isHidden && $0.coverShown == .spoiler })
-        cover.performClick(nil)
+        cover.click()
         #expect(actions.revealed == [MediaKey(messageId: MessageId(rawValue: 1), embed: 0, url: "https://example.com/")])
 
         show([embed(cover: .spoiler)], revealed: [MediaKey(messageId: MessageId(rawValue: 1), embed: 0, url: "https://example.com/")])
@@ -185,14 +191,14 @@ final class EmbedTests {
         let view = try #require(try views().first)
         #expect(view.textViews.allSatisfy { $0.isHidden })
         let cover = try #require(view.subviews.compactMap { $0 as? MediaTileView }.first { !$0.isHidden && $0.coverShown == .sensitive(shown: false) })
-        cover.eye.performClick(nil)
+        cover.eye.click()
         #expect(actions.toggled == [key])
 
         show([embed(cover: .sensitive)], shownSensitive: [key])
         let shown = try #require(try views().first)
         #expect(shown.textViews.contains { !$0.isHidden })
         #expect(!shown.eye.isHidden)
-        shown.eye.performClick(nil)
+        shown.eye.click()
         #expect(actions.toggled == [key, key])
     }
 
@@ -213,15 +219,15 @@ final class EmbedTests {
         show([embed(kind: .image, inline: true, title: nil, description: nil, media: [image], cover: .spoiler)])
         let tile = try #require(try views().first?.tiles.first)
         #expect(tile.coverShown == .spoiler)
-        tile.performClick(nil)
+        tile.click()
         #expect(actions.revealed == [MediaKey(messageId: MessageId(rawValue: 1), embed: 0, url: "https://example.com/")])
 
         show(
             [embed(kind: .image, inline: true, title: nil, description: nil, media: [image]),
              embed(1, thumbnail: embedImage(80, 80, embed: 1, slot: .thumbnail))])
-        try #require(try views().first?.tiles.first).performClick(nil)
+        try #require(try views().first?.tiles.first).click()
         let thumbnail = try #require(try views()[1].subviews.compactMap { $0 as? MediaTileView }.first { !$0.isHidden })
-        thumbnail.performClick(nil)
+        thumbnail.click()
         #expect(actions.opened == [image.key, embedImage(80, 80, embed: 1, slot: .thumbnail).key])
     }
 
@@ -249,7 +255,7 @@ final class EmbedTests {
         #expect(!pill.isHidden)
         #expect(view.tiles.first?.showsPlay == false, "the pill plays it, not the poster's own Play")
         #expect(pill.frame.height == 48)
-        pill.buttons[0].performClick(nil)
+        pill.buttons[0].click()
         #expect(actions.links.map(\.0) == [URL(string: "https://www.youtube.com/watch?v=x")!])
     }
 
@@ -282,7 +288,7 @@ final class EmbedTests {
         let gallery = [embedImage(640, 480), embedImage(640, 480, embed: 1), embedImage(640, 480, embed: 2)]
         show([embed(kind: .image, inline: true, title: nil, description: nil, media: gallery)])
 
-        try #require(try views().first?.tiles[1]).performClick(nil)
+        try #require(try views().first?.tiles[1]).click()
 
         #expect(viewer.view?.model.items.map(\.key) == gallery.map(\.key))
         #expect(viewer.view?.model.index == 1)
@@ -292,7 +298,7 @@ final class EmbedTests {
             poster: embedImage(498, 280, slot: .thumbnail), width: 498, height: 280, proxied: true,
             key: .embedMedia(channelId: ChannelId(rawValue: 10), messageId: MessageId(rawValue: 1), embed: 0, slot: .video))
         show([embed(kind: .gifv, inline: true, title: nil, description: nil, video: video)])
-        try #require(try views().first?.tiles.first).performClick(nil)
+        try #require(try views().first?.tiles.first).click()
         #expect(viewer.view?.model.items.map(\.kind) == [.gifv])
         viewer.close()
 
@@ -301,7 +307,7 @@ final class EmbedTests {
                 kind: .video, inline: true, title: nil, description: nil, url: "https://example.com/clip",
                 video: video)
         ])
-        try #require(try views().first?.tiles.first).performClick(nil)
+        try #require(try views().first?.tiles.first).click()
         #expect(viewer.view == nil)
         #expect(actions.links.map(\.0) == [URL(string: "https://example.com/clip")!])
     }
@@ -463,7 +469,7 @@ final class EmbedTests {
                 embeds: [embed(kind: .image, inline: true, title: nil, description: nil, media: [embedImage(640, 480)])],
                 hidesContent: true, edited: list.noon + 60)],
             reachedOldest: true, images: ImageCacheRef(cache), focused: true))
-        let texts = try cell().subviews(of: MessageTextView.self).filter { !$0.isHidden }
+        let texts = descendantViews(MessageTextView.self, in: try cell()).filter { !$0.isHidden }
         #expect(texts.contains { $0.string.contains("edited") })
     }
 
@@ -487,7 +493,7 @@ final class EmbedTests {
             hiddenEdited, body: NSAttributedString(), startsGroup: true,
             groupTime: "12:00", shortTime: "12:00", fullDate: "", editor: editor)
 
-        let visibleTexts = cell.subviews(of: MessageTextView.self).filter { !$0.isHidden }
+        let visibleTexts = descendantViews(MessageTextView.self, in: cell).filter { !$0.isHidden }
         #expect(!visibleTexts.contains { $0.string.contains("edited") })
 
         let editedHeight = MessageCell.height(
@@ -499,7 +505,7 @@ final class EmbedTests {
         cell.configure(
             emptyEdited, body: NSAttributedString(), startsGroup: true,
             groupTime: "12:00", shortTime: "12:00", fullDate: "", editor: editor)
-        let emptyTexts = cell.subviews(of: MessageTextView.self).filter { !$0.isHidden }
+        let emptyTexts = descendantViews(MessageTextView.self, in: cell).filter { !$0.isHidden }
         #expect(emptyTexts.contains { $0.string.contains("edited") })
     }
 
@@ -527,7 +533,7 @@ final class EmbedTests {
                 author: EmbedAuthor(name: "A", url: nil, icon: key), media: [embedImage(1200, 630)],
                 thumbnail: embedImage(80, 80, slot: .thumbnail), cover: .spoiler)])],
             reachedOldest: true, images: ImageCacheRef(covered), focused: true))
-        try await Task.sleep(for: .milliseconds(100))
+        await quiet(for: .milliseconds(100))
         let asked = source.requests.withLock { $0.filter { if case .embedMedia = $0.key { true } else { false } } }
         #expect(asked.isEmpty)
     }
@@ -559,7 +565,7 @@ final class EmbedTests {
                 poster: embedImage(498, 280, slot: .thumbnail), width: 498, height: 280, proxied: false,
                 key: .embedMedia(channelId: ChannelId(rawValue: 10), messageId: MessageId(rawValue: 1), embed: 0, slot: .video)))
         show([gifv])
-        try await Task.sleep(for: .milliseconds(100))
+        await quiet(for: .milliseconds(100))
 
         #expect(actions.videos.isEmpty)
     }
@@ -616,24 +622,19 @@ final class EmbedTests {
     }
 }
 
-extension NSView {
-    func subviews<View: NSView>(of type: View.Type) -> [View] {
-        subviews.flatMap { ($0 as? View).map { [$0] } ?? [] + $0.subviews(of: type) }
-    }
-}
-
 @MainActor
 struct EmbedDrawingTests {
+    // Dark on the view itself: callers resolve their colors after the window has gone.
     func drawn(_ view: NSView, size: NSSize, scale: CGFloat) throws -> NSBitmapImageRep {
-        let window = ScaledWindow.make(scale: scale)
-        window.appearance = NSAppearance(named: .darkAqua)
-        view.frame = NSRect(origin: .zero, size: size)
-        window.setContentSize(size)
-        window.contentView = view
-        view.layoutSubtreeIfNeeded()
-        // AppKit puts the subviews' layers into the tree when the window displays.
-        window.displayIfNeeded()
-        return try AttachmentDrawingTests.layerImage(of: view, scale: scale)
+        view.appearance = NSAppearance(named: .darkAqua)
+        return try ScaledWindow.with(scale: scale, size: size) { window in
+            view.frame = NSRect(origin: .zero, size: size)
+            window.contentView = view
+            view.layoutSubtreeIfNeeded()
+            // AppKit puts the subviews' layers into the tree when the window displays.
+            window.displayIfNeeded()
+            return try AttachmentDrawingTests.layerImage(of: view, scale: scale)
+        }
     }
 
     func shown(_ embed: Embed, cover: MediaTileView.Cover? = nil) -> EmbedView.Shown {

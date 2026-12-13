@@ -362,8 +362,7 @@ mod tests {
     use std::time::Duration;
 
     use akari_core::model::Snowflake;
-    use akari_core::properties::{Arch, ClientBuild, ClientProperties, DesktopOs, HostInfo};
-    use akari_core::{Endpoints, Token, TokenStore, TokenStoreError};
+    use akari_core::{Token, TokenStore, TokenStoreError};
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -457,20 +456,7 @@ mod tests {
     }
 
     fn client(server: &MockServer, store: Arc<FakeAccounts>) -> DiscordClient {
-        let host = HostInfo {
-            os: DesktopOs::MacOs,
-            os_version: "26.0.0".to_owned(),
-            kernel_release: "25.0.0".to_owned(),
-            arch: Arch::Arm64,
-            system_locale: "en-US".to_owned(),
-        };
-        let properties = ClientProperties::desktop(&host, &ClientBuild::current(DesktopOs::MacOs));
-        let endpoints = Endpoints {
-            api: format!("{}/api/v9/", server.uri()),
-            allow_plaintext: true,
-            ..Endpoints::default()
-        };
-        DiscordClient::with_endpoints(properties, store, endpoints).unwrap()
+        crate::tests::client(&server.uri(), None, store)
     }
 
     async fn expect_logout(server: &MockServer, token: &str) {
@@ -503,7 +489,7 @@ mod tests {
 
     #[tokio::test]
     async fn logging_in_again_ends_the_old_session_and_keeps_the_new_token() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         expect_logout(&server, "old-token").await;
         let store = Arc::new(FakeAccounts {
             selecting_fails: true,
@@ -518,7 +504,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_switch_that_cant_be_selected_ends_the_new_session() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         expect_logout(&server, "new-token").await;
         let store = Arc::new(FakeAccounts {
             selecting_fails: true,
@@ -535,7 +521,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_new_session_ends_even_when_its_token_cant_be_deleted() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         expect_logout(&server, "new-token").await;
         let store = Arc::new(FakeAccounts {
             selecting_fails: true,
@@ -550,7 +536,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreadable_keychain_ends_the_new_session() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         expect_logout(&server, "new-token").await;
         let store = Arc::new(FakeAccounts {
             reading_fails: true,
@@ -564,7 +550,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_token_that_cant_be_saved_ends_its_session() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         expect_logout(&server, "new-token").await;
         let store = Arc::new(FakeAccounts {
             saving_fails: true,
@@ -579,12 +565,11 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreadable_old_token_is_reported_not_ignored() {
-        let server = MockServer::start().await;
         let store = Arc::new(FakeAccounts {
             loading_fails: true,
             ..FakeAccounts::with(1, "old-token")
         });
-        let client = client(&server, store.clone());
+        let client = crate::tests::client("http://127.0.0.1:9", None, store.clone());
 
         let replaced = replaced_session(&client, Some(Snowflake::new(1)), &login_as(1)).await;
 
@@ -597,23 +582,29 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn keychain_calls_run_off_the_runtime_thread() {
-        let server = MockServer::start().await;
         let (send, receive) = mpsc::channel();
         let store = Arc::new(FakeAccounts {
             signal: Some(Mutex::new(receive)),
             ..FakeAccounts::default()
         });
+        let client = crate::tests::client("http://127.0.0.1:9", None, store.clone());
         let signal = tokio::spawn(async move { send.send(()) });
 
-        let code = finish(&client(&server, store.clone()), &store, login_as(1)).await;
+        let code = finish(&client, &store, login_as(1)).await;
 
         assert_eq!(code, ExitCode::SUCCESS);
-        assert!(signal.await.unwrap().is_ok());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), signal)
+                .await
+                .expect("signal task timed out")
+                .unwrap()
+                .is_ok()
+        );
     }
 
     #[tokio::test]
     async fn logout_without_discord_deletes_locally_and_warns() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         Mock::given(path("/api/v9/auth/logout"))
             .respond_with(ResponseTemplate::new(503))
             .mount(&server)

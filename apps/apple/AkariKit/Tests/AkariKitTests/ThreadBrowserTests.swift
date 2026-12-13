@@ -69,7 +69,7 @@ final class ThreadBrowserTests {
 
     func inChannel11() -> SessionModel {
         world()
-        let session = SessionModel(userId: id(1), account: account) { _ in }
+        let session = testSession(userId: id(1), account: account) { _ in }
         session.start()
         session.open(.guild(id(1)))
         session.open(channel: id(11))

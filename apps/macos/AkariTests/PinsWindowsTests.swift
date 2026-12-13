@@ -60,15 +60,8 @@ final class PinsWindowsTests {
         _ what: String = "", _ condition: () throws -> Bool,
         sourceLocation: SourceLocation = #_sourceLocation
     ) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while ContinuousClock.now < deadline {
-            host.layoutSubtreeIfNeeded()
-            if try condition() {
-                return
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        Issue.record("not within 5 s: \(what)", sourceLocation: sourceLocation)
+        try await AkariTests.waitUntil(
+            what, layingOut: host, condition, sourceLocation: sourceLocation)
     }
 
     var shields: [ShieldWindow] {
@@ -98,37 +91,28 @@ final class PinsWindowsTests {
         host.layoutSubtreeIfNeeded()
         for child in window.childWindows ?? [] {
             child.orderOut(nil)
+            child.close()
         }
+        window.contentView = nil
         window.orderOut(nil)
+        window.close()
         windows.expectNoneLeft()
     }
 
     func fromTop(_ rect: NSRect) -> NSRect {
-        NSRect(
-            x: rect.minX - window.frame.minX, y: window.frame.maxY - rect.maxY,
-            width: rect.width, height: rect.height)
+        window.rectFromTop(rect)
     }
 
     func screenPoint(fromTop x: CGFloat, _ y: CGFloat) -> NSPoint {
-        NSPoint(x: window.frame.minX + x, y: window.frame.maxY - y)
+        window.screenPoint(fromTop: x, y)
     }
 
     func mouse(_ type: NSEvent.EventType, at point: NSPoint, in target: NSWindow, settle: Bool = true) throws -> NSEvent {
-        if settle {
-            try settleEvents(in: target)
-        }
-        return try #require(
-            NSEvent.mouseEvent(
-                with: type, location: target.convertPoint(fromScreen: point), modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber,
-                context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        try target.screenMouse(type, at: point, settle: settle)
     }
 
     func click(at point: NSPoint, in target: NSWindow) async throws {
-        try await Presses.one {
-            target.sendEvent(try mouse(.leftMouseDown, at: point, in: target))
-            target.sendEvent(try mouse(.leftMouseUp, at: point, in: target, settle: false))
-        }
+        try await target.screenClick(at: point)
     }
 
     func opened() async throws -> ContainerPanel {
@@ -175,12 +159,7 @@ final class PinsWindowsTests {
         let pins = try await opened()
         window.makeFirstResponder(nil)
 
-        pins.sendEvent(
-            try #require(
-                NSEvent.keyEvent(
-                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                    windowNumber: pins.windowNumber, context: nil, characters: "\u{1b}",
-                    charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
+        pins.sendEvent(try #require(escapeKey(windowNumber: pins.windowNumber)))
 
         try await waitUntil("closed") { session.pins == nil && (window.childWindows ?? []).isEmpty }
         #expect(keyed.last === window)
@@ -199,12 +178,7 @@ final class PinsWindowsTests {
         defer { prior.removeFromSuperview() }
         #expect(window.makeFirstResponder(prior))
 
-        pins.sendEvent(
-            try #require(
-                NSEvent.keyEvent(
-                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                    windowNumber: pins.windowNumber, context: nil, characters: "\u{1b}",
-                    charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
+        pins.sendEvent(try #require(escapeKey(windowNumber: pins.windowNumber)))
 
         try await waitUntil("closed") { session.pins == nil && (window.childWindows ?? []).isEmpty }
         #expect(keyed.last === window)
@@ -236,12 +210,7 @@ final class PinsWindowsTests {
     }
 
     func escape(in panel: NSWindow) throws {
-        panel.sendEvent(
-            try #require(
-                NSEvent.keyEvent(
-                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                    windowNumber: panel.windowNumber, context: nil, characters: "\u{1b}",
-                    charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
+        panel.sendEvent(try #require(escapeKey(windowNumber: panel.windowNumber)))
     }
 
     func attached<W: NSWindow>(_ panel: W, to parent: NSWindow) -> W {
@@ -263,17 +232,19 @@ final class PinsWindowsTests {
             attached(ContainerPanel(keyable: false), to: window),
             attached(ContainerPanel(keyable: true), to: other),
         ]
+        defer {
+            for decoy in decoys {
+                decoy.parent?.removeChildWindow(decoy)
+                decoy.close()
+            }
+            other.close()
+            close()
+        }
 
         try escape(in: pins)
 
         try await waitUntil("closed") { session.pins == nil }
         #expect(keyed.last === window)
-        for decoy in decoys {
-            decoy.parent?.removeChildWindow(decoy)
-            decoy.orderOut(nil)
-        }
-        other.orderOut(nil)
-        close()
     }
 
     @Test
@@ -298,7 +269,7 @@ final class PinsWindowsTests {
         let pins = try await opened()
         let content = try #require(pins.contentView)
 
-        let previews = MessageMenuAreaTests.views(MessagePreviewView.self, in: content)
+        let previews = descendantViews(MessagePreviewView.self, in: content)
 
         #expect(!previews.isEmpty)
         #expect(previews.allSatisfy { $0.cell.images === session.images })
@@ -345,9 +316,7 @@ final class PinsWindowsTests {
 
     // The popout looks at the key a main queue turn after the notification.
     func nextTurn() async {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.main.async { continuation.resume() }
-        }
+        await nextMainTurns(1)
     }
 
     // Its question taking the key, the popout taking it back and another app coming forward leave
@@ -372,12 +341,14 @@ final class PinsWindowsTests {
         notifications.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
 
         let other = TestWindow.make(size: NSSize(width: 400, height: 300))
+        defer {
+            other.close()
+            close()
+        }
         takeKey(other)
 
         try await waitUntil("closed") { session.pins == nil && pinsPanel == nil }
         #expect(keyed.last === other)
-        other.orderOut(nil)
-        close()
     }
 }
 
@@ -434,7 +405,7 @@ struct PinQuestionWindowTests {
 
     func question(in panel: ContainerPanel) throws -> MessageQuestionView {
         let content = try #require(panel.contentView)
-        return try #require(MessageMenuAreaTests.views(MessageQuestionView.self, in: content).first)
+        return try #require(descendantViews(MessageQuestionView.self, in: content).first)
     }
 
     func close() {
@@ -449,7 +420,7 @@ struct PinQuestionWindowTests {
 
     // Whatever an earlier answer started reaches the account before this pin does.
     func pinAfterwards(_ row: MessageListModel.Row) async throws {
-        try question(in: try await ask(row)).confirm.performClick(nil)
+        try question(in: try await ask(row)).confirm.click()
         try await view.waitUntil("the pin") { pinCalls.contains("pin \(row.message.id.rawValue)") }
     }
 
@@ -459,7 +430,7 @@ struct PinQuestionWindowTests {
 
         let panel = try await ask(row)
         #expect((shield?.backgroundColor.alphaComponent ?? 0) > 0.5)
-        try question(in: panel).confirm.performClick(nil)
+        try question(in: panel).confirm.click()
 
         try await view.waitUntil("the pin") { !pinCalls.isEmpty }
         #expect(pinCalls == ["pin \(row.message.id.rawValue)"])
@@ -473,19 +444,15 @@ struct PinQuestionWindowTests {
 
     @Test(arguments: Closing.allCases)
     func everyOtherWayOutPinsNothing(_ closing: Closing) async throws {
+        defer { close() }
         let (row, other) = try rows()
         let panel = try await ask(row)
 
         switch closing {
         case .cancel:
-            try question(in: panel).cancel.performClick(nil)
+            try question(in: panel).cancel.click()
         case .escape:
-            panel.sendEvent(
-                try #require(
-                    NSEvent.keyEvent(
-                        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                        windowNumber: panel.windowNumber, context: nil, characters: "\u{1b}",
-                        charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
+            panel.sendEvent(try #require(escapeKey(windowNumber: panel.windowNumber)))
         case .commandW:
             panel.performClose(nil)
         case .pressOutside:
@@ -497,11 +464,11 @@ struct PinQuestionWindowTests {
         try await view.waitUntil("closed") { session.pinQuestion == nil && self.panel == nil }
         try await pinAfterwards(other)
         #expect(pinCalls == ["pin \(other.message.id.rawValue)"])
-        close()
     }
 
     @Test
     func theQuestionStaysWhileAnotherAppIsActive() async throws {
+        defer { close() }
         let (row, _) = try rows()
         let panel = try await ask(row)
 
@@ -510,11 +477,11 @@ struct PinQuestionWindowTests {
         #expect(session.pinQuestion != nil)
         #expect(self.panel === panel && panel.isVisible)
         session.answerPinQuestion(false)
-        close()
     }
 
     @Test
     func aNewQuestionHasAWindowOfItsOwn() async throws {
+        defer { close() }
         let (row, other) = try rows()
         let first = try await ask(row)
         let list = try #require(session.messages)
@@ -524,7 +491,6 @@ struct PinQuestionWindowTests {
         try await view.waitUntil("the new window") { panel !== first && panel?.isVisible == true }
         #expect(!first.isVisible)
         session.answerPinQuestion(false)
-        close()
     }
 }
 
@@ -570,7 +536,7 @@ struct PinLineWiringTests {
             size: NSSize(width: 1100, height: 700))
         var line: MessageTextView?
         try await view.waitUntil("the pin's line") {
-            line = MessageMenuAreaTests.views(MessageTextView.self, in: view.host)
+            line = descendantViews(MessageTextView.self, in: view.host)
                 .first { $0.string.contains("pinned messages") }
             return line != nil
         }
@@ -623,12 +589,9 @@ struct PinsButtonInTheHeaderTests {
         return try #require(found)
     }
 
-    func drawn(_ view: ShownView) throws -> (NSPoint) -> NSColor? {
-        view.host.layoutSubtreeIfNeeded()
-        let rep = try #require(view.host.bitmapImageRepForCachingDisplay(in: view.host.bounds))
-        view.host.cacheDisplay(in: view.host.bounds, to: rep)
-        let scale = CGFloat(rep.pixelsWide) / view.host.bounds.width
-        return { rep.colorAt(x: Int($0.x * scale), y: Int($0.y * scale))?.usingColorSpace(.sRGB) }
+    func drawn(_ view: ShownView, in rect: NSRect) throws -> (NSPoint) -> NSColor? {
+        let rendered = try view.host.rendered(in: rect)
+        return { rendered.color($0.x - rect.minX, $0.y - rect.minY) }
     }
 
     // The brightest of the pin's 20 box, in the 32 box's middle.
@@ -653,44 +616,47 @@ struct PinsButtonInTheHeaderTests {
     @Test
     func theDotShowsWhileTheChannelHasPinsTheUserHasntSeen() async throws {
         let (session, view) = screen { $0.pinsDot = true }
+        defer { close(session, view) }
         let box = try await button(in: view)
 
-        let dot = try drawn(view)(NSPoint(x: box.minX + 23, y: box.minY + 23))
+        let dot = try drawn(view, in: box)(NSPoint(x: box.minX + 23, y: box.minY + 23))
 
         let red = dot?.redComponent ?? 0
         #expect(red > 0.75 && red - (dot?.greenComponent ?? 1) > 0.35 && red - (dot?.blueComponent ?? 1) > 0.35, "\(String(describing: dot))")
-        close(session, view)
     }
 
     @Test
     func itIsSelectedWhileThePopoutIsOpen() async throws {
         let (session, view) = screen()
+        defer { close(session, view) }
         let box = try await button(in: view)
-        let rest = ink(try drawn(view), in: box)
+        let rest = ink(try drawn(view, in: box), in: box)
 
         session.togglePins()
 
         var open = rest
         try await view.waitUntil("selected") {
-            open = ink(try drawn(view), in: box)
+            open = ink(try drawn(view, in: box), in: box)
             return open > rest + 0.1
         }
         #expect(open > rest + 0.1, "\(open) against \(rest)")
-        close(session, view)
     }
 
     @Test
     func behindTheAgeGateItHasNoHand() async throws {
-        let (session, view) = screen()
-        let box = try await button(in: view)
-        close(session, view)
+        let box: NSRect
+        do {
+            let (session, view) = screen()
+            defer { close(session, view) }
+            box = try await button(in: view)
+        }
 
         let (gated, gate) = screen { $0.ageGated = true }
+        defer { close(gated, gate) }
         try await gate.waitUntil("the header") { !gate.hands().isEmpty }
 
         #expect(gated.pinsDisabled)
         #expect(!gate.hands().contains { $0.intersects(box) })
-        close(gated, gate)
     }
 }
 
@@ -708,9 +674,10 @@ final class Releases {
         weak var object: AnyObject?
         let name: String
 
-        init(_ object: AnyObject) {
+        init(_ object: AnyObject, test: String?) {
             self.object = object
-            name = String(describing: type(of: object)).components(separatedBy: "<").first ?? ""
+            let typeName = String(describing: type(of: object)).components(separatedBy: "<").first ?? ""
+            name = test.map { "\(typeName) (\($0))" } ?? typeName
         }
     }
 
@@ -737,11 +704,12 @@ final class Releases {
         guard let window else {
             return
         }
-        held[ObjectIdentifier(window)] = Held(window)
+        let test = Test.current?.name
+        held[ObjectIdentifier(window)] = Held(window, test: test)
         var views = window.contentView.map { [$0] } ?? []
         while let view = views.popLast() {
             if Self.kept(view) {
-                held[ObjectIdentifier(view)] = Held(view)
+                held[ObjectIdentifier(view)] = Held(view, test: test)
             }
             views += view.subviews
         }
@@ -756,8 +724,12 @@ final class Releases {
             watch(window)
         }
         let deadline = ContinuousClock.now + .seconds(5)
+        var delay: Duration = .milliseconds(2)
         while ContinuousClock.now < deadline, held.values.contains(where: { $0.object != nil }) {
-            try await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(for: delay)
+            if delay < .milliseconds(20) {
+                delay = min(delay * 2, .milliseconds(20))
+            }
         }
         var alive: [String: Int] = [:]
         for kept in held.values where kept.object != nil {
@@ -866,9 +838,7 @@ struct PinsShortcutUnderSheetsTests {
 
     func activate() async throws {
         NSApp.activate(ignoringOtherApps: true)
-        for _ in 0..<40 where !NSApp.isActive {
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        try await eventually { NSApp.isActive }
         view.window.makeKeyAndOrderFront(nil)
         try await view.waitUntil("the window key") { NSApp.keyWindow === view.window }
     }
@@ -876,11 +846,9 @@ struct PinsShortcutUnderSheetsTests {
     func commandP() throws -> NSEvent {
         let window = try #require(NSApp.keyWindow)
         return try #require(
-            NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: .command,
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, characters: "p", charactersIgnoringModifiers: "p", isARepeat: false,
-                keyCode: 35))
+            keyDown(
+                "p", keyCode: 35, modifiers: .command, windowNumber: window.windowNumber,
+                timestamp: ProcessInfo.processInfo.systemUptime))
     }
 
     // The form's ✕, in the split's card at the window's right.
@@ -903,17 +871,17 @@ struct PinsShortcutUnderSheetsTests {
         return sheet
     }
 
-    static func buttons(in view: NSView) -> [NSButton] {
-        ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap { buttons(in: $0) }
-    }
-
     func press(_ title: String, in sheet: NSWindow) throws {
-        let all = Self.buttons(in: try #require(sheet.contentView))
-        try #require(all.first { $0.title == title }, "\(all.map(\.title))").performClick(nil)
+        let all = descendantViews(NSButton.self, in: try #require(sheet.contentView))
+        try #require(all.first { $0.title == title }, "\(all.map(\.title))").click()
     }
 
     @Test(.tags(.onScreen), .enabled(if: TestWindow.screenTests))
     func commandPLeavesThePopoutShutUnderTheFormsQuestionAndALinksConfirmation() async throws {
+        defer {
+            session.close()
+            view.close()
+        }
         let shortcut = try Shortcut(session: session)
         defer { shortcut.restore() }
         try await activate()
@@ -941,8 +909,6 @@ struct PinsShortcutUnderSheetsTests {
         session.closePins()
         back()
         try await view.waitUntil("the confirmation gone") { view.window.attachedSheet == nil }
-        session.close()
-        view.close()
     }
 }
 
@@ -954,6 +920,7 @@ struct PinsCommandsTests {
 
         var forumFakes = ForumFakes()
         let forumSession = forumFakes.session()
+        defer { forumSession.close() }
         forumSession.open(channel: ForumFakes.forum)
         #expect(forumSession.pinsChannel == nil)
         #expect(!PinsCommands.enabled(forumSession))
@@ -991,6 +958,22 @@ struct PinsCommandsTests {
         #expect(!PinsCommands.enabled(gatedSession))
     }
 
+    private func viewerModel() throws -> ViewerModel {
+        let item = ViewerModel.Item(
+            AkariFFI.Attachment(
+                id: AttachmentId(rawValue: 1), filename: "a.png", title: nil, description: nil,
+                contentType: nil, size: 100, kind: .image, width: 100, height: 100,
+                placeholder: nil, spoiler: false, animated: false,
+                key: .attachment(
+                    channelId: FakeBrowserStore.parent, messageId: MessageId(rawValue: 1),
+                    attachmentId: AttachmentId(rawValue: 1)),
+                display: .media, cover: nil))
+        return try #require(
+            ViewerModel(
+                items: [item], index: 0, author: author(2, "Ray"), authorName: "Ray",
+                timestamp: Date(), hidesDownloads: false, account: ViewerAccount()))
+    }
+
     @Test
     func enabledAndToggleAreBlockedWhileMediaViewerIsOpen() throws {
         let fake = FakeBrowserStore()
@@ -1002,13 +985,7 @@ struct PinsCommandsTests {
         let list = try #require(session.messages)
         #expect(PinsCommands.enabled(session))
 
-        let window = TestWindow.hide(
-            ViewerTests.KeyWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 640, height: 480), styleMask: [.titled],
-                backing: .buffered, defer: false))
-        window.isReleasedWhenClosed = false
-        window.animationBehavior = .none
-        window.contentView = NSView()
+        let window = TestWindow.key(size: NSSize(width: 640, height: 480), content: NSView(), orderedFront: false)
         let viewer = MediaViewer()
         viewer.reducesMotion = { true }
         viewer.focus = WindowFocus(makeKey: { _ in }, notifications: NotificationCenter())
@@ -1017,19 +994,7 @@ struct PinsCommandsTests {
             viewer.close()
             window.close()
         }
-        let item = ViewerModel.Item(
-            AkariFFI.Attachment(
-                id: AttachmentId(rawValue: 1), filename: "a.png", title: nil, description: nil,
-                contentType: nil, size: 100, kind: .image, width: 100, height: 100,
-                placeholder: nil, spoiler: false, animated: false,
-                key: .attachment(
-                    channelId: FakeBrowserStore.parent, messageId: MessageId(rawValue: 1),
-                    attachmentId: AttachmentId(rawValue: 1)),
-                display: .media, cover: nil))
-        let model = try #require(
-            ViewerModel(
-                items: [item], index: 0, author: author(2, "Ray"), authorName: "Ray",
-                timestamp: Date(), hidesDownloads: false, account: ViewerAccount()))
+        let model = try viewerModel()
 
         viewer.open(model, in: window, images: nil)
         #expect(session.showsModal)
@@ -1059,32 +1024,14 @@ struct PinsCommandsTests {
             markServerRead: {})
         controller.actions = bridge
 
-        let window = TestWindow.hide(
-            ViewerTests.KeyWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 640, height: 480), styleMask: [.titled],
-                backing: .buffered, defer: false))
-        window.isReleasedWhenClosed = false
-        window.animationBehavior = .none
-        window.contentView = NSView()
+        let window = TestWindow.key(size: NSSize(width: 640, height: 480), content: NSView(), orderedFront: false)
         controller.viewer.reducesMotion = { true }
         controller.viewer.focus = WindowFocus(makeKey: { _ in }, notifications: NotificationCenter())
         defer {
             controller.viewer.close()
             window.close()
         }
-        let item = ViewerModel.Item(
-            AkariFFI.Attachment(
-                id: AttachmentId(rawValue: 1), filename: "a.png", title: nil, description: nil,
-                contentType: nil, size: 100, kind: .image, width: 100, height: 100,
-                placeholder: nil, spoiler: false, animated: false,
-                key: .attachment(
-                    channelId: FakeBrowserStore.parent, messageId: MessageId(rawValue: 1),
-                    attachmentId: AttachmentId(rawValue: 1)),
-                display: .media, cover: nil))
-        let model = try #require(
-            ViewerModel(
-                items: [item], index: 0, author: author(2, "Ray"), authorName: "Ray",
-                timestamp: Date(), hidesDownloads: false, account: ViewerAccount()))
+        let model = try viewerModel()
 
         controller.viewer.open(model, in: window, images: nil)
         #expect(list.mediaViewerOpen)
@@ -1112,19 +1059,7 @@ struct PinsCommandsTests {
         #expect(!list.mediaViewerOpen)
         #expect(!session.showsModal)
 
-        let item = ViewerModel.Item(
-            AkariFFI.Attachment(
-                id: AttachmentId(rawValue: 1), filename: "a.png", title: nil, description: nil,
-                contentType: nil, size: 100, kind: .image, width: 100, height: 100,
-                placeholder: nil, spoiler: false, animated: false,
-                key: .attachment(
-                    channelId: FakeBrowserStore.parent, messageId: MessageId(rawValue: 1),
-                    attachmentId: AttachmentId(rawValue: 1)),
-                display: .media, cover: nil))
-        let model = try #require(
-            ViewerModel(
-                items: [item], index: 0, author: author(2, "Ray"), authorName: "Ray",
-                timestamp: Date(), hidesDownloads: false, account: ViewerAccount()))
+        let model = try viewerModel()
         let viewerActions = ViewerActions(
             model: model, pasteboard: .general, openURL: { _ in },
             chooseSaveURL: { _ in nil }, onFailure: { _ in })
@@ -1164,19 +1099,7 @@ struct PinsCommandsTests {
         session.closeThreadBrowser()
         #expect(ThreadCommands.enabled(session))
 
-        let item = ViewerModel.Item(
-            AkariFFI.Attachment(
-                id: AttachmentId(rawValue: 1), filename: "a.png", title: nil, description: nil,
-                contentType: nil, size: 100, kind: .image, width: 100, height: 100,
-                placeholder: nil, spoiler: false, animated: false,
-                key: .attachment(
-                    channelId: FakeBrowserStore.parent, messageId: MessageId(rawValue: 1),
-                    attachmentId: AttachmentId(rawValue: 1)),
-                display: .media, cover: nil))
-        let model = try #require(
-            ViewerModel(
-                items: [item], index: 0, author: author(2, "Ray"), authorName: "Ray",
-                timestamp: Date(), hidesDownloads: false, account: ViewerAccount()))
+        let model = try viewerModel()
         let viewerActions = ViewerActions(
             model: model, pasteboard: .general, openURL: { _ in },
             chooseSaveURL: { _ in nil }, onFailure: { _ in })

@@ -50,8 +50,8 @@ struct ReplyLineHitTests {
         let content = try cell(5).replyLine.content
         let symbol = try #require(content.trailingFrame)
 
-        (try hit(NSPoint(x: content.textFrame.midX, y: 9), in: content) as? NSButton)?.performClick(nil)
-        (try hit(NSPoint(x: symbol.midX, y: symbol.midY), in: content) as? NSButton)?.performClick(nil)
+        (try hit(NSPoint(x: content.textFrame.midX, y: 9), in: content) as? NSButton)?.click()
+        (try hit(NSPoint(x: symbol.midX, y: symbol.midY), in: content) as? NSButton)?.click()
 
         #expect(list.actions.calls.filter { $0.hasPrefix("jump") } == ["jump to target of 5", "jump to target of 5"])
     }

@@ -3,15 +3,15 @@
 mod support;
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use akari_core::media::{AnimatedFormat, EmbedSlot, ImageError, ImageKey, ImageRequest};
 use akari_core::model::Snowflake;
 use akari_core::{DiscordClient, Endpoints, MessageLoad, Token};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path, query_param};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
+use crate::support::TempDir;
 use crate::support::gateway::Logs;
 use crate::support::gif::{self, Shape};
 
@@ -24,37 +24,32 @@ const ELSEWHERE_AS_WEBP: u64 = 400_000_000_000_000_095;
 const ELSEWHERE_TOO_HEAVY: u64 = 400_000_000_000_000_096;
 const TOKEN: &str = "heavy-gif-test-token.secret";
 
-// A GIF that never played: 10 159 614 bytes (286 MB decoded), which the media proxy gave back
-// at 33 532 759, past the 16 MB a display file may weigh.
+// After a GIF that never played (327 frames, 10 MB, its proxy copy 33.5 MB): each size sits on the
+// same side of each cap as there.
 const UPLOAD: Shape = Shape {
     width: 540,
     height: 405,
-    frames: 327,
-    bytes: 10_159_614,
+    frames: 2,
+    bytes: 16 * 1024,
 };
-const PROXY_COPY: usize = 33_532_759;
-// The proxy's animated WebP of it: 3.6 KB over the cap at its full size, 7.2 MB at 512 × 384.
-const WEBP_FULL: usize = 16 * 1024 * 1024 + 3_686;
-const WEBP_SMALL: usize = 7_200_000;
+const PROXY_COPY: usize = 16 * 1024 * 1024 + 64;
+// The proxy's animated WebP of it: over the 16 MiB cap at full size, under it at 512 × 384.
+const WEBP_FULL: usize = 16 * 1024 * 1024 + 64;
+const WEBP_SMALL: usize = 64 * 1024;
 // A byte past what Akari streams to disk.
 const TOO_HEAVY: usize = 64 * 1024 * 1024 + 1;
 
 fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() as i64)
+    support::now_secs()
 }
 
 fn message(id: u64, attachments: Value, embeds: Value) -> Value {
-    json!({
-        "id": id.to_string(), "type": 0, "content": "", "channel_id": CHANNEL.to_string(),
-        "author": {"id": "4243", "username": "mira", "global_name": null,
-                   "avatar": null, "discriminator": "0", "public_flags": 0},
-        "attachments": attachments, "embeds": embeds,
-        "mentions": [], "mention_roles": [], "pinned": false, "mention_everyone": false,
-        "tts": false, "timestamp": "2026-10-11T12:00:00.000000+00:00",
-        "edited_timestamp": null, "flags": 0, "components": []
-    })
+    let mut message = support::message_json(id, CHANNEL, "");
+    message["author"] = json!({"id": "4243", "username": "mira", "global_name": null,
+                               "avatar": null, "discriminator": "0", "public_flags": 0});
+    message["attachments"] = attachments;
+    message["embeds"] = embeds;
+    message
 }
 
 fn gif_answer(bytes: Vec<u8>) -> ResponseTemplate {
@@ -82,15 +77,11 @@ fn webp_answer(width: u32, height: u32, bytes: usize) -> ResponseTemplate {
 #[tokio::test]
 async fn a_gif_the_proxy_makes_too_heavy_plays() {
     let logs = Logs::capture();
-    let cdn = MockServer::start().await;
-    let media = MockServer::start().await;
+    let cdn = MockServer::builder().start().await;
+    let media = MockServer::builder().start().await;
     let upload = gif::animated(&UPLOAD);
     let copy = gif::heavier(&upload, PROXY_COPY - upload.len());
     assert_eq!(copy.len(), PROXY_COPY);
-    assert_eq!(
-        UPLOAD.frames * usize::from(UPLOAD.width) * usize::from(UPLOAD.height) * 4,
-        286_059_600
-    );
     let file = format!("/attachments/{CHANNEL}/{ATTACHMENT}/secret-file-name.gif");
     let external = "/external/abc/https/example.com/secret-file-name.gif";
     let external_as_webp = "/external/def/https/example.com/secret-file-name.gif";
@@ -178,15 +169,16 @@ async fn a_gif_the_proxy_makes_too_heavy_plays() {
         .respond_with(gif_answer(gif::heavier(&upload, TOO_HEAVY - upload.len())))
         .mount(&media)
         .await;
-    for copied in [file.as_str(), external, external_as_webp] {
-        Mock::given(method("GET"))
-            .and(path(copied))
-            .respond_with(gif_answer(copy.clone()))
-            .mount(&media)
-            .await;
-    }
-    let directory = std::env::temp_dir().join(format!("akari-heavy-gif-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
+    let copied_file = file.clone();
+    Mock::given(method("GET"))
+        .and(move |req: &Request| {
+            let p = req.url.path();
+            p == copied_file || p == external || p == external_as_webp
+        })
+        .respond_with(gif_answer(copy.clone()))
+        .mount(&media)
+        .await;
+    let directory = TempDir::new("heavy-gif");
     let endpoints = Endpoints {
         gateway: "ws://127.0.0.1:9/".to_owned(),
         api: format!("{}/api/v9/", cdn.uri()),
@@ -198,7 +190,7 @@ async fn a_gif_the_proxy_makes_too_heavy_plays() {
     let client =
         DiscordClient::with_endpoints(support::properties(), Arc::new(support::NoStore), endpoints)
             .unwrap_or_else(|err| panic!("client setup failed: {err}"))
-            .with_image_cache(directory.clone());
+            .with_image_cache(directory.path().to_path_buf());
     let account = client
         .account(Token::new(TOKEN.to_owned()), Snowflake::new(1))
         .unwrap_or_else(|err| panic!("{err}"));
@@ -274,7 +266,6 @@ async fn a_gif_the_proxy_makes_too_heavy_plays() {
         })
         .count();
     account.close();
-    let _ = std::fs::remove_dir_all(&directory);
 
     for (answer, kept) in &answers {
         let file = answer

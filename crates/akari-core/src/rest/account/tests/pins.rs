@@ -22,7 +22,7 @@ fn pin(id: u64, pinned_at: Value) -> Value {
 }
 
 async fn answering(answer: ResponseTemplate) -> MockServer {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path_regex("/pins"))
         .respond_with(answer)
         .mount(&server)
@@ -117,10 +117,16 @@ async fn a_pin_that_does_not_read_is_left_out_and_a_missing_time_or_more_is_none
 #[tokio::test]
 async fn an_answer_that_is_no_page_of_pins_is_unexpected() {
     // An object without `items` would read as an empty last page and take every pin listed.
+    let server = MockServer::builder().start().await;
+    let rest = rest(&server).await;
     for answer in [json!([created()]), json!({}), json!({"has_more": false})] {
-        let server = answering(ResponseTemplate::new(200).set_body_json(answer.clone())).await;
+        server.reset().await;
+        Mock::given(path_regex("/pins"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer.clone()))
+            .mount(&server)
+            .await;
 
-        let failed = rest(&server).await.list_pins(channel(), None, 25).await;
+        let failed = rest.list_pins(channel(), None, 25).await;
 
         assert!(
             matches!(failed, Err(RequestError::UnexpectedResponse)),
@@ -188,8 +194,13 @@ async fn call(rest: &AccountRest, which: &str) -> Result<(), RequestError> {
 
 #[tokio::test]
 async fn listing_pinning_and_unpinning_are_asked_once_more_after_a_429_and_never_a_third_time() {
+    let limited = MockServer::builder().start().await;
     for which in CALLS {
-        let limited = answering(rate_limited(Some(0.02))).await;
+        limited.reset().await;
+        Mock::given(path_regex("/pins"))
+            .respond_with(rate_limited(Some(0.01)))
+            .mount(&limited)
+            .await;
 
         let failed = call(&rest(&limited).await, which).await;
 
@@ -204,11 +215,17 @@ async fn listing_pinning_and_unpinning_are_asked_once_more_after_a_429_and_never
 #[tokio::test]
 async fn listing_pinning_and_unpinning_are_asked_once_more_after_a_502_504_or_a_broken_connection()
 {
+    let failing = MockServer::builder().start().await;
+    let rest = rest(&failing).await;
     for which in CALLS {
         for status in [502, 504] {
-            let failing = answering(ResponseTemplate::new(status)).await;
+            failing.reset().await;
+            Mock::given(path_regex("/pins"))
+                .respond_with(ResponseTemplate::new(status))
+                .mount(&failing)
+                .await;
 
-            let failed = call(&rest(&failing).await, which).await;
+            let failed = call(&rest, which).await;
 
             assert!(
                 matches!(failed, Err(RequestError::ServerError { .. })),
@@ -229,12 +246,17 @@ async fn listing_pinning_and_unpinning_are_asked_once_more_after_a_502_504_or_a_
 // The ack's sender retries it, and mustn't be held up meanwhile.
 #[tokio::test]
 async fn the_pins_ack_is_asked_once_whatever_the_answer() {
+    let server = MockServer::builder().start().await;
     for answer in [
-        rate_limited(Some(0.02)),
+        rate_limited(Some(0.01)),
         ResponseTemplate::new(502),
         ResponseTemplate::new(504),
     ] {
-        let server = answering(answer).await;
+        server.reset().await;
+        Mock::given(path_regex("/pins"))
+            .respond_with(answer)
+            .mount(&server)
+            .await;
 
         let failed = rest(&server).await.ack_pins(channel()).await;
 
@@ -245,13 +267,18 @@ async fn the_pins_ack_is_asked_once_whatever_the_answer() {
 
 #[tokio::test]
 async fn a_refused_pin_or_unpin_is_not_asked_again() {
+    let refused = MockServer::builder().start().await;
+    let rest = rest(&refused).await;
     for which in ["pin", "unpin"] {
-        let refused = answering(ResponseTemplate::new(400).set_body_json(
-            json!({"message": "Maximum number of pins reached (250)", "code": 30003}),
-        ))
-        .await;
+        refused.reset().await;
+        Mock::given(path_regex("/pins"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(
+                json!({"message": "Maximum number of pins reached (250)", "code": 30003}),
+            ))
+            .mount(&refused)
+            .await;
 
-        let failed = call(&rest(&refused).await, which).await;
+        let failed = call(&rest, which).await;
 
         assert!(
             matches!(failed, Err(RequestError::Discord { code: 30003, .. })),

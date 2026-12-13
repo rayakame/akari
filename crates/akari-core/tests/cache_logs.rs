@@ -2,51 +2,29 @@
 // tests racing a thread-local subscriber can hide the logs this test checks.
 mod support;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use akari_core::model::Snowflake;
-use akari_core::state::{StoreEvent, Subscription};
+use akari_core::state::StoreEvent;
 use akari_core::{DiscordClient, Endpoints, MessageLoad, Token};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::time::timeout;
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::support::gateway::{Logs, WAIT, accept, handshake, send};
+use crate::support::gateway::{Logs, accept, handshake, send, until};
 
 const ME: u64 = 100_000_000_000_000_001;
 const GENERAL: u64 = 300_000_000_000_000_002;
 const TOKEN: &str = "cache-log-test-token.secret";
 
-async fn until(subscription: &Subscription, wanted: fn(&StoreEvent) -> bool) {
-    timeout(WAIT, async {
-        while let Some(event) = subscription.next().await {
-            if wanted(&event) {
-                return;
-            }
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("the event never arrived"));
-}
-
 fn page() -> Value {
-    json!([{
-        "id": "400000000000000077",
-        "type": 0,
-        "content": "secret-content-77",
-        "channel_id": GENERAL.to_string(),
-        "author": {"id": "424242424242424242", "username": "Mira-Name", "global_name": "Mira-Global",
-                   "avatar": null, "discriminator": "0", "public_flags": 0},
-        "attachments": [{"id": "500", "filename": "secret-file-name.png", "size": 1,
-                         "url": "https://cdn.example/a", "proxy_url": "https://media.example/a"}],
-        "embeds": [], "mentions": [], "mention_roles": [],
-        "pinned": false, "mention_everyone": false, "tts": false,
-        "timestamp": "2026-10-11T12:00:00.000000+00:00", "edited_timestamp": null,
-        "flags": 0, "components": []
-    }])
+    let mut message = support::message_json(400_000_000_000_000_077, GENERAL, "secret-content-77");
+    message["author"] = json!({"id": "424242424242424242", "username": "Mira-Name", "global_name": "Mira-Global",
+                               "avatar": null, "discriminator": "0", "public_flags": 0});
+    message["attachments"] = json!([{"id": "500", "filename": "secret-file-name.png", "size": 1,
+                                     "url": "https://cdn.example/a", "proxy_url": "https://media.example/a"}]);
+    json!([message])
 }
 
 fn names(ready: &Value) -> Vec<String> {
@@ -76,15 +54,14 @@ fn names(ready: &Value) -> Vec<String> {
 #[tokio::test]
 async fn the_cache_log_holds_numbers_only() {
     let logs = Logs::capture();
-    let dir = std::env::temp_dir().join(format!("akari-cache-logs-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = support::TempDir::new("cache-logs");
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .unwrap_or_else(|err| panic!("bind failed: {err}"));
     let address = listener
         .local_addr()
         .unwrap_or_else(|err| panic!("no address: {err}"));
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path(format!("/api/v9/channels/{GENERAL}/messages")))
         .respond_with(ResponseTemplate::new(200).set_body_json(page()))
         .mount(&server)
@@ -98,7 +75,7 @@ async fn the_cache_log_holds_numbers_only() {
     let client =
         DiscordClient::with_endpoints(support::properties(), Arc::new(support::NoStore), endpoints)
             .unwrap_or_else(|err| panic!("client setup failed: {err}"))
-            .with_cache(PathBuf::from(&dir));
+            .with_cache(dir.path().to_path_buf());
     let account = client
         .account(Token::new(TOKEN.to_owned()), Snowflake::new(ME))
         .unwrap_or_else(|err| panic!("{err}"));
@@ -179,5 +156,4 @@ async fn the_cache_log_holds_numbers_only() {
         }
     }
     assert!(!text.contains("cache-log-test-token"), "{text}");
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -10,12 +10,6 @@ fn id(channel: u64) -> ChannelId {
     Snowflake::new(channel)
 }
 
-fn read_state(state: &State, channel: u64) -> Option<(Option<u64>, u32)> {
-    state
-        .read_state(id(channel))
-        .map(|read| (read.acked.map(|id| id.get()), read.mentions))
-}
-
 fn badge(state: &State, channel: u64) -> Badge {
     state.channel_badge(id(channel))
 }
@@ -40,13 +34,6 @@ fn at_now(channel: u64, cursor: u64) -> Option<Ack> {
         after: None,
         body: AckBody::Channel,
     })
-}
-
-// A message from Mira that mentions nobody.
-fn plain(id: u64, channel: u64) -> Value {
-    let mut message = message(id, channel);
-    message["mentions"] = json!([]);
-    message
 }
 
 fn passive(channel: u64, last: u64) -> Value {
@@ -814,17 +801,9 @@ fn a_channel_without_a_read_state_is_marked_read_at_its_cursor() {
     assert!(!state.read_state(id(GENERAL)).unwrap().estimated);
 }
 
-fn ready_where(edit: impl FnOnce(&mut Value)) -> State {
-    let mut ready = ready_value();
-    edit(&mut ready);
-    state_from(&ready)
-}
-
 fn unjoined_thread(state: &mut State, mentioned: bool) -> u64 {
     let thread = 300_000_000_000_000_021;
-    let mut created = fixture(include_str!(
-        "../../../../tests/fixtures/thread_create.json"
-    ));
+    let mut created = thread_create_value();
     created.as_object_mut().unwrap().remove("member");
     apply(state, "THREAD_CREATE", started_when_made(created));
     let message = if mentioned {

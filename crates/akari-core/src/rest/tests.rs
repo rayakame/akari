@@ -20,27 +20,41 @@ fn properties() -> ClientProperties {
     ClientProperties::desktop(&host, &ClientBuild::current(DesktopOs::MacOs))
 }
 
-async fn client(server: &MockServer) -> RestClient {
-    let base = Url::parse(&format!("{}/api/v9/", server.uri())).unwrap();
-    RestClient::new(&tls::client_config().unwrap(), base, &properties(), false).unwrap()
+fn tls_config() -> &'static rustls::ClientConfig {
+    static TLS: std::sync::OnceLock<rustls::ClientConfig> = std::sync::OnceLock::new();
+    TLS.get_or_init(|| tls::client_config().unwrap())
 }
 
-async fn error_for(response: ResponseTemplate) -> RestError {
-    let server = MockServer::start().await;
+async fn client(server: &MockServer) -> RestClient {
+    let base = Url::parse(&format!("{}/api/v9/", server.uri())).unwrap();
+    RestClient::new(tls_config(), base, &properties(), false).unwrap()
+}
+
+async fn error_on(
+    server: &MockServer,
+    client: &RestClient,
+    response: ResponseTemplate,
+) -> RestError {
+    server.reset().await;
     Mock::given(path("/api/v9/thing"))
         .respond_with(response)
-        .mount(&server)
+        .mount(server)
         .await;
-    client(&server)
-        .await
+    client
         .post_json::<_, Value>("thing", &json!({}), &RequestExtras::default())
         .await
         .unwrap_err()
 }
 
+async fn error_for(response: ResponseTemplate) -> RestError {
+    let server = MockServer::builder().start().await;
+    let client = client(&server).await;
+    error_on(&server, &client, response).await
+}
+
 #[tokio::test]
 async fn requests_carry_the_client_headers() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     let expected = properties();
     Mock::given(method("POST"))
         .and(path("/api/v9/auth/login"))
@@ -81,7 +95,7 @@ async fn requests_carry_the_client_headers() {
 
 #[tokio::test]
 async fn authorization_is_the_bare_token() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .and(path("/api/v9/auth/logout"))
         .and(header("authorization", "abc.def.ghi"))
@@ -107,7 +121,7 @@ async fn authorization_is_the_bare_token() {
 
 #[tokio::test]
 async fn get_json_reads_the_body() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(method("GET"))
         .and(path("/api/v9/experiments"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"fingerprint": "f"})))
@@ -226,10 +240,15 @@ async fn rate_limit_without_a_delay_has_none() {
 
 #[tokio::test]
 async fn html_errors_are_unexpected_statuses() {
+    let server = MockServer::builder().start().await;
+    let client = client(&server).await;
     for status in [403, 503] {
-        let err =
-            error_for(ResponseTemplate::new(status).set_body_string("<html>cloudflare</html>"))
-                .await;
+        let err = error_on(
+            &server,
+            &client,
+            ResponseTemplate::new(status).set_body_string("<html>cloudflare</html>"),
+        )
+        .await;
 
         assert!(
             matches!(err, RestError::UnexpectedStatus { status: s } if s == status),
@@ -279,8 +298,7 @@ async fn non_json_success_is_an_invalid_body() {
 #[tokio::test]
 async fn unreachable_servers_are_transport_errors() {
     let base = Url::parse("http://127.0.0.1:1/api/v9/").unwrap();
-    let client =
-        RestClient::new(&tls::client_config().unwrap(), base, &properties(), false).unwrap();
+    let client = RestClient::new(tls_config(), base, &properties(), false).unwrap();
 
     let err = client
         .get_json::<Value>("experiments", &RequestExtras::default())
@@ -292,7 +310,7 @@ async fn unreachable_servers_are_transport_errors() {
 
 #[tokio::test]
 async fn captcha_solutions_go_in_headers() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .and(path("/api/v9/auth/login"))
         .and(header("x-captcha-key", "solution"))
@@ -324,11 +342,17 @@ async fn captcha_solutions_go_in_headers() {
 
 #[tokio::test]
 async fn absurd_rate_limit_delays_count_as_unknown() {
-    let from_body = error_for(
+    let server = MockServer::builder().start().await;
+    let client = client(&server).await;
+    let from_body = error_on(
+        &server,
+        &client,
         ResponseTemplate::new(429).set_body_json(json!({"retry_after": 1e300, "global": false})),
     )
     .await;
-    let from_header = error_for(
+    let from_header = error_on(
+        &server,
+        &client,
         ResponseTemplate::new(429)
             .insert_header("retry-after", "1e300")
             .set_body_string("<html></html>"),
@@ -380,7 +404,7 @@ fn summaries_name_the_error_without_response_data() {
 
 #[tokio::test]
 async fn redirects_are_not_followed() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path("/api/v9/thing"))
         .respond_with(ResponseTemplate::new(302).insert_header("location", "/api/v9/elsewhere"))
         .mount(&server)
@@ -404,14 +428,13 @@ async fn redirects_are_not_followed() {
 
 #[tokio::test]
 async fn https_only_clients_refuse_plain_http() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     Mock::given(path("/api/v9/thing"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
         .mount(&server)
         .await;
     let base = Url::parse(&format!("{}/api/v9/", server.uri())).unwrap();
-    let client =
-        RestClient::new(&tls::client_config().unwrap(), base, &properties(), true).unwrap();
+    let client = RestClient::new(tls_config(), base, &properties(), true).unwrap();
 
     let err = client
         .get_json::<Value>("thing", &RequestExtras::default())
@@ -451,18 +474,29 @@ fn request_extras_never_show_their_values() {
 
 #[tokio::test]
 async fn oversized_bodies_are_refused() {
+    let server = MockServer::builder().start().await;
+    let client = client(&server).await;
     let huge = vec![b'a'; 5 * 1024 * 1024];
-    let success = error_for(ResponseTemplate::new(200).set_body_bytes(huge.clone())).await;
-    let failure = error_for(ResponseTemplate::new(400).set_body_bytes(huge)).await;
+    let success = error_on(
+        &server,
+        &client,
+        ResponseTemplate::new(200).set_body_bytes(huge.clone()),
+    )
+    .await;
+    let failure = error_on(
+        &server,
+        &client,
+        ResponseTemplate::new(400).set_body_bytes(huge),
+    )
+    .await;
 
     for err in [success, failure] {
         assert!(matches!(err, RestError::TooLarge), "{err:?}");
     }
 }
 
-#[tokio::test]
-async fn secret_headers_are_marked_sensitive() {
-    let server = MockServer::start().await;
+#[test]
+fn secret_headers_are_marked_sensitive() {
     let token = Token::new("token-value".to_owned());
     let solution = CaptchaSolution {
         key: crate::Secret::new("key-value".to_owned()),
@@ -475,8 +509,14 @@ async fn secret_headers_are_marked_sensitive() {
         ..RequestExtras::default()
     };
 
-    let request = client(&server)
-        .await
+    let rest = RestClient::new(
+        tls_config(),
+        Url::parse("http://127.0.0.1:9/api/v9/").unwrap(),
+        &properties(),
+        false,
+    )
+    .unwrap();
+    let request = rest
         .request(reqwest::Method::POST, "auth/login", &extras)
         .unwrap()
         .build()
@@ -498,7 +538,7 @@ async fn secret_headers_are_marked_sensitive() {
 
 fn gzip(body: &[u8]) -> Vec<u8> {
     use std::io::Write;
-    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     encoder.write_all(body).unwrap();
     encoder.finish().unwrap()
 }
@@ -524,7 +564,7 @@ fn brotli_compressed(body: &[u8]) -> Vec<u8> {
 // would break every page.
 #[tokio::test]
 async fn pages_arrive_compressed_or_not() {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     let page = serde_json::to_vec(&json!({"messages": ["a", "b", "c"]})).unwrap();
     for (route, encoding, body) in [
         ("/api/v9/gzip", Some("gzip"), gzip(&page)),

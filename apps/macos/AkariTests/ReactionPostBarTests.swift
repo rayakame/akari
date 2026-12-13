@@ -71,7 +71,7 @@ struct ReactionPostBarTests {
         #expect(cell.convert(offer.bounds, from: offer).minX == 24)
         #expect(abs(cell.react.frame.minX - (24 + 34 + 4)) < 0.01)
         list.actions.calls = []
-        offer.performClick(nil)
+        offer.click()
         #expect(list.actions.calls == ["toggle :fire: on 1 from forumToolbar"])
     }
 
@@ -88,7 +88,7 @@ struct ReactionPostBarTests {
         let first = cell.convert(cell.reactions.pills[0].bounds, from: cell.reactions.pills[0])
         #expect(first.midY == cell.follow.frame.midY)
         list.actions.calls = []
-        cell.reactions.pills[1].performClick(nil)
+        cell.reactions.pills[1].click()
         #expect(list.actions.calls == ["toggle :tada: on 1 from forumToolbar"])
     }
 
@@ -106,7 +106,7 @@ struct ReactionPostBarTests {
         #expect(cell.reactions.more.attributedTitle.string == "+\(9 - fits)")
         #expect(cell.react.frame.maxX < cell.follow.frame.minX)
         list.actions.calls = []
-        cell.reactions.more.performClick(nil)
+        cell.reactions.more.click()
         #expect(list.actions.calls == ["view reactions of 1"])
     }
 
@@ -192,7 +192,10 @@ struct ReactionPostBarTests {
         list.controller.reducesMotion = { false }
         let cell = try show(bar([pill("👍", 2)]))
         let key = list.keyWindow()
-        defer { key.orderOut(nil) }
+        defer {
+            key.contentView = nil
+            key.close()
+        }
         let thumbs = cell.reactions.pills[0]
 
         _ = try show(bar([pill("👍", 3)]))

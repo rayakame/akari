@@ -5,7 +5,13 @@ import Testing
 
 @MainActor
 struct MessageTextViewTests {
-    let window = TestWindow.make(size: NSSize(width: 900, height: 400))
+    let window: NSWindow
+    private let windowLifetime: WindowLifetime
+
+    init() {
+        window = TestWindow.make(size: NSSize(width: 900, height: 400))
+        windowLifetime = WindowLifetime(window)
+    }
 
     func shown(_ text: NSAttributedString, width: CGFloat) -> MessageTextView {
         let view = MessageTextView()

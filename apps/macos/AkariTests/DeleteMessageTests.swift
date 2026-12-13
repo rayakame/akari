@@ -26,17 +26,13 @@ struct DeleteMessageTests {
         return window
     }
 
-    func descendants(of view: NSView) -> [NSView] {
-        view.subviews + view.subviews.flatMap(descendants)
-    }
-
     @Test
     func aPreviewOutsideTheListTakesNoPointerAndHasNoMenu() throws {
         let box = MessagePreviewBox()
         let message = row(1, at: noon, content: "goodbye")
         box.show(message, images: nil)
         let window = shown(box, height: MessagePreviewBox.height(of: message, width: 440))
-        let text = try #require(descendants(of: box).compactMap { $0 as? MessageTextView }.first { !$0.isHidden })
+        let text = try #require(descendantViews(MessageTextView.self, in: box).first { !$0.isHidden })
         let point = text.convert(NSPoint(x: 5, y: text.bounds.midY), to: nil)
 
         #expect(text.string == "goodbye")
@@ -51,7 +47,7 @@ struct DeleteMessageTests {
         let preview = MessagePreviewView()
         MessagePreview.configure(preview.cell, with: row(1, at: noon, content: "hello").message, now: noon)
         _ = shown(preview, height: 80)
-        let text = try #require(descendants(of: preview).compactMap { $0 as? MessageTextView }.first { !$0.isHidden })
+        let text = try #require(descendantViews(MessageTextView.self, in: preview).first { !$0.isHidden })
         let point = text.convert(NSPoint(x: 5, y: text.bounds.midY), to: preview.superview)
 
         #expect(preview.hitTest(point) === text)
@@ -74,10 +70,10 @@ struct DeleteMessageTests {
         let frame = box.convert(box.preview.bounds, from: box.preview)
         #expect(frame.minY == 10)
         #expect(frame.height == height - 20)
-        let text = try #require(descendants(of: box).compactMap { $0 as? MessageTextView }.first { !$0.isHidden })
+        let text = try #require(descendantViews(MessageTextView.self, in: box).first { !$0.isHidden })
         #expect(box.convert(text.bounds, from: text).minX == 72)
         let name = message.message.author.displayName
-        let header = try #require(descendants(of: box).compactMap { $0 as? NSTextField }.first { $0.stringValue == name })
+        let header = try #require(descendantViews(NSTextField.self, in: box).first { $0.stringValue == name })
         #expect(
             box.preview.bounds.insetBy(dx: -0.5, dy: -0.5).contains(box.preview.convert(header.bounds, from: header)),
             "the header inside the row's room: no group's space above it")
@@ -95,8 +91,8 @@ struct DeleteMessageTests {
 
         #expect(box.preview.cell.images === images)
         #expect(!box.preview.cell.replyLine.isHiddenOrHasHiddenAncestor)
-        let names = descendants(of: box).compactMap { $0 as? NSTextField }.map(\.stringValue)
-            + descendants(of: box).compactMap { $0 as? NSTextView }.map(\.string)
+        let names = descendantViews(NSTextField.self, in: box).map(\.stringValue)
+            + descendantViews(NSTextView.self, in: box).map(\.string)
         #expect(names.contains { $0.contains("Nick") })
     }
 
@@ -236,8 +232,8 @@ struct DeleteMessageTests {
         var answers: [Bool] = []
         view.answer = { answers.append($0) }
 
-        view.confirm.performClick(nil)
-        view.cancel.performClick(nil)
+        view.confirm.click()
+        view.cancel.click()
 
         #expect(answers == [true, false])
         #expect(view.confirm.keyEquivalent == "\r")
@@ -250,6 +246,10 @@ struct DeleteMessageTests {
     func returnInThePanelDeletesAndEscapeClosesIt() throws {
         let window = TestWindow.make(size: NSSize(width: 800, height: 600))
         let windows = ChildWindows(keyable: true)
+        defer {
+            windows.tearDown(refocus: false)
+            window.close()
+        }
         let notifications = NotificationCenter()
         windows.focus = WindowFocus(makeKey: { _ in }, notifications: notifications)
         windows.closesOnDeactivate = false
@@ -266,11 +266,7 @@ struct DeleteMessageTests {
         let panel = try #require(windows.panel)
         panel.layoutIfNeeded()
         func key(_ characters: String, _ code: UInt16) throws -> NSEvent {
-            try #require(
-                NSEvent.keyEvent(
-                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                    windowNumber: panel.windowNumber, context: nil, characters: characters,
-                    charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+            try #require(keyDown(characters, keyCode: code, windowNumber: panel.windowNumber))
         }
 
         notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
@@ -281,8 +277,6 @@ struct DeleteMessageTests {
         #expect(answers == [true])
         panel.sendEvent(try key("\u{1b}", 53))
         #expect(answers == [true, false])
-        windows.tearDown(refocus: false)
-        window.close()
     }
 
     @Test
@@ -297,11 +291,14 @@ struct DeleteMessageTests {
         }
         let windows = ChildWindows(keyable: true)
         let notifications = NotificationCenter()
-        var madeKey: [NSWindow] = []
-        var activeKey: NSWindow?
+        final class FocusState {
+            var madeKey: [NSWindow] = []
+            var activeKey: NSWindow?
+        }
+        let focus = FocusState()
         windows.focus = WindowFocus(
-            makeKey: { madeKey.append($0) },
-            keyWindow: { activeKey },
+            makeKey: { focus.madeKey.append($0) },
+            keyWindow: { focus.activeKey },
             notifications: notifications)
         windows.closesOnDeactivate = false
         let question = question(row(1, at: noon, content: "goodbye"), tip: true)
@@ -311,27 +308,27 @@ struct DeleteMessageTests {
             windows.show(
                 AnyView(MessageQuestionPanel(question: question, size: frame.size, maxHeight: 520) { _ in }),
                 at: frame, in: window, dimmed: true)
-            madeKey.removeAll()
+            focus.madeKey.removeAll()
         }
 
         // Case 1: app resigned active while modal stayed open.
         showModal()
-        activeKey = windows.panel
+        focus.activeKey = windows.panel
         notifications.post(name: NSApplication.didResignActiveNotification, object: NSApp)
         windows.tearDown(refocus: true)
-        #expect(madeKey.isEmpty, "inactive app must not steal key focus back to parent")
+        #expect(focus.madeKey.isEmpty, "inactive app must not steal key focus back to parent")
 
         // Case 2: another Akari window became key while modal stayed open.
         showModal()
-        activeKey = other
+        focus.activeKey = other
         windows.tearDown(refocus: true)
-        #expect(madeKey.isEmpty, "another Akari window holding key must keep it")
+        #expect(focus.madeKey.isEmpty, "another Akari window holding key must keep it")
 
         // Case 3: panel itself is key in the active app — parent regains key on dismiss.
         showModal()
-        activeKey = windows.panel
+        focus.activeKey = windows.panel
         windows.tearDown(refocus: true)
-        #expect(madeKey == [window])
+        #expect(focus.madeKey == [window])
     }
 
     @Test
@@ -356,7 +353,7 @@ struct DeleteMessageTests {
         try list.hover(1)
         #expect(list.bar.items.map(\.action) == [.copyLink, .delete])
 
-        try #require(list.bar.button(.delete)).performClick(nil)
+        try #require(list.bar.button(.delete)).click()
         #expect(list.actions.calls.last == "delete 1 shift")
         #expect(list.actions.surfaces.last == .bar)
 
@@ -382,8 +379,7 @@ struct DeleteMessageTests {
         box.show(notice, images: nil)
         _ = shown(box, height: MessagePreviewBox.height(of: notice, width: 440))
 
-        let visibleTexts = descendants(of: box)
-            .compactMap { $0 as? MessageTextView }
+        let visibleTexts = descendantViews(MessageTextView.self, in: box)
             .filter { !$0.isHiddenOrHasHiddenAncestor }
             .map(\.string)
         #expect(

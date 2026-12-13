@@ -8,8 +8,6 @@ import Testing
 // The forum's header row as search and as the form for a new post, and "(N New)" on cards.
 @MainActor
 struct PostFormViewTests {
-    let page = ForumPageTests()
-
     func session(_ change: (inout ForumFakes) -> Void = { _ in }) -> SessionModel {
         var fakes = ForumFakes()
         change(&fakes)
@@ -42,7 +40,7 @@ struct PostFormViewTests {
     func theClosedRowHasNewPostAndTheGuidelines() throws {
         let forum = try #require(session().forum)
 
-        let areas = page.handAreas(in: row(forum), size: NSSize(width: 700, height: 60))
+        let areas = handAreas(in: row(forum), size: NSSize(width: 700, height: 60))
 
         #expect(areas.count == 2, "\(areas)")
         #expect(height(forum) == 48, "the 32 controls and 8 around")
@@ -52,7 +50,7 @@ struct PostFormViewTests {
     func newPostIsOffWithoutThePermission() throws {
         let forum = try #require(session { $0.canPost = false }.forum)
 
-        let areas = page.handAreas(in: row(forum), size: NSSize(width: 700, height: 60))
+        let areas = handAreas(in: row(forum), size: NSSize(width: 700, height: 60))
 
         #expect(areas.count == 1, "the guidelines only: \(areas)")
     }
@@ -64,11 +62,11 @@ struct PostFormViewTests {
         forum.openForm()
 
         let size = NSSize(width: 700, height: 320)
-        #expect(page.handAreas(in: row(forum), size: size).count == 5)
+        #expect(handAreas(in: row(forum), size: size).count == 5)
 
         forum.form.title = "A title"
         forum.form.message = "Some text"
-        #expect(page.handAreas(in: row(forum), size: size).count == 6, "and Post")
+        #expect(handAreas(in: row(forum), size: size).count == 6, "and Post")
     }
 
     // 8, the 32 title row, the message's 80 under 4, the tags (16, 24, 12, the hairline), the
@@ -151,10 +149,10 @@ struct PostFormViewTests {
 
     @Test
     func theEmptyStateOffersAPostWhereTheUserMayPost() {
-        let with = page.handAreas(
+        let with = handAreas(
             in: ForumEmptyState(channel: "ideas", tags: 0, create: {}),
             size: NSSize(width: 600, height: 300))
-        let without = page.handAreas(
+        let without = handAreas(
             in: ForumEmptyState(channel: "ideas", tags: 0), size: NSSize(width: 600, height: 300))
 
         #expect(with.count == 1)

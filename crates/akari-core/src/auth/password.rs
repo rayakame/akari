@@ -592,26 +592,22 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::properties::{Arch, ClientBuild, ClientProperties, DesktopOs, HostInfo};
-    use crate::{Endpoints, TokenStore, TokenStoreError};
+    use crate::Endpoints;
+    use crate::client::tests::{NoStore, properties};
 
-    struct NoStore;
+    struct Arrived(Arc<tokio::sync::Notify>);
 
-    impl TokenStore for NoStore {
-        fn load(&self, _: Snowflake<UserMarker>) -> Result<Option<Token>, TokenStoreError> {
-            Ok(None)
-        }
-        fn save(&self, _: Snowflake<UserMarker>, _: &Token) -> Result<(), TokenStoreError> {
-            Ok(())
-        }
-        fn delete(&self, _: Snowflake<UserMarker>) -> Result<(), TokenStoreError> {
-            Ok(())
+    impl wiremock::Respond for Arrived {
+        fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+            self.0.notify_one();
+            ResponseTemplate::new(200).set_delay(Duration::from_secs(10))
         }
     }
 
     // Login answers with MFA; the code request then hangs.
-    async fn slow_mfa_login() -> (MockServer, PasswordLogin) {
-        let server = MockServer::start().await;
+    async fn slow_mfa_login() -> (MockServer, PasswordLogin, Arc<tokio::sync::Notify>) {
+        let server = MockServer::builder().start().await;
+        let arrived = Arc::new(tokio::sync::Notify::new());
         Mock::given(path("/api/v9/experiments"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"fingerprint": "f"})))
             .mount(&server)
@@ -626,30 +622,22 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(path("/api/v9/auth/mfa/totp"))
-            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(10)))
+            .respond_with(Arrived(arrived.clone()))
             .mount(&server)
             .await;
-        let host = HostInfo {
-            os: DesktopOs::Linux,
-            os_version: "6.8.0".to_owned(),
-            kernel_release: "6.8.0".to_owned(),
-            arch: Arch::X64,
-            system_locale: "en-US".to_owned(),
-        };
-        let properties = ClientProperties::desktop(&host, &ClientBuild::current(DesktopOs::Linux));
         let endpoints = Endpoints {
             api: format!("{}/api/v9/", server.uri()),
             allow_plaintext: true,
             ..Endpoints::default()
         };
         let client =
-            DiscordClient::with_endpoints(properties, Arc::new(NoStore), endpoints).unwrap();
+            DiscordClient::with_endpoints(properties(), Arc::new(NoStore), endpoints).unwrap();
         let login = client.password_login();
         login
             .submit("me@example.com", Secret::new("hunter2".to_owned()))
             .await
             .unwrap();
-        (server, login)
+        (server, login, arrived)
     }
 
     #[track_caller]
@@ -661,10 +649,17 @@ mod tests {
         assert!(secrets.pending.is_none());
     }
 
-    #[tokio::test]
-    async fn steps_can_be_spawned() {
+    #[test]
+    fn steps_can_be_spawned() {
         fn spawnable<T: Send>(_: T) {}
-        let (_server, login) = slow_mfa_login().await;
+        let endpoints = Endpoints {
+            api: "http://127.0.0.1:9/api/v9/".to_owned(),
+            allow_plaintext: true,
+            ..Endpoints::default()
+        };
+        let client =
+            DiscordClient::with_endpoints(properties(), Arc::new(NoStore), endpoints).unwrap();
+        let login = client.password_login();
 
         spawnable(login.submit("me@example.com", Secret::new("x".to_owned())));
         spawnable(login.solve_captcha("x".to_owned()));
@@ -676,13 +671,15 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_after_a_dropped_step_forgets_the_secrets() {
-        let (_server, login) = slow_mfa_login().await;
-        let running = tokio::time::timeout(
-            Duration::from_millis(100),
-            login.submit_mfa(MfaMethod::Totp, Secret::new("123456".to_owned())),
-        )
-        .await;
-        assert!(running.is_err());
+        let (_server, login, arrived) = slow_mfa_login().await;
+        tokio::select! {
+            res = login.submit_mfa(MfaMethod::Totp, Secret::new("123456".to_owned())) => {
+                panic!("step finished unexpectedly: {res:?}");
+            }
+            res = tokio::time::timeout(Duration::from_secs(5), arrived.notified()) => {
+                res.expect("mfa request never arrived");
+            }
+        }
 
         login.cancel();
 
@@ -691,12 +688,16 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_during_a_step_that_is_then_dropped_forgets_the_secrets() {
-        let (_server, login) = slow_mfa_login().await;
+        let (_server, login, arrived) = slow_mfa_login().await;
         {
             let step = login.submit_mfa(MfaMethod::Totp, Secret::new("123456".to_owned()));
             tokio::pin!(step);
-            let running = tokio::time::timeout(Duration::from_millis(100), &mut step).await;
-            assert!(running.is_err());
+            tokio::select! {
+                res = &mut step => panic!("step finished unexpectedly: {res:?}"),
+                res = tokio::time::timeout(Duration::from_secs(5), arrived.notified()) => {
+                    res.expect("mfa request never arrived");
+                }
+            }
             // The running step holds the flow, so cancel() can't reach the flow itself.
             login.cancel();
         }
