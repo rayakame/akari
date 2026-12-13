@@ -24,7 +24,7 @@ pub struct RelationshipUpdate {
     pub id: UserId,
     /// `None` when unchanged.
     pub user_ignored: Option<bool>,
-    /// `None` when unchanged.
+    /// `None` when absent, which the official client reads as not spam.
     pub is_spam_request: Option<bool>,
 }
 

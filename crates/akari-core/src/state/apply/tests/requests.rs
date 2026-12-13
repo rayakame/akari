@@ -45,8 +45,18 @@ fn incoming_requests_count_without_spam_or_ignored_ones() {
         "RELATIONSHIP_UPDATE",
         json!({"id": SPAMS.to_string(), "type": 3, "nickname": "pal"}),
     );
-    assert_eq!(pending(&state), 1, "an update that leaves the flag alone");
+    assert_eq!(
+        pending(&state),
+        2,
+        "an update without the flag, read as not spam as the official client does"
+    );
 
+    apply(
+        &mut state,
+        "RELATIONSHIP_UPDATE",
+        json!({"id": SPAMS.to_string(), "type": 3, "is_spam_request": true}),
+    );
+    assert_eq!(pending(&state), 1, "spam again");
     apply(
         &mut state,
         "RELATIONSHIP_UPDATE",
