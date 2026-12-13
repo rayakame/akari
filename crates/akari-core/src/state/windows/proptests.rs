@@ -79,6 +79,7 @@ fn base_wire_msg(channel_id: ChannelId, id: u64, content: String) -> model::Mess
         actor: None,
         application: None,
         thread: None,
+        poll: None,
     }
 }
 

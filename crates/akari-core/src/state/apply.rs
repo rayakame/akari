@@ -2557,6 +2557,7 @@ mod creating;
 mod edits;
 mod forum;
 mod media;
+mod notify;
 mod picker;
 mod pins;
 mod reactions;

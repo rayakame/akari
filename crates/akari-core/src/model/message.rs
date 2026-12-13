@@ -76,6 +76,20 @@ pub struct Message {
     /// The thread started from this message, with the user's thread member when joined.
     #[serde(default, deserialize_with = "default_on_error")]
     pub thread: Option<Box<Channel>>,
+    #[serde(default, deserialize_with = "default_on_error")]
+    pub poll: Option<MessagePoll>,
+}
+
+/// A poll on a message; Akari reads only its question.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct MessagePoll {
+    pub question: PollMedia,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct PollMedia {
+    #[serde(default)]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

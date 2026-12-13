@@ -757,6 +757,7 @@ mod tests {
             actor: None,
             application: None,
             thread: None,
+            poll: None,
         }
     }
 

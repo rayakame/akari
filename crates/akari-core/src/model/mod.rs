@@ -25,9 +25,9 @@ pub use guild::{
 pub use message::{
     Attachment, Embed, EmbedAuthor, EmbedField, EmbedFooter, EmbedMedia, EmbedProvider,
     GuildProductPurchase, Message, MessageApplication, MessageCall, MessagePin, MessagePins,
-    MessageReference, MessageReferenceType, MessageType, Nonce, PartialEmoji, PurchaseNotification,
-    Reaction, ReactionCountDetails, ReactionType, RoleSubscriptionData, StickerFormatType,
-    StickerItem,
+    MessagePoll, MessageReference, MessageReferenceType, MessageType, Nonce, PartialEmoji,
+    PollMedia, PurchaseNotification, Reaction, ReactionCountDetails, ReactionType,
+    RoleSubscriptionData, StickerFormatType, StickerItem,
 };
 pub use permissions::Permissions;
 pub(crate) use snowflake::DISCORD_EPOCH;

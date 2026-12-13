@@ -1291,6 +1291,7 @@ mod embeds;
 mod expressions;
 mod forum;
 mod media;
+mod notify_text;
 mod picker;
 mod pin_list;
 mod pins;

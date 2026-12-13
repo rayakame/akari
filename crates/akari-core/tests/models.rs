@@ -670,6 +670,25 @@ fn malformed_system_data_leaves_the_message() {
 }
 
 #[test]
+fn a_poll_parses_its_question_and_a_malformed_one_leaves_the_message() {
+    let poll = system_message(
+        0,
+        "poll",
+        json!({"question": {"text": "Lunch?"}, "answers": [], "allow_multiselect": false}),
+    );
+    let textless = system_message(0, "poll", json!({"question": {"emoji": null}}));
+    let malformed = system_message(0, "poll", json!(5));
+
+    assert_eq!(
+        poll.poll.and_then(|poll| poll.question.text).as_deref(),
+        Some("Lunch?")
+    );
+    assert_eq!(textless.poll.map(|poll| poll.question.text), Some(None));
+    assert_eq!(malformed.poll, None);
+    assert_eq!(malformed.kind, MessageType::Default);
+}
+
+#[test]
 fn a_role_subscription_parses() {
     let message = system_message(
         25,

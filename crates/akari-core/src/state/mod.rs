@@ -9,6 +9,7 @@ mod embeds;
 mod events;
 mod expressions;
 mod media;
+mod notifications;
 mod order;
 mod permissions;
 mod picker;
@@ -36,6 +37,7 @@ pub use expressions::{
 };
 pub(crate) use media::AgeAgreements;
 pub use media::{AgeGate, AttachmentDisplay, MediaCover, ShownAttachment};
+pub use notifications::NotificationBody;
 pub use order::display_order;
 pub use picker::{CustomEmoji, EmojiAccess, EmojiSection, PickerEmoji, RECENT_REACTIONS};
 pub(crate) use reactions::shared as shared_reactions;
