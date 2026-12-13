@@ -21,6 +21,10 @@ from it at once; READY then brings only what changed. Linux and Android get it w
   which DMs' media is covered as a stranger's; none arrive before READY brings them again, and
   until then a DM's media is covered as a stranger's.
 - Which explicit content scans were asked or given up on: a session's own.
+- Notifications, the synced status and quiet mode, the forums' "New Posts Created" choice and
+  the friend requests the app badge counts: READY brings them before any message notifies, and
+  until then the restored app badge counts no requests
+  ([notifications.md](notifications.md#the-app-badge)).
 
 ## One file per account
 

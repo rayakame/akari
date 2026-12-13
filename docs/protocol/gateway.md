@@ -133,7 +133,7 @@ soon as the socket opens (read in desktop 0.0.427, module 890662). Akari waits f
 |---|---|
 | `token` | The account's token |
 | `capabilities` | `22269`: the shape-changing capabilities in [ready.md](ready.md#capabilities), `PASSIVE_GUILD_UPDATE_V2` for unread updates in guilds without a subscription, and three of the official client's bits that change nothing Akari reads. `AUTH_TOKEN_REFRESH` stays off, so READY never carries a replacement token |
-| `properties` | `DiscordClient::properties()`, the same object `X-Super-Properties` encodes, so Identify always matches REST, followed by `is_fast_connect: false` and `gateway_connect_reasons: "AppSkeleton"` |
+| `properties` | `DiscordClient::properties()` with `client_app_state` as the host last reported focus, the same object `X-Super-Properties` encodes at that moment, so Identify always matches REST, followed by `is_fast_connect: false` and `gateway_connect_reasons: "AppSkeleton"` |
 | `presence` | `{status: "unknown", since: 0, activities: [], afk: false}`: the gateway assigns the initial status ([Status Type](https://docs.discord.food/resources/presence#status-type)) |
 | `compress` | `false` (no payload compression; transport compression is used) |
 | `client_state` | `{guild_versions: {}, api_code_version: 0}`, as in the reference's example |
@@ -155,7 +155,8 @@ The official client adds these keys to the client properties for Identify only (
   keeps the `installation` that `GET /experiments` returns and sends it here and as the
   `X-Installation-ID` header on every request; Akari doesn't keep it yet.
 
-`client_app_state` is in the client properties themselves; see
+`client_app_state` is in the client properties themselves and follows
+`Account::set_window_focused`: each Identify sends the state at that moment; see
 [client-properties.md](client-properties.md#fields).
 
 ## Resuming and reconnecting
@@ -285,6 +286,11 @@ client gets there one op 9 later. Resumes after any of these still follow the 3-
 for Identify. A new session starts with `unknown` again, so `Account::set_status` remembers
 the chosen status and sends it after every READY; after RESUMED only if it didn't go out
 before. `akari-cli connect --status <status>` does the same on a bare `Gateway`.
+
+The status notifications read isn't what the gateway reports but the one the user chose in the
+settings proto (field 11), or the one `set_status` chose until the proto names another
+([user-settings.md](user-settings.md#status-and-quiet-mode)): Do Not Disturb there silences
+notifications in Akari as in the official client.
 
 Observed on 2026-10-08 with `akari-cli connect --keep-open`, watched from a second account:
 
@@ -435,9 +441,11 @@ of the repo.
   ([Session Object](https://docs.discord.food/resources/presence#session-object)); how it
   picks that status isn't documented. The official client also stores the chosen status
   in the user settings proto (`status.status`, "used to sync presence across clients",
-  [Status Settings](https://docs.discord.food/resources/user-settings-proto#status-settings-structure)).
-  A later milestone has to find out how Discord combines the sessions' statuses and set
-  the status through the settings as well, so another device doesn't override Akari's.
+  [Status Settings](https://docs.discord.food/resources/user-settings-proto#status-settings-structure)),
+  which Akari reads for notifications ([user-settings.md](user-settings.md#status-and-quiet-mode))
+  but doesn't write. A later milestone has to find out how Discord combines the sessions'
+  statuses and set the status through the settings as well, so another device doesn't
+  override Akari's.
 - A pause/resume API of the core's own for mobile backgrounding. On the Mac the hosts call
   `disconnect()` before the system sleeps and `connect()` after it wakes, because the
   gateway's own timers don't notice a sleep (see [Heartbeat](#heartbeat)); the macOS app does

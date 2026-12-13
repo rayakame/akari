@@ -80,7 +80,18 @@ their own (page by page by pin time, kept current on every copy of a message, sh
 again after a new session), pins and unpins (an archived thread opened first, Discord's refusals
 told apart) and acks the pins the user saw; and says what the user may do
 with a message (`MessageActions`: reply, edit, delete, pin, react, mark unread, copy its link,
-create or view its thread, by the official client's rules);
+create or view its thread, by the official client's rules); it classifies each live message once
+for the badges and the notifications (its mentions, place, mutes and levels), reads the synced
+status and quiet mode with their ends (a status chosen with `set_status` counting until the
+settings name another), hears the main window's focus from the host (`client_app_state` in every
+later request and the next Identify), counts pending incoming friend requests, decides which
+messages notify by the official client's rule (@silent, mutes over mentions, Do Not Disturb and
+quiet mode, the open channels while the window has focus, joined threads by their own level,
+voice chats only on a mention, message requests and spam DMs never) and keeps up to twenty
+records per channel with the client's title and body rule, cleared when the channel is opened,
+acked anywhere or focused again, a resume's replay notifying once per channel after RESUMED and
+new forum and media posts named by their first message; and computes the app badge (Discord's
+Dock number: the rail's mentions, the DMs' unread messages and friend requests, else a dot);
 `akari_core::media` gets images: keys by Discord's
 IDs, the size and form each box asks for (never fewer pixels than it covers on screen), downloads
 without the token on a client of their own (eight at a time, newest first, one per image however
@@ -103,8 +114,10 @@ a media or forum post hides download options, and gives a media post's thumbnail
 answers a message) and tail messages with their reactions and what a reply answers, edit and
 delete a message, react, take a reaction back and list who reacted, list a channel's pins, pin
 and unpin a message, list what the emoji picker offers in a channel or search it, show where a
-channel's unread state, mentions and pins dot come from, and get an image as the app would for
-a box of a given size. `akari-ffi` exposes the client, both logins, `Account`, store reads, change events
+channel's unread state, mentions and pins dot come from, get an image as the app would for
+a box of a given size, and print the notifications Akari would show in the official client's
+words, with the Dock badge, the status and quiet mode, for a window with or without focus and
+the channels it has open. `akari-ffi` exposes the client, both logins, `Account`, store reads, change events
 and the message APIs, including the send rules, the read calls and `end_session`, and images
 (`PendingImage`, placeholders, layout, the records' image keys, a message's stickers and each custom
 emoji span's key, the display settings, the skin tone and its write, attachments with their kind, size, placeholder, key,
@@ -115,7 +128,9 @@ message's thumbnail), editing and deleting a message (its edit and its dimmed de
 record, Up arrow's pick), a message's reactions, reacting, a moderator's removals and who reacted,
 the emoji picker's reads, what a reply answers (its preview on one line, formatted), sending a
 reply, the pins dot, a channel's pins list, pinning, unpinning and acking pins, what the user may
-do with a message and marking unread from one, through
+do with a message and marking unread from one, notifications (the records with their title, body
+rule and content parsed by the notification rules on read, each channel's IDs), the app badge,
+the status, quiet mode and the window's focus, through
 UniFFI, and `apps/apple/AkariKit` is a Swift package around its
 XCFramework and generated bindings, with a Keychain token store, the view models (app,
 login, session, server, channel, DM and message lists, the composer with its pending reply
@@ -213,8 +228,8 @@ connection state and reconnects. akari-core also has the SQLite disk
 cache (`akari_core::cache`): one file per account with the last session's state and recent
 messages, which the macOS app restores before the gateway connects. `akari-markdown` parses
 Discord's message markdown (the rules, a flat document with source spans, a source map, UTF-16
-offsets, jumbo for up to 30 emoji, Discord's rule sets for embed text and for a reply's
-one-line preview, and a document cache); akari-ffi gives each message its parsed `formatted` text, parsed
+offsets, jumbo for up to 30 emoji, Discord's rule sets for embed text, for a reply's
+one-line preview and for a notification's body, and a document cache); akari-ffi gives each message its parsed `formatted` text, parsed
 on Akari's runtime through akari-core's message preparer hook; the macOS app renders it (styles,
 code, quotes, lists, mentions, timestamps, spoilers and links), drawing boxes, pills and spoiler
 backgrounds as layers behind the text. The other app folders contain only a README.
