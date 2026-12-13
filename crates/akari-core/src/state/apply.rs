@@ -719,6 +719,7 @@ impl State {
         self.place_waiting_threads(events);
         // A guild READY doesn't list won't come in this session.
         self.unplaced_threads.clear();
+        self.notifications.drop_replay();
         self.refresh_badges(self.now_millis(), events);
         self.forget_gone_scans();
         old
@@ -1058,7 +1059,10 @@ impl State {
             E::ThreadMembersUpdate(update) => self.thread_members_update(*update, events),
             E::ThreadListSync(sync) => self.thread_list_sync(*sync, events),
             E::ForumUnreads(unreads) => self.forum_unreads(&unreads),
-            E::Resumed => self.forget_unanswered_forum_unreads(),
+            E::Resumed => {
+                self.forget_unanswered_forum_unreads();
+                self.notify_replayed(events);
+            }
             E::MessageReactionAdd(reaction) => self.reaction_event(*reaction, true, events),
             E::MessageReactionRemove(reaction) => self.reaction_event(*reaction, false, events),
             E::MessageReactionRemoveAll(removal) => self.react(

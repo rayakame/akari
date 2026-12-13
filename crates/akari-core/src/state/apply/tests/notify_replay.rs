@@ -1,0 +1,89 @@
+use super::notify::{NEW, added, chat, kept, mention, notified, notifying, overrides};
+use super::status::{proto, status_field};
+use super::*;
+
+fn create(state: &mut State, message: Value) -> Vec<String> {
+    notified(state, "MESSAGE_CREATE", message)
+}
+
+fn resumed(state: &mut State) -> Vec<String> {
+    notified(state, "RESUMED", json!({}))
+}
+
+#[test]
+fn a_resume_replay_notifies_the_newest_message_per_channel_after_resumed() {
+    let mut state = notifying(|_| {});
+    state.connection_lost();
+
+    let mut replayed = Vec::new();
+    for (n, channel) in [
+        (1, GENERAL),
+        (1, VOICE),
+        (2, GENERAL),
+        (2, VOICE),
+        (3, GENERAL),
+    ] {
+        replayed.extend(create(&mut state, mention(n, channel)));
+    }
+
+    assert!(replayed.is_empty(), "nothing before RESUMED: {replayed:?}");
+    assert!(kept(&state, GENERAL).is_empty());
+    assert_eq!(
+        resumed(&mut state),
+        [added(GENERAL, NEW + 3), added(VOICE, NEW + 2)]
+    );
+    assert_eq!(kept(&state, GENERAL), [NEW + 3]);
+    assert_eq!(kept(&state, VOICE), [NEW + 2]);
+    assert!(resumed(&mut state).is_empty(), "the replay is over");
+    assert_eq!(
+        create(&mut state, mention(4, GENERAL)),
+        [added(GENERAL, NEW + 4)],
+        "live again"
+    );
+}
+
+#[test]
+fn an_ack_an_opened_channel_or_dnd_during_the_replay_drops_its_notification() {
+    let mut state = notifying(|_| {});
+    state.connection_lost();
+    create(&mut state, mention(1, GENERAL));
+    create(&mut state, mention(1, VOICE));
+    create(&mut state, chat(1, GROUP));
+
+    let acked = notified(&mut state, "MESSAGE_ACK", ack(GENERAL, NEW + 1));
+    let mut events = Vec::new();
+    state.set_open(&[Snowflake::new(VOICE)], &mut events);
+
+    assert!(acked.is_empty() && events.is_empty(), "nothing was shown");
+    assert_eq!(resumed(&mut state), [added(GROUP, NEW + 1)]);
+
+    state.connection_lost();
+    create(&mut state, chat(2, GROUP));
+    let dnd = proto(&[status_field("dnd", 0)]);
+    apply(
+        &mut state,
+        "USER_SETTINGS_PROTO_UPDATE",
+        json!({"settings": {"type": 1, "proto": dnd}, "partial": true}),
+    );
+    assert!(resumed(&mut state).is_empty(), "do not disturb since");
+    assert_eq!(kept(&state, GROUP), [NEW + 1]);
+}
+
+#[test]
+fn a_new_session_drops_the_replay() {
+    let mut state = notifying(|_| {});
+    state.connection_lost();
+    create(&mut state, mention(1, GENERAL));
+    let mut ready = ready_value();
+    overrides(&mut ready)[1]["message_notifications"] = 3.into();
+
+    let new_session = notified(&mut state, "READY", ready);
+
+    assert!(new_session.is_empty(), "{new_session:?}");
+    assert!(resumed(&mut state).is_empty());
+    assert_eq!(
+        create(&mut state, mention(2, GENERAL)),
+        [added(GENERAL, NEW + 2)],
+        "live again"
+    );
+}

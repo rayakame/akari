@@ -1,9 +1,9 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 use super::events::StoreEvent;
 use super::types::{Message, User};
-use crate::model::{ChannelId, GuildId, MessageId};
+use crate::model::{self, ChannelId, GuildId, MessageId};
 
 /// A notification the store keeps until its channel is opened or read: see
 /// [`Store::notification`](super::Store::notification).
@@ -64,9 +64,56 @@ pub(crate) const PER_CHANNEL: usize = 20;
 pub(crate) struct Notifications {
     // Oldest first.
     channels: HashMap<ChannelId, VecDeque<Arc<NotificationRecord>>>,
+    // Between the connection's loss and RESUMED: each channel's newest.
+    replay: Option<BTreeMap<ChannelId, Replayed>>,
+}
+
+// A notification a resume replayed, with the message the rule reads again at RESUMED.
+#[derive(Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub(crate) struct Replayed {
+    pub(crate) record: Arc<NotificationRecord>,
+    pub(crate) source: model::Message,
 }
 
 impl Notifications {
+    // During a replay it waits for RESUMED instead.
+    pub(crate) fn arrive(
+        &mut self,
+        record: NotificationRecord,
+        source: &model::Message,
+        events: &mut Vec<StoreEvent>,
+    ) {
+        let Some(replay) = &mut self.replay else {
+            self.deliver(Arc::new(record), events);
+            return;
+        };
+        replay.insert(
+            record.channel_id,
+            Replayed {
+                record: Arc::new(record),
+                source: source.clone(),
+            },
+        );
+    }
+
+    pub(crate) fn begin_replay(&mut self) {
+        self.replay.get_or_insert_with(BTreeMap::new);
+    }
+
+    // RESUMED: what waited, by channel, for the caller to judge again.
+    pub(crate) fn end_replay(&mut self) -> Vec<Replayed> {
+        self.replay
+            .take()
+            .map(|replay| replay.into_values().collect())
+            .unwrap_or_default()
+    }
+
+    // A new session notifies nothing it missed.
+    pub(crate) fn drop_replay(&mut self) {
+        self.replay = None;
+    }
+
     pub(crate) fn deliver(
         &mut self,
         record: Arc<NotificationRecord>,
@@ -84,6 +131,9 @@ impl Notifications {
     }
 
     pub(crate) fn clear(&mut self, channel: ChannelId, events: &mut Vec<StoreEvent>) {
+        if let Some(replay) = &mut self.replay {
+            replay.remove(&channel);
+        }
         if self.channels.remove(&channel).is_some() {
             events.push(StoreEvent::NotificationsCleared {
                 channel_id: channel,

@@ -63,7 +63,23 @@ impl State {
             author,
             message: Arc::new(shown),
         };
-        self.notifications.deliver(Arc::new(record), events);
+        self.notifications.arrive(record, message, events);
+    }
+
+    // RESUMED: what a resume replayed notifies if the rule still lets it, as things are now.
+    pub(super) fn notify_replayed(&mut self, events: &mut Vec<StoreEvent>) {
+        let now = Timestamp::from_unix_millis(self.now_millis());
+        for replayed in self.notifications.end_replay() {
+            let source = &replayed.source;
+            let concern = self
+                .entities
+                .channels
+                .get(&source.channel_id)
+                .and_then(|channel| self.concern(channel, source, now));
+            if self.notifies(source, concern, now) {
+                self.notifications.deliver(replayed.record, events);
+            }
+        }
     }
 
     // The official client's `$` over its `K` (module 411238).
