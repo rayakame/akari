@@ -1450,6 +1450,7 @@ impl Account {
             SERVER_ERROR_RETRY,
         ));
         let store = Store::new(limits);
+        store.set_window_focused(client.rest().app_focused());
         let thread = cache
             .as_ref()
             .map(|cache| (cache.thread.clone(), cache.user));
@@ -1633,7 +1634,7 @@ impl Account {
 
     /// Whether the main window has focus (its key window), as the official client tracks it:
     /// Discord hears "focused" or "unfocused" in every later request and the next Identify.
-    /// Focused until the host says otherwise.
+    /// Until the host says otherwise, what the client's properties say (focused by default).
     pub fn set_window_focused(&self, focused: bool) {
         self.shared.store.set_window_focused(focused);
         self.shared.rest.client().set_app_focused(focused);

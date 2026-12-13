@@ -184,7 +184,9 @@ rule, the author (whose avatar is the icon) and the message as it arrived.
 ## Window focus
 
 `Account::set_window_focused` is whether the main window has focus, as the client tracks its
-main window (module 534765), not the app's activation; focused until the host says otherwise.
+main window (module 534765), not the app's activation. Until the host says otherwise, it is what
+the client's properties say in `client_app_state` (focused unless built otherwise), so the rule
+and Discord start from the same value.
 While it has focus, the open channels (`set_open_channels`: the channel and the thread beside
 it) don't notify, wherever their lists are scrolled. Focus regained clears their notifications.
 *Akari:* both open channels are cleared, where the client clears its one selected channel.

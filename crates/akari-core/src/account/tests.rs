@@ -1669,6 +1669,32 @@ async fn the_window_focus_reaches_the_store_and_discord() {
 }
 
 #[tokio::test]
+async fn the_store_starts_from_the_focus_discord_hears() {
+    let fake = FakeGateway::start().await;
+    let unfocused = client(&fake);
+    unfocused.set_app_focused(false);
+
+    let account = Account::start(
+        unfocused,
+        Token::new(TOKEN.to_owned()),
+        timing(),
+        DEFAULT_LIMITS,
+    )
+    .unwrap();
+
+    assert!(!account.store().window_focused());
+    assert_eq!(
+        account
+            .shared
+            .rest
+            .client()
+            .identify_properties()
+            .client_app_state,
+        "unfocused"
+    );
+}
+
+#[tokio::test]
 async fn a_chosen_status_silences_at_once_whether_online_or_not() {
     let mut fake = FakeGateway::start().await;
     let account = start(&fake);
