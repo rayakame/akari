@@ -372,6 +372,8 @@ fn message_requests_and_spam_dms_never_notify() {
     for flag in ["is_message_request", "is_spam"] {
         let mut state = notifying(|ready| ready["private_channels"][0][flag] = true.into());
         assert!(!notifies(&mut state, mention(1, DM)), "{flag}");
+        let mut state = notifying(|ready| ready["private_channels"][1][flag] = true.into());
+        assert!(!notifies(&mut state, mention(1, GROUP)), "a group's {flag}");
     }
 }
 

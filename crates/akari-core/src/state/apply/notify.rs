@@ -221,8 +221,10 @@ impl State {
         }
         match concern.place {
             // Akari leaves out spam DMs too, which the official client lets through.
-            Place::Dm { request, spam } if request || spam => return false,
-            Place::GroupDm if concern.removal => return false,
+            Place::Dm { request, spam } | Place::GroupDm { request, spam } if request || spam => {
+                return false;
+            }
+            Place::GroupDm { .. } if concern.removal => return false,
             _ => {}
         }
         match concern.place {
@@ -244,7 +246,7 @@ impl State {
             }
             // Every message only for those connected, which Akari never is.
             Place::Voice { .. } => concern.mentions.any(concern.suppress),
-            Place::Dm { .. } | Place::GroupDm | Place::Channel { .. } => {
+            Place::Dm { .. } | Place::GroupDm { .. } | Place::Channel { .. } => {
                 concern.allows_all_messages() || concern.mentions.any(concern.suppress)
             }
         }

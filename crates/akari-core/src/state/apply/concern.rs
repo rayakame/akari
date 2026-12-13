@@ -59,7 +59,10 @@ pub(crate) enum Place {
         request: bool,
         spam: bool,
     },
-    GroupDm,
+    GroupDm {
+        request: bool,
+        spam: bool,
+    },
     /// Text, announcement, forum and media channels.
     Channel {
         guild: GuildId,
@@ -105,7 +108,7 @@ impl Concern {
         }
         let muted_here = self.muted.channel || self.muted.thread;
         let (joined, voice) = match self.place {
-            Place::Dm { .. } | Place::GroupDm => {
+            Place::Dm { .. } | Place::GroupDm { .. } => {
                 return (!self.removal && (self.mentions.direct || !muted_here))
                     .then_some(Counted::Mention);
             }
@@ -165,7 +168,10 @@ impl State {
             .and(channel.parent_id)
             .and_then(|parent| entities.channels.get(&parent)?.parent_id);
         let place = match (channel.guild_id, thread) {
-            (None, _) if channel.kind == ChannelType::GroupDm => Place::GroupDm,
+            (None, _) if channel.kind == ChannelType::GroupDm => Place::GroupDm {
+                request: channel.message_request,
+                spam: channel.spam,
+            },
             (None, _) => Place::Dm {
                 request: channel.message_request,
                 spam: channel.spam,

@@ -159,7 +159,10 @@ fn the_classifier_places_dms_groups_channels_voice_chats_and_threads() {
     );
     assert_eq!(
         concern(&state, dm_plain(400_000_000_000_000_106, GROUP)).place,
-        Place::GroupDm
+        Place::GroupDm {
+            request: false,
+            spam: false
+        }
     );
     assert_eq!(
         concern(&state, plain(400_000_000_000_000_107, GENERAL)).place,

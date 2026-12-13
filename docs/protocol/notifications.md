@@ -15,8 +15,8 @@ notifications both read, so the red counts and the banners can't drift apart:
   direct mention (also a reply to the user's own message with its ping on, kept as `reply`),
   @everyone or @here, a role of the user's (only with their member). A reply whose answered
   message is missing isn't a reply to the user.
-- **The place:** a DM (with whether it is a message request or spam), a group DM, a channel,
-  a voice or stage chat, or a thread (joined or not, with the member's own level).
+- **The place:** a DM or a group DM (each with whether it is a message request or spam), a
+  channel, a voice or stage chat, or a thread (joined or not, with the member's own level).
 - **Mutes:** the guild's, the parent's (a channel's category, a thread's channel), the
   channel's own, the thread member's, and for a thread its channel's category.
 - **Levels:** the badges' (`Store::notification_level`: own, the nearest parent's, a
@@ -52,7 +52,7 @@ the first "no" ends it:
 | A blocked or ignored author | `$` |
 | The channel open in the window while the window has focus ([below](#window-focus)) | `$` |
 | A CHANGELOG message (type 47): the official client notifies only its latest changelog, which Akari doesn't know | module 534765 |
-| A message request or a spam DM; a group's "recipient removed" line | `$` |
+| A message request or a spam DM, one-to-one or a group (module 380335 checks every private channel); a group's "recipient removed" line | `$` |
 
 What passes then notifies:
 
@@ -75,8 +75,8 @@ managed (app) channels, RPC's suppression, activity instances, lurking, the game
 activity invites, the premium referral line, checkpoint cards and the DM quirk that drops
 three characters of a message starting with `> -# *` (module 411238).
 
-*Akari:* a spam DM never notifies; the official client lets one through, since to it a DM
-that is spam isn't a message request (module 380335). *Akari:* a thread whose parent channel
+*Akari:* a spam DM or group DM never notifies; the official client lets one through, since to it
+a DM that is spam isn't a message request (module 380335). *Akari:* a thread whose parent channel
 isn't in the store inherits the guild's level, where the client's inheritance finds nothing
 (**under review**).
 
