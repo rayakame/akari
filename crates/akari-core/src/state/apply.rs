@@ -4,7 +4,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::badges::{Badge, Badges, Dirty};
+use super::badges::{AppBadge, Badge, Badges, Dirty};
 use super::clock::Clock;
 use super::events::StoreEvent;
 use super::order::{self, guild_order};
@@ -465,6 +465,8 @@ pub(crate) struct State {
     // Chosen through `Account::set_status`, until the synced settings name another status.
     chosen_status: Option<PresenceStatus>,
     notifications: super::notifications::Notifications,
+    // The app badge as `AppBadgeChanged` last announced it.
+    announced_badge: AppBadge,
     clock: Arc<Clock>,
 }
 
@@ -524,6 +526,7 @@ impl State {
             tone: super::picker::ToneWish::default(),
             chosen_status: None,
             notifications: super::notifications::Notifications::default(),
+            announced_badge: AppBadge::default(),
             clock,
         }
     }
@@ -2248,6 +2251,19 @@ impl State {
 
     pub(crate) fn guild_badge(&self, guild: GuildId) -> Badge {
         self.badges.guild(guild)
+    }
+
+    pub(crate) fn app_badge(&self) -> AppBadge {
+        self.badges
+            .app_badge(self.entities.read_states.pending_requests())
+    }
+
+    pub(crate) fn note_app_badge(&mut self, events: &mut Vec<StoreEvent>) {
+        let badge = self.app_badge();
+        if badge != self.announced_badge {
+            self.announced_badge = badge;
+            events.push(StoreEvent::AppBadgeChanged);
+        }
     }
 
     pub(crate) fn unread_private_channels(&self) -> Vec<Arc<Channel>> {

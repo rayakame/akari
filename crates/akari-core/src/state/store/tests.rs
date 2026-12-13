@@ -90,6 +90,7 @@ async fn subscribers_get_events_in_order() {
 
     for subscription in [&first, &second] {
         assert_eq!(next(subscription).await.as_deref(), Some("Ready"));
+        assert_eq!(next(subscription).await.as_deref(), Some("AppBadgeChanged"));
         assert_eq!(
             next(subscription).await,
             Some(format!("GuildUpdated({G1})"))
@@ -2135,7 +2136,8 @@ fn an_ack_undone_while_ready_is_prepared_still_gets_its_badge_event() {
                 "BadgeChanged {{ channel_id: Snowflake({GENERAL}), guild_id: Some(Snowflake({G1})) }}"
             ),
             format!("GuildBadgeChanged {{ guild_id: Snowflake({G1}) }}"),
-            "Ready".to_owned()
+            "Ready".to_owned(),
+            "AppBadgeChanged".to_owned()
         ]
     );
 }

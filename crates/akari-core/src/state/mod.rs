@@ -25,7 +25,7 @@ mod types;
 mod windows;
 
 pub(crate) use apply::{Applied, Learned, OLDER_PAGE, OlderPage, PageKey, Unread, wall_millis};
-pub use badges::{Badge, PostCount};
+pub use badges::{AppBadge, Badge, PostCount};
 pub(crate) use edits::EditOutcome;
 pub use edits::{EditError, MessageEdit};
 pub use embeds::{

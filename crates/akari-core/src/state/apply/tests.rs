@@ -1295,6 +1295,7 @@ fn an_empty_window_opened_before_first_ready_is_not_marked_stale() {
 
 mod acks;
 mod actions;
+mod app_badge;
 mod badges;
 mod concern;
 mod edits;

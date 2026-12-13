@@ -157,6 +157,8 @@ pub enum StoreEvent {
     NotificationsCleared {
         channel_id: ChannelId,
     },
+    /// The app icon's badge changed: read `Store::app_badge` again.
+    AppBadgeChanged,
     /// A thread joined or left its guild's `channel_list` without changing itself, e.g. its
     /// inactivity window ended; read the list again.
     ThreadListingChanged {
@@ -308,6 +310,7 @@ impl StoreEvent {
                 message_id,
             },
             E::NotificationsCleared { channel_id } => Self::NotificationsCleared { channel_id },
+            E::AppBadgeChanged => Self::AppBadgeChanged,
             E::ThreadListingChanged {
                 guild_id,
                 thread_id,

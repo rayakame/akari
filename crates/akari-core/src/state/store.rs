@@ -9,7 +9,7 @@ use super::apply::{
     Applied, DeleteStart, Derived, EditAsk, Entities, ForumUnreadsAsk, Learned, OlderPage,
     OwnChange, PageKey, ReactionAsk, ReadyDiff, State, Unread, UnreadNeeds, Wanted, WantedEdit,
 };
-use super::badges::{Badge, Badges};
+use super::badges::{AppBadge, Badge, Badges};
 use super::clock::Clock;
 use super::edits::{EditError, EditOutcome, MessageEdit};
 use super::embeds::ShownEmbed;
@@ -284,6 +284,7 @@ impl Store {
         super::badges::hooks::writing(true);
         let value = write(&mut inner, &mut events);
         let sooner = inner.state.take_sooner_deadline();
+        inner.state.note_app_badge(&mut events);
         #[cfg(test)]
         super::badges::hooks::writing(false);
         self.shared.changes.fetch_add(1, Ordering::Relaxed);
@@ -1396,6 +1397,12 @@ impl Store {
     /// false while the guild is muted; its mentions stay.
     pub fn guild_badge(&self, guild: GuildId) -> Badge {
         self.read(|inner| inner.state.guild_badge(guild))
+    }
+
+    /// The app icon's badge: the rail's mentions, the DMs' unread messages and pending friend
+    /// requests, else a dot for an unread guild.
+    pub fn app_badge(&self) -> AppBadge {
+        self.read(|inner| inner.state.app_badge())
     }
 
     /// DMs and group DMs with unread mentions, the newest message first: the rail's DM

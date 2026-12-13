@@ -119,7 +119,7 @@ async fn connecting_fills_the_store_from_ready() {
 
     assert_eq!(
         events_until(&subscription, "Online").await,
-        ["Connecting", "Ready", "Online"]
+        ["Connecting", "Ready", "AppBadgeChanged", "Online"]
     );
     assert_eq!(account.store().guilds().len(), 1);
 }
@@ -1224,11 +1224,12 @@ async fn the_echo_first_replaces_the_pending_message() {
     assert_eq!(sent.unwrap().get(), 400_000_000_000_000_050);
     let events = sync(&mut connection, &subscription, 3).await;
     // The user's own message reads the unread channel, so its badges change too.
-    assert_eq!(events.len(), 4, "{events:?}");
+    assert_eq!(events.len(), 5, "{events:?}");
     assert!(events[0].starts_with("MessageInserted("), "{events:?}");
     assert_eq!(events[1], "MessageReplaced(400000000000000050)");
     assert!(events[2].starts_with("BadgeChanged {"), "{events:?}");
     assert!(events[3].starts_with("GuildBadgeChanged {"), "{events:?}");
+    assert_eq!(events[4], "AppBadgeChanged");
     assert_eq!(ids(&account), [400_000_000_000_000_050]);
     assert!(outbox(&account).is_empty());
 }
@@ -1254,10 +1255,11 @@ async fn a_late_echo_after_the_response_changes_nothing() {
         .await;
 
     let events = sync(&mut connection, &subscription, 4).await;
-    assert_eq!(events.len(), 4, "{events:?}");
+    assert_eq!(events.len(), 5, "{events:?}");
     assert_eq!(events[1], "MessageReplaced(400000000000000050)");
     assert!(events[2].starts_with("BadgeChanged {"), "{events:?}");
     assert!(events[3].starts_with("GuildBadgeChanged {"), "{events:?}");
+    assert_eq!(events[4], "AppBadgeChanged");
     assert_eq!(ids(&account), [400_000_000_000_000_050]);
 }
 
@@ -3024,6 +3026,8 @@ mod cache {
     async fn restored(account: &Account) -> Subscription {
         let subscription = account.store().subscribe();
         events_until(&subscription, "Restored").await;
+        // The cached mentions move the app badge in the same write.
+        events_until(&subscription, "AppBadgeChanged").await;
         subscription
     }
 
@@ -3567,7 +3571,7 @@ mod cache {
 
         assert_eq!(
             events_until(&subscription, "Online").await,
-            ["Connecting", "Ready", "Online"]
+            ["Connecting", "Ready", "AppBadgeChanged", "Online"]
         );
         release.send(()).unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;

@@ -196,7 +196,6 @@ impl ReadStates {
     }
 
     // The official client's `isUnfilteredPendingIncoming` (module 994500).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the app badge counts them"))]
     pub(crate) fn pending_requests(&self) -> u32 {
         let pending = self
             .incoming

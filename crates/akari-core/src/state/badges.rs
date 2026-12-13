@@ -37,6 +37,18 @@ pub enum PostCount {
     Unread(u32),
 }
 
+/// The app icon's badge: Discord's Dock number.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AppBadge {
+    /// The rail's mentions (muted ones included), every unread message of an unmuted DM and
+    /// pending incoming friend requests; message requests and spam DMs aren't counted.
+    pub count: u32,
+    /// `count` is 0 and an unmuted guild shows unread. A host hides it when the user turned the
+    /// unread badge off; the count always shows.
+    pub dot: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Text,
@@ -132,6 +144,8 @@ impl Dirty {
 pub(crate) struct Badges {
     channels: HashMap<ChannelId, Slot>,
     guilds: HashMap<GuildId, Sum>,
+    // The DMs' and group DMs' mentions, without message requests and spam.
+    private_mentions: u32,
     // The slots' ends in order, so the deadline task finds the next ones without a scan.
     window_ends: BTreeSet<(Timestamp, ChannelId)>,
     mute_ends: BTreeSet<(Timestamp, ChannelId)>,
@@ -172,6 +186,20 @@ impl Badges {
         self.guilds
             .get(&guild)
             .map_or_else(Badge::default, |sum| sum.badge())
+    }
+
+    pub(crate) fn app_badge(&self, requests: u32) -> AppBadge {
+        let count = self
+            .guilds
+            .values()
+            .fold(self.private_mentions, |count, sum| {
+                count.saturating_add(sum.mentions)
+            })
+            .saturating_add(requests);
+        AppBadge {
+            count,
+            dot: count == 0 && self.guilds.values().any(|sum| sum.badge().unread),
+        }
     }
 
     pub(crate) fn listed(&self, channel: ChannelId) -> bool {
@@ -373,9 +401,14 @@ impl Badges {
     }
 
     fn add(&mut self, channel: ChannelId, slot: Slot) {
-        if let Some(sum) = slot.guild.and_then(|guild| self.guilds.get_mut(&guild)) {
-            sum.dots += u32::from(slot.dot);
-            sum.mentions = sum.mentions.saturating_add(slot.mentions);
+        match slot.guild {
+            Some(guild) => {
+                if let Some(sum) = self.guilds.get_mut(&guild) {
+                    sum.dots += u32::from(slot.dot);
+                    sum.mentions = sum.mentions.saturating_add(slot.mentions);
+                }
+            }
+            None => self.private_mentions = self.private_mentions.saturating_add(slot.mentions),
         }
         if let Some(end) = slot.window_end {
             self.window_ends.insert((end, channel));
@@ -387,9 +420,14 @@ impl Badges {
     }
 
     fn subtract(&mut self, channel: ChannelId, slot: &Slot) {
-        if let Some(sum) = slot.guild.and_then(|guild| self.guilds.get_mut(&guild)) {
-            sum.dots = sum.dots.saturating_sub(u32::from(slot.dot));
-            sum.mentions = sum.mentions.saturating_sub(slot.mentions);
+        match slot.guild {
+            Some(guild) => {
+                if let Some(sum) = self.guilds.get_mut(&guild) {
+                    sum.dots = sum.dots.saturating_sub(u32::from(slot.dot));
+                    sum.mentions = sum.mentions.saturating_sub(slot.mentions);
+                }
+            }
+            None => self.private_mentions = self.private_mentions.saturating_sub(slot.mentions),
         }
         if let Some(end) = slot.window_end {
             self.window_ends.remove(&(end, channel));
@@ -479,7 +517,12 @@ fn compute(
             read_state,
             guild: None,
             dot: false,
-            mentions: 0,
+            // Akari leaves message requests and spam DMs out of the app badge (D176).
+            mentions: if channel.message_request || channel.spam {
+                0
+            } else {
+                mentions
+            },
             listed: false,
             window_end: None,
             mute_end: None,
