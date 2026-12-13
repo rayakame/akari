@@ -1715,6 +1715,99 @@ async fn the_status_is_sent_again_after_a_new_session_but_not_after_a_resume() {
     );
 }
 
+// The commands the connection sends before it stays quiet for half a second.
+async fn commands(connection: &mut FakeConnection) -> Vec<Value> {
+    let mut sent = Vec::new();
+    while let Some(command) = next_command(connection).await {
+        sent.push(command);
+    }
+    sent
+}
+
+// Synced settings that name "idle", as another device's pick sends them.
+fn idle_elsewhere() -> String {
+    use crate::gateway::settings_proto::encode::{Wire, field};
+    use base64::Engine as _;
+
+    let status = field(1, Wire::Bytes(field(1, Wire::Bytes(b"idle".to_vec()))));
+    base64::engine::general_purpose::STANDARD.encode(field(11, Wire::Bytes(status)))
+}
+
+// Online with Do Not Disturb sent, then another device's "idle" applied.
+async fn dnd_replaced_by_idle(
+    fake: &mut FakeGateway,
+    account: &Account,
+    subscription: &Subscription,
+) -> FakeConnection {
+    let mut connection = online(fake, account).await;
+    events_until(subscription, "Online").await;
+    account
+        .set_status(PresenceStatus::DoNotDisturb)
+        .await
+        .unwrap();
+    assert_eq!(next_command(&mut connection).await.unwrap()["op"], 3);
+    connection
+        .send(
+            json!({"op": 0, "s": 2, "t": "USER_SETTINGS_PROTO_UPDATE", "d": {
+                "settings": {"type": 1, "proto": idle_elsewhere()},
+                "partial": true,
+            }}),
+        )
+        .await;
+    connection.send(rename(3, "after the settings")).await;
+    events_until(subscription, &format!("ChannelUpdated({GENERAL})")).await;
+    assert_eq!(account.store().status(), PresenceStatus::Idle);
+    connection
+}
+
+#[tokio::test]
+async fn a_status_the_synced_settings_replaced_isnt_sent_again() {
+    let mut fake = FakeGateway::start().await;
+    let account = start(&fake);
+    let subscription = account.store().subscribe();
+    let mut connection = dnd_replaced_by_idle(&mut fake, &account, &subscription).await;
+
+    connection.send(json!({"op": 9, "d": false})).await;
+    let mut fresh = fake.accept().await;
+    assert_eq!(fresh.handshake(60_000).await["op"], 2);
+    fresh
+        .send(ready_payload(1, &fake, |ready| {
+            ready["user_settings_proto"] = idle_elsewhere().into();
+        }))
+        .await;
+    events_until(&subscription, "Online").await;
+
+    let sent = commands(&mut fresh).await;
+    assert!(sent.iter().all(|command| command["op"] != 3), "{sent:?}");
+    assert_eq!(account.store().status(), PresenceStatus::Idle);
+}
+
+#[tokio::test]
+async fn the_replaced_status_chosen_again_goes_out_at_the_resume() {
+    let mut fake = FakeGateway::start().await;
+    let account = start(&fake);
+    let subscription = account.store().subscribe();
+    let mut connection = dnd_replaced_by_idle(&mut fake, &account, &subscription).await;
+
+    connection.close(4000).await;
+    events_until(&subscription, "Connecting").await;
+    account
+        .set_status(PresenceStatus::DoNotDisturb)
+        .await
+        .unwrap();
+    let mut resumed = fake.accept().await;
+    assert_eq!(resumed.handshake(60_000).await["op"], 6);
+    resumed.dispatch(4, "RESUMED").await;
+
+    let sent = next_command(&mut resumed)
+        .await
+        .expect("no presence update");
+    assert_eq!(
+        (&sent["op"], &sent["d"]["status"]),
+        (&json!(3), &json!("dnd"))
+    );
+}
+
 #[tokio::test]
 async fn gateway_commands_reach_the_gateway() {
     let mut fake = FakeGateway::start().await;

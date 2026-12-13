@@ -303,12 +303,11 @@ pub(crate) struct Shared {
     pin_acks: pins::PinAcks,
 }
 
-// A new session starts at `unknown`, so the chosen status is sent after every READY; after
-// RESUMED only if it didn't go out before.
+// What this session sent of the store's chosen status. A new session starts at `unknown`, so
+// the chosen status is sent after every READY; after RESUMED only if it didn't go out before.
 #[derive(Default)]
 struct Status {
-    chosen: Option<PresenceStatus>,
-    sent: bool,
+    sent: Option<PresenceStatus>,
 }
 
 // Like the official client: a snowflake of the current time, strictly increasing, so it
@@ -1343,21 +1342,21 @@ impl Shared {
     }
 
     async fn send_status(&self, new_session: bool) {
-        let status = {
+        let chosen = self.store.chosen_status();
+        {
             let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
             if new_session {
-                status.sent = false;
+                status.sent = None;
             }
-            if status.sent {
+            if status.sent == chosen {
                 return;
             }
-            status.chosen
-        };
-        let Some(status) = status else {
+        }
+        let Some(chosen) = chosen else {
             return;
         };
-        if self.send_presence(status).await.is_ok() {
-            self.mark_sent(status);
+        if self.send_presence(chosen).await.is_ok() {
+            self.mark_sent(chosen);
         }
     }
 
@@ -1370,10 +1369,10 @@ impl Shared {
     }
 
     fn mark_sent(&self, sent: PresenceStatus) {
-        let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
-        if status.chosen == Some(sent) {
-            status.sent = true;
-        }
+        self.status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sent = Some(sent);
     }
 
     async fn refresh_stale(self: &Arc<Self>) {
@@ -2241,19 +2240,15 @@ impl Account {
         self.shared.images.clear().await;
     }
 
-    /// Sets this session's status now if online, and again after every new session. The store's
-    /// [`status`](crate::state::Store::status) is this one at once, until the synced settings
-    /// name another.
+    /// Sets this session's status now if online, and after every new session until the synced
+    /// settings name another; the store's [`status`](crate::state::Store::status) is it at once.
     pub async fn set_status(&self, status: PresenceStatus) -> Result<(), SendError> {
         self.shared.store.choose_status(status);
-        *self
-            .shared
+        self.shared
             .status
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Status {
-            chosen: Some(status),
-            sent: false,
-        };
+            .unwrap_or_else(PoisonError::into_inner)
+            .sent = None;
         if matches!(self.shared.store.connection(), ConnectionState::Online) {
             self.shared.send_presence(status).await?;
             self.shared.mark_sent(status);

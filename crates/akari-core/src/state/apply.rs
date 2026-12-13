@@ -2175,6 +2175,10 @@ impl State {
         self.chosen_status = Some(status);
     }
 
+    pub(crate) fn chosen_status(&self) -> Option<PresenceStatus> {
+        self.chosen_status
+    }
+
     fn follow_status(&mut self, before: StatusSetting, after: StatusSetting) {
         if before != after {
             self.chosen_status = None;

@@ -285,7 +285,9 @@ client gets there one op 9 later. Resumes after any of these still follow the 3-
 ([Status Type](https://docs.discord.food/resources/presence#status-type)); `unknown` is only
 for Identify. A new session starts with `unknown` again, so `Account::set_status` remembers
 the chosen status and sends it after every READY; after RESUMED only if it didn't go out
-before. `akari-cli connect --status <status>` does the same on a bare `Gateway`.
+before. Once the settings proto names another status, the chosen one is forgotten and nothing
+is sent again: Discord already has the synced one. `akari-cli connect --status <status>` does
+the same on a bare `Gateway`.
 
 The status notifications read isn't what the gateway reports but the one the user chose in the
 settings proto (field 11), or the one `set_status` chose until the proto names another

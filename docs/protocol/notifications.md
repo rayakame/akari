@@ -195,7 +195,8 @@ the next Identify ([client-properties.md](client-properties.md#fields)).
 
 Do Not Disturb and quiet mode silence every notification. `Store::status` is the status the
 user chose: one set with `Account::set_status` counts at once, until the synced settings name
-another; else the synced one until it expires; else online. `Store::quiet_mode` is quiet mode
+another, and the account then stops sending it after a new session; else the synced one until
+it expires; else online. `Store::quiet_mode` is quiet mode
 (Focus mode) until its end. Both come from the settings proto
 ([user-settings.md](user-settings.md#status-and-quiet-mode)).
 

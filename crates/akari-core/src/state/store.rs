@@ -1301,6 +1301,11 @@ impl Store {
         self.write("status", |inner, _| inner.state.choose_status(status));
     }
 
+    // `None` once the synced settings named another status, which Discord then already has.
+    pub(crate) fn chosen_status(&self) -> Option<PresenceStatus> {
+        self.read(|inner| inner.state.chosen_status())
+    }
+
     /// The skin tone the picker applies to emoji of one person: the user's pick at once, else
     /// Discord's synced setting. `SkinToneChanged` says when to read it again.
     pub fn skin_tone(&self) -> crate::emoji::SkinTone {
