@@ -439,10 +439,6 @@ int_enum! {
 impl MessageType {
     // A person's message, every other type a system line: the official client's USER_MESSAGE
     // (module 448761, 0.0.427).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the notification rule reads it")
-    )]
     pub(crate) fn is_user_message(self) -> bool {
         matches!(u16::from(self), 0 | 19 | 20 | 23 | 26 | 41 | 45 | 47 | 68)
     }

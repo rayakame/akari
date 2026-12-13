@@ -1,6 +1,17 @@
+use std::sync::Arc;
+
 use super::State;
-use crate::model::{self, ChannelType, MessageReferenceType, MessageType};
-use crate::state::notifications::NotificationBody;
+use super::boxes::known_user;
+use super::concern::{Concern, Place, Suppress};
+use crate::gateway::PresenceStatus;
+use crate::model::{
+    self, ChannelId, ChannelType, MessageId, MessageReferenceType, MessageType, Timestamp,
+};
+use crate::state::edits::Admitted;
+use crate::state::events::StoreEvent;
+use crate::state::media::AgeGate;
+use crate::state::notifications::{NotificationBody, NotificationKind, NotificationRecord};
+use crate::state::settings::NotificationLevel;
 use crate::state::types::{Channel, Message};
 
 // The official client's `az` (module 551639): an empty part stays bare.
@@ -13,12 +24,112 @@ fn isolate(text: &str) -> String {
 }
 
 impl State {
+    pub(crate) fn notification(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+    ) -> Option<Arc<NotificationRecord>> {
+        self.notifications.get(channel, message)
+    }
+
+    pub(crate) fn notification_ids(&self, channel: ChannelId) -> Vec<MessageId> {
+        self.notifications.ids(channel)
+    }
+
+    // A live message new to the user; `concern` is the message's in its channel.
+    pub(super) fn notify_message(
+        &mut self,
+        message: &Admitted,
+        concern: Option<Concern>,
+        now: Timestamp,
+        events: &mut Vec<StoreEvent>,
+    ) {
+        if !self.notifies(message, concern, now) {
+            return;
+        }
+        let Some(channel) = self.entities.channels.get(&message.channel_id) else {
+            return;
+        };
+        let users = &self.entities.users;
+        let shown = Message::from_wire(message.clone(), &mut |user| known_user(user, users));
+        let author = shown.author.clone();
+        let record = NotificationRecord {
+            message_id: message.id,
+            channel_id: message.channel_id,
+            guild_id: channel.guild_id,
+            kind: NotificationKind::Message,
+            title: self.notification_title(channel, message, author.display_name()),
+            body: notification_body(message),
+            author,
+            message: Arc::new(shown),
+        };
+        self.notifications.deliver(Arc::new(record), events);
+    }
+
+    // The official client's `$` over its `K` (module 411238).
+    fn notifies(&self, message: &model::Message, concern: Option<Concern>, now: Timestamp) -> bool {
+        if message.flags & Message::SUPPRESS_NOTIFICATIONS != 0 {
+            return false;
+        }
+        let channels = &self.entities.channels;
+        let Some(channel) = channels.get(&message.channel_id) else {
+            return false;
+        };
+        let (judged, concern) = if message.kind == MessageType::ThreadStarterMessage {
+            let Some(parent) = channel.parent_id.and_then(|id| channels.get(&id)) else {
+                return false;
+            };
+            (parent.id, self.concern(parent, message, now))
+        } else {
+            (channel.id, concern)
+        };
+        let Some(concern) = concern else {
+            return false;
+        };
+        let held_back = concern.likely_spammer
+            || self.age_gate(judged) != AgeGate::Open
+            || self.status(now) == PresenceStatus::DoNotDisturb
+            || self.quiet_mode(now)
+            || concern.allows_no_messages()
+            || concern.ignored_author
+            || (self.focused && self.open.contains(&judged))
+            || message.kind == MessageType::Changelog;
+        if held_back {
+            return false;
+        }
+        match concern.place {
+            // Akari leaves out spam DMs too, which the official client lets through.
+            Place::Dm { request, spam } if request || spam => return false,
+            Place::GroupDm if concern.removal => return false,
+            _ => {}
+        }
+        match concern.place {
+            Place::Thread { joined, own, .. } => {
+                if !joined || concern.muted.thread {
+                    return false;
+                }
+                // Module 607508; a muted guild or channel stopped it above already.
+                let inherited = if concern.muted.grandparent {
+                    NotificationLevel::Nothing
+                } else {
+                    concern.level
+                };
+                match own.unwrap_or(inherited) {
+                    NotificationLevel::AllMessages => true,
+                    NotificationLevel::OnlyMentions => concern.mentions.any(Suppress::default()),
+                    NotificationLevel::Nothing => false,
+                }
+            }
+            // Every message only for those connected, which Akari never is.
+            Place::Voice { .. } => concern.mentions.any(concern.suppress),
+            Place::Dm { .. } | Place::GroupDm | Place::Channel { .. } => {
+                concern.allows_all_messages() || concern.mentions.any(concern.suppress)
+            }
+        }
+    }
+
     // The official client's `Z` (module 411238); a guild channel is only stored with its guild,
     // so a system message's place needs no check of its own.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the notification rule reads it")
-    )]
     pub(super) fn notification_title(
         &self,
         channel: &Channel,
@@ -74,10 +185,6 @@ impl State {
 }
 
 // The official client's order (module 411238): the first rule that applies.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the notification rule reads it")
-)]
 pub(super) fn notification_body(message: &model::Message) -> NotificationBody {
     let forwarded = message
         .message_reference

@@ -464,6 +464,7 @@ pub(crate) struct State {
     tone: super::picker::ToneWish,
     // Chosen through `Account::set_status`, until the synced settings name another status.
     chosen_status: Option<PresenceStatus>,
+    notifications: super::notifications::Notifications,
     clock: Arc<Clock>,
 }
 
@@ -522,6 +523,7 @@ impl State {
             scans: super::media::Scans::default(),
             tone: super::picker::ToneWish::default(),
             chosen_status: None,
+            notifications: super::notifications::Notifications::default(),
             clock,
         }
     }
@@ -954,7 +956,17 @@ impl State {
                 }
                 self.note_first_message(&message, true, events);
                 self.count_post_message(&message);
-                applied.read_by_message = self.read_message(&message);
+                let now = Timestamp::from_unix_millis(self.now_millis());
+                let concern = self
+                    .entities
+                    .channels
+                    .get(&channel)
+                    .and_then(|stored| self.concern(stored, &message, now));
+                let read = self.read_message(&message, concern);
+                applied.read_by_message = read.by_message;
+                if read.fresh {
+                    self.notify_message(&message, concern, now, events);
+                }
                 self.dirty.channel(channel);
                 let forced = self.forced_through(&message);
                 self.windows.live(message, &self.entities.users, events);
@@ -1015,7 +1027,13 @@ impl State {
             E::NotificationSettingsUpdate(settings) => {
                 self.set_notification_flags(settings.flags, None, events);
             }
-            E::MessageAck(ack) => self.apply_ack(&ack),
+            E::MessageAck(ack) => {
+                // From any session, as the official client clears them (module 534765).
+                if ack.ack_type == 0 {
+                    self.notifications.clear(ack.channel_id, events);
+                }
+                self.apply_ack(&ack);
+            }
             E::ChannelUnreadUpdate(update) => {
                 self.note_unreads(update.guild_id, &update.channel_unread_updates, events);
             }
@@ -2128,7 +2146,13 @@ impl State {
         self.entities.settings.display
     }
 
-    pub(crate) fn set_focused(&mut self, focused: bool) {
+    // Akari clears every open channel where the official client clears the selected one.
+    pub(crate) fn set_focused(&mut self, focused: bool, events: &mut Vec<StoreEvent>) {
+        if focused && !self.focused {
+            for channel in &self.open {
+                self.notifications.clear(*channel, events);
+            }
+        }
         self.focused = focused;
     }
 

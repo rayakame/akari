@@ -10,7 +10,7 @@ use crate::state::{DEFAULT_LIMITS, Store};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
-fn status_field(status: &str, expires_at_ms: u64) -> Vec<u8> {
+pub(super) fn status_field(status: &str, expires_at_ms: u64) -> Vec<u8> {
     let status = field(1, Wire::Bytes(status.as_bytes().to_vec()));
     field(
         11,
@@ -24,7 +24,7 @@ fn status_field(status: &str, expires_at_ms: u64) -> Vec<u8> {
     )
 }
 
-fn quiet_field(on: bool, ends_at_ms: u64) -> Vec<u8> {
+pub(super) fn quiet_field(on: bool, ends_at_ms: u64) -> Vec<u8> {
     let on = field(1, Wire::Varint(u64::from(on)));
     field(
         7,
@@ -38,7 +38,7 @@ fn quiet_field(on: bool, ends_at_ms: u64) -> Vec<u8> {
     )
 }
 
-fn proto(fields: &[Vec<u8>]) -> String {
+pub(super) fn proto(fields: &[Vec<u8>]) -> String {
     STANDARD.encode(fields.concat())
 }
 

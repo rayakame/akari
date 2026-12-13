@@ -114,10 +114,6 @@ impl Concern {
     }
 
     /// The official client's `allowNoMessages` (module 543465): nothing here may notify.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the notification rule reads it")
-    )]
     pub(crate) fn allows_no_messages(&self) -> bool {
         self.muted.guild
             || self.muted.parent
@@ -127,10 +123,6 @@ impl Concern {
     }
 
     /// The official client's `allowAllMessages` (module 543465): every message here may notify.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the notification rule reads it")
-    )]
     pub(crate) fn allows_all_messages(&self) -> bool {
         !(self.muted.guild || self.muted.parent || self.muted.channel)
             && self.gate_level == NotificationLevel::AllMessages

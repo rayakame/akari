@@ -1,3 +1,34 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+
+use super::events::StoreEvent;
+use super::types::{Message, User};
+use crate::model::{ChannelId, GuildId, MessageId};
+
+/// A notification the store keeps until its channel is opened or read: see
+/// [`Store::notification`](super::Store::notification).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NotificationRecord {
+    pub message_id: MessageId,
+    pub channel_id: ChannelId,
+    pub guild_id: Option<GuildId>,
+    pub kind: NotificationKind,
+    /// The official client's title, its parts in Unicode isolates.
+    pub title: Box<str>,
+    pub body: NotificationBody,
+    /// The sender, whose avatar is the notification's icon.
+    pub author: Arc<User>,
+    /// The message as it arrived: a host words a system line from it and parses the content.
+    pub message: Arc<Message>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotificationKind {
+    Message,
+}
+
 /// Which of the official client's body rules a notification follows, in its order (module
 /// 411238); the host words it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,4 +54,59 @@ pub enum NotificationBody {
     Upload { file_name: Box<str> },
     /// Nothing to say: the notification has no body.
     Empty,
+}
+
+// The official client keeps this many per channel (module 534765).
+pub(crate) const PER_CHANNEL: usize = 20;
+
+#[derive(Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
+pub(crate) struct Notifications {
+    // Oldest first.
+    channels: HashMap<ChannelId, VecDeque<Arc<NotificationRecord>>>,
+}
+
+impl Notifications {
+    pub(crate) fn deliver(
+        &mut self,
+        record: Arc<NotificationRecord>,
+        events: &mut Vec<StoreEvent>,
+    ) {
+        events.push(StoreEvent::NotificationAdded {
+            channel_id: record.channel_id,
+            message_id: record.message_id,
+        });
+        let kept = self.channels.entry(record.channel_id).or_default();
+        kept.push_back(record);
+        if kept.len() > PER_CHANNEL {
+            kept.pop_front();
+        }
+    }
+
+    pub(crate) fn clear(&mut self, channel: ChannelId, events: &mut Vec<StoreEvent>) {
+        if self.channels.remove(&channel).is_some() {
+            events.push(StoreEvent::NotificationsCleared {
+                channel_id: channel,
+            });
+        }
+    }
+
+    pub(crate) fn get(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+    ) -> Option<Arc<NotificationRecord>> {
+        self.channels
+            .get(&channel)?
+            .iter()
+            .find(|record| record.message_id == message)
+            .cloned()
+    }
+
+    pub(crate) fn ids(&self, channel: ChannelId) -> Vec<MessageId> {
+        self.channels
+            .get(&channel)
+            .map(|kept| kept.iter().map(|record| record.message_id).collect())
+            .unwrap_or_default()
+    }
 }

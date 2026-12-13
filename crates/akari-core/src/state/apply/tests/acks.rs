@@ -1204,7 +1204,7 @@ fn a_refused_mark_unread_restores_the_channel_and_keeps_an_in_flight_mention() {
 fn guild_recovery_after_outage_clears_read_states_and_holds_for_omitted_channels() {
     let mut state = general_read();
     showing(&mut state, GENERAL, &[NEWEST - 1, NEWEST]);
-    state.set_open(&[id(GENERAL)]);
+    state.set_open(&[id(GENERAL)], &mut Vec::new());
     reading(&mut state, Some(GENERAL));
     let now = state.now_millis();
     assert!(

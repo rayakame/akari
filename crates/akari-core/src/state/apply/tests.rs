@@ -217,6 +217,17 @@ fn describe(event: &StoreEvent) -> String {
         StoreEvent::OlderThreadsChanged { parent_id } => {
             format!("OlderThreadsChanged({})", parent_id.get())
         }
+        StoreEvent::NotificationAdded {
+            channel_id,
+            message_id,
+        } => format!(
+            "NotificationAdded({}, {})",
+            channel_id.get(),
+            message_id.get()
+        ),
+        StoreEvent::NotificationsCleared { channel_id } => {
+            format!("NotificationsCleared({})", channel_id.get())
+        }
         other => format!("{other:?}"),
     }
 }
@@ -1291,6 +1302,8 @@ mod embeds;
 mod expressions;
 mod forum;
 mod media;
+mod notify;
+mod notify_store;
 mod notify_text;
 mod picker;
 mod pin_list;

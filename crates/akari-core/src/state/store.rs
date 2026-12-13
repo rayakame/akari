@@ -15,6 +15,7 @@ use super::edits::{EditError, EditOutcome, MessageEdit};
 use super::embeds::ShownEmbed;
 use super::events::{ConnectionState, StoreEvent};
 use super::media::{AgeGate, ShownAttachment};
+use super::notifications::NotificationRecord;
 use super::order;
 use super::picker::{self, EmojiAccess, EmojiSection, PickerEmoji};
 use super::reactions::{Reaction, ReactionEmoji};
@@ -770,11 +771,15 @@ impl Store {
     }
 
     pub(crate) fn set_open_channels(&self, channels: &[ChannelId]) {
-        self.write("open", |inner, _| inner.state.set_open(channels));
+        self.write("open", |inner, events| {
+            inner.state.set_open(channels, events)
+        });
     }
 
     pub(crate) fn set_window_focused(&self, focused: bool) {
-        self.write("focus", |inner, _| inner.state.set_focused(focused));
+        self.write("focus", |inner, events| {
+            inner.state.set_focused(focused, events);
+        });
     }
 
     #[cfg(test)]
@@ -1274,6 +1279,21 @@ impl Store {
     pub fn quiet_mode(&self) -> bool {
         let now = self.now();
         self.read(|inner| inner.state.quiet_mode(now))
+    }
+
+    /// A notification the store keeps, by its IDs; `None` once its channel was cleared or twenty
+    /// newer ones came.
+    pub fn notification(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+    ) -> Option<Arc<NotificationRecord>> {
+        self.read(|inner| inner.state.notification(channel, message))
+    }
+
+    /// The channel's notifications, oldest first, at most twenty.
+    pub fn notification_ids(&self, channel: ChannelId) -> Vec<MessageId> {
+        self.read(|inner| inner.state.notification_ids(channel))
     }
 
     pub(crate) fn choose_status(&self, status: PresenceStatus) {

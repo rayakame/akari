@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use super::concern::Concern;
 use super::{Derived, Entities, Journal, ReadyDiff, State};
 use crate::gateway::{ChannelUnread, MessageAck};
 use crate::model::{
@@ -24,6 +25,15 @@ pub(super) struct Reading {
     seen: Option<MessageId>,
     // Read since the last READY: setting it again reads nothing.
     read: bool,
+}
+
+// What a live message did to its channel's read state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct ReadMessage {
+    // The user's own message moved the read state to it.
+    pub(super) by_message: Option<(ChannelId, MessageId)>,
+    // Past where the user read, seen for the first time, and not theirs but for a poll's result.
+    pub(super) fresh: bool,
 }
 
 // A channel marked unread locally: where its position went, and the count sent with it.
@@ -119,13 +129,15 @@ impl State {
     }
 
     // Runs before the message raises the channel's newest message, which a DM's start needs.
+    // `concern` is the message's in its channel.
     pub(super) fn read_message(
         &mut self,
         message: &model::Message,
-    ) -> Option<(ChannelId, MessageId)> {
+        concern: Option<Concern>,
+    ) -> ReadMessage {
         let Some(channel) = self.entities.channels.get(&message.channel_id).cloned() else {
             self.note_unknown_mention(message);
-            return None;
+            return ReadMessage::default();
         };
         let joined = self.entities.start_position(&channel);
         let mut position = self.entities.read_position(&channel);
@@ -140,17 +152,29 @@ impl State {
                 .read_states
                 .first_sight(channel.id, message.id)
         {
-            return None;
+            return ReadMessage::default();
         }
         if Some(message.author.id) == self.entities.me() {
-            if message.kind != MessageType::PollResult
-                && self.entities.read_states.read_up_to(channel.id, message.id)
-            {
+            // The official client judges the user's own poll's result as anyone's (module 448761).
+            if message.kind == MessageType::PollResult {
+                return ReadMessage {
+                    by_message: None,
+                    fresh: true,
+                };
+            }
+            let by_message = self
+                .entities
+                .read_states
+                .read_up_to(channel.id, message.id)
+                .then_some((channel.id, message.id));
+            if by_message.is_some() {
                 self.post_ack_moved(channel.id);
                 self.release(channel.id);
-                return Some((channel.id, message.id));
             }
-            return None;
+            return ReadMessage {
+                by_message,
+                fresh: false,
+            };
         }
         let start = match joined {
             Some(joined) => Some(Snowflake::new(joined)),
@@ -160,10 +184,15 @@ impl State {
         if unstarted {
             self.entities.read_states.start(channel.id, start);
         }
-        if self.counts_as_mention(&channel, message, self.now_millis()) {
+        let every_message =
+            self.entities.settings.notification_flags & MENTION_ON_ALL_MESSAGES != 0;
+        if concern.is_some_and(|concern| concern.counts(every_message)) {
             self.entities.read_states.mention(channel.id, start);
         }
-        None
+        ReadMessage {
+            by_message: None,
+            fresh: true,
+        }
     }
 
     // A mention that adds the user to a thread the store doesn't have yet: its THREAD_CREATE
@@ -187,18 +216,6 @@ impl State {
         self.entities
             .read_states
             .mention(message.channel_id, Some(start));
-    }
-
-    fn counts_as_mention(
-        &self,
-        channel: &Channel,
-        message: &model::Message,
-        now_millis: i64,
-    ) -> bool {
-        let every_message =
-            self.entities.settings.notification_flags & MENTION_ON_ALL_MESSAGES != 0;
-        self.concern(channel, message, Timestamp::from_unix_millis(now_millis))
-            .is_some_and(|concern| concern.counts(every_message))
     }
 
     fn mentions_through_everyone_or_roles(
@@ -377,8 +394,11 @@ impl State {
     }
 
     // A channel that leaves was left by the user: its hold ends, and it is read no longer.
-    pub(crate) fn set_open(&mut self, channels: &[ChannelId]) {
+    pub(crate) fn set_open(&mut self, channels: &[ChannelId], events: &mut Vec<StoreEvent>) {
         let before = std::mem::replace(&mut self.open, channels.to_vec());
+        for channel in channels.iter().filter(|channel| !before.contains(channel)) {
+            self.notifications.clear(*channel, events);
+        }
         let left = |channel: &ChannelId| before.contains(channel) && !channels.contains(channel);
         self.held.retain(|held| channels.contains(held));
         self.reading.retain(|reading| !left(&reading.channel));
