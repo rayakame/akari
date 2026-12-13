@@ -51,13 +51,25 @@ pub async fn open<S: Accounts>(
     store: &Arc<S>,
     flags_only: bool,
 ) -> Result<Session, ExitCode> {
+    open_with(client, store, |account| {
+        if flags_only {
+            account.subscribe_flags_only();
+        }
+    })
+    .await
+}
+
+/// `open`, telling the account what it needs to know before it connects.
+pub async fn open_with<S: Accounts>(
+    client: &DiscordClient,
+    store: &Arc<S>,
+    prepare: impl FnOnce(&Account),
+) -> Result<Session, ExitCode> {
     let (id, token) = stored_token(client, store).await?;
     let account = client
         .account(token, id)
         .map_err(|err| fail(&closed_message(Some(&err))))?;
-    if flags_only {
-        account.subscribe_flags_only();
-    }
+    prepare(&account);
     let events = account.store().subscribe();
     account
         .connect()
