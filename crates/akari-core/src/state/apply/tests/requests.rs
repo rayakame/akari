@@ -1,0 +1,73 @@
+use super::*;
+
+const ASKS: u64 = 100_000_000_000_000_011;
+const SPAMS: u64 = 100_000_000_000_000_012;
+const IGNORED: u64 = 100_000_000_000_000_013;
+const LATER: u64 = 100_000_000_000_000_014;
+
+fn relationship(user: u64, kind: u8) -> Value {
+    json!({"id": user.to_string(), "type": kind, "nickname": null, "user_ignored": false})
+}
+
+fn pending(state: &State) -> u32 {
+    state.entities.read_states.pending_requests()
+}
+
+#[test]
+fn incoming_requests_count_without_spam_or_ignored_ones() {
+    let mut state = ready_where(|ready| {
+        let mut spam = relationship(SPAMS, 3);
+        spam["is_spam_request"] = true.into();
+        let mut ignored = relationship(IGNORED, 3);
+        ignored["user_ignored"] = true.into();
+        let relationships = ready["relationships"].as_array_mut().unwrap();
+        relationships.extend([
+            relationship(ASKS, 3),
+            spam,
+            ignored,
+            relationship(100_000_000_000_000_015, 4),
+        ]);
+    });
+    assert_eq!(pending(&state), 1, "READY");
+
+    apply(&mut state, "RELATIONSHIP_ADD", relationship(LATER, 3));
+    assert_eq!(pending(&state), 2, "a fourth");
+
+    apply(
+        &mut state,
+        "RELATIONSHIP_UPDATE",
+        json!({"id": ASKS.to_string(), "type": 3, "is_spam_request": true}),
+    );
+    assert_eq!(pending(&state), 1, "marked spam");
+
+    apply(
+        &mut state,
+        "RELATIONSHIP_UPDATE",
+        json!({"id": SPAMS.to_string(), "type": 3, "nickname": "pal"}),
+    );
+    assert_eq!(pending(&state), 1, "an update that leaves the flag alone");
+
+    apply(
+        &mut state,
+        "RELATIONSHIP_UPDATE",
+        json!({"id": SPAMS.to_string(), "type": 3, "is_spam_request": false}),
+    );
+    assert_eq!(pending(&state), 2, "no longer spam");
+
+    apply(&mut state, "RELATIONSHIP_ADD", relationship(LATER, 1));
+    assert_eq!(pending(&state), 1, "now a friend");
+
+    apply(
+        &mut state,
+        "RELATIONSHIP_REMOVE",
+        json!({"id": SPAMS.to_string(), "type": 3}),
+    );
+    assert_eq!(pending(&state), 0, "removed");
+
+    apply(
+        &mut state,
+        "RELATIONSHIP_UPDATE",
+        json!({"id": IGNORED.to_string(), "type": 3, "user_ignored": false}),
+    );
+    assert_eq!(pending(&state), 1, "no longer ignored");
+}

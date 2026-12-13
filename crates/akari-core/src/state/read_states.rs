@@ -66,6 +66,8 @@ pub(crate) struct ReadStates {
     blocked: HashSet<UserId>,
     ignored: HashSet<UserId>,
     friends: HashSet<UserId>,
+    incoming: HashSet<UserId>,
+    spam_requests: HashSet<UserId>,
 }
 
 impl ReadStates {
@@ -164,11 +166,24 @@ impl ReadStates {
             relationship.id,
             relationship.user_ignored,
         );
+        set(
+            &mut self.incoming,
+            relationship.id,
+            relationship.kind == RelationshipType::IncomingRequest,
+        );
+        set(
+            &mut self.spam_requests,
+            relationship.id,
+            relationship.is_spam_request,
+        );
     }
 
     pub(crate) fn update_relationship(&mut self, update: RelationshipUpdate) {
         if let Some(ignored) = update.user_ignored {
             set(&mut self.ignored, update.id, ignored);
+        }
+        if let Some(spam) = update.is_spam_request {
+            set(&mut self.spam_requests, update.id, spam);
         }
     }
 
@@ -176,6 +191,19 @@ impl ReadStates {
         self.blocked.remove(&user);
         self.ignored.remove(&user);
         self.friends.remove(&user);
+        self.incoming.remove(&user);
+        self.spam_requests.remove(&user);
+    }
+
+    // The official client's `isUnfilteredPendingIncoming` (module 994500).
+    #[cfg_attr(not(test), expect(dead_code, reason = "the app badge counts them"))]
+    pub(crate) fn pending_requests(&self) -> u32 {
+        let pending = self
+            .incoming
+            .iter()
+            .filter(|user| !self.spam_requests.contains(user) && !self.ignored.contains(user))
+            .count();
+        u32::try_from(pending).unwrap_or(u32::MAX)
     }
 
     pub(crate) fn is_friend(&self, user: UserId) -> bool {

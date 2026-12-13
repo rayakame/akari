@@ -13,6 +13,9 @@ pub struct Relationship {
     /// The user ignores the other user.
     #[serde(default)]
     pub user_ignored: bool,
+    /// Discord flagged an incoming request as spam.
+    #[serde(default)]
+    pub is_spam_request: bool,
 }
 
 /// RELATIONSHIP_UPDATE: a relationship changed apart from its type.
@@ -21,6 +24,8 @@ pub struct RelationshipUpdate {
     pub id: UserId,
     /// `None` when unchanged.
     pub user_ignored: Option<bool>,
+    /// `None` when unchanged.
+    pub is_spam_request: Option<bool>,
 }
 
 /// RELATIONSHIP_REMOVE.
