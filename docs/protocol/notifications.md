@@ -220,8 +220,8 @@ a new session (READY) drops them all.
   threads with them, but none of low importance: a count that only "mention on all messages"
   made, which the client's `getTotalMentionCount` leaves out (module 458294;
   [read-states.md](read-states.md#mentions)); the DMs' and group DMs' unread messages (every
-  message of an unmuted one counts); pending incoming friend requests that are neither spam nor ignored (the client's
-  `isUnfilteredPendingIncoming`, module 994500).
+  message of an unmuted one counts); pending incoming friend requests that are neither spam nor
+  ignored, each tested as the client's `isUnfilteredPendingIncoming` does (module 994500).
 - `dot`: only when `count` is 0, an unmuted guild that shows unread. A DM never makes it. A host
   hides the dot when the user turned the unread badge off; the count always shows.
 
@@ -232,6 +232,12 @@ moved: dispatches, READY, the cache's restore, mute ends and local acks all reac
 Dock), and a muted channel that its guild hides with "hide muted channels" adds nothing, as on
 the rail, where the client's number would count it. Requests aren't cached, so before READY the
 restored badge has none.
+
+*Akari:* the client's Dock takes its requests from `getPendingCount` (module 994500): all
+pending incoming requests less every spam-flagged one and every ignored pending one, at least 0,
+so a request that is both spam and ignored counts once less there; it also adds pending game
+friend requests (module 800828), which Akari doesn't keep. Akari counts each pending incoming
+request that is neither.
 
 ## Checking with akari-cli
 

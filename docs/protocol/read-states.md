@@ -478,8 +478,10 @@ over the DMs; none computes permissions.
   unmuted unread guild; `AppBadgeChanged` at most once per write
   ([notifications.md](notifications.md#the-app-badge)). The DMs' mentions there leave out
   message requests and spam DMs (*Akari:*). Requests count when incoming (type 3) and neither
-  spam (`is_spam_request`) nor ignored, the official client's `isUnfilteredPendingIncoming`
-  (module 994500); the count isn't cached.
+  spam (`is_spam_request`) nor ignored, each by the official client's
+  `isUnfilteredPendingIncoming` (module 994500); the count isn't cached. *Akari:* the client's
+  Dock subtracts the spam and the ignored ones from all pending incoming ones instead, and adds
+  game friend requests ([notifications.md](notifications.md#the-app-badge)).
 
 `BadgeChanged { channel_id, guild_id }` comes when a channel's badge or read state changes,
 `GuildBadgeChanged` when a guild's badge does; a message in a channel that is already unread
