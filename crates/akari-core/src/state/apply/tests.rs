@@ -1297,6 +1297,7 @@ mod pins;
 mod reactions;
 mod read_states;
 mod replies;
+mod status;
 mod thread_boxes;
 mod thread_browser;
 mod thread_create;

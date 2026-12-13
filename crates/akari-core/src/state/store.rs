@@ -35,7 +35,7 @@ use super::windows::{
 };
 use crate::backlog::Backlog;
 use crate::emoji::{EmojiVersion, Query};
-use crate::gateway::{DispatchEvent, GatewayGuild, Ready};
+use crate::gateway::{DispatchEvent, GatewayGuild, PresenceStatus, Ready};
 use crate::load_report::PageOutcome;
 use crate::model::{self, ChannelId, EmojiId, GuildId, MessageId, Permissions, Timestamp, UserId};
 
@@ -1251,6 +1251,24 @@ impl Store {
     /// user set nothing. `DisplaySettingsChanged` says when to read it again.
     pub fn display_settings(&self) -> DisplaySettings {
         self.read(|inner| inner.state.display_settings())
+    }
+
+    /// The user's status as notifications see it: one chosen with
+    /// [`Account::set_status`](crate::Account::set_status) until the synced settings name
+    /// another, else the synced one until it expires, else Online.
+    pub fn status(&self) -> PresenceStatus {
+        let now = self.now();
+        self.read(|inner| inner.state.status(now))
+    }
+
+    /// Quiet mode from the synced settings, on until it ends.
+    pub fn quiet_mode(&self) -> bool {
+        let now = self.now();
+        self.read(|inner| inner.state.quiet_mode(now))
+    }
+
+    pub(crate) fn choose_status(&self, status: PresenceStatus) {
+        self.write("status", |inner, _| inner.state.choose_status(status));
     }
 
     /// The skin tone the picker applies to emoji of one person: the user's pick at once, else

@@ -2233,8 +2233,11 @@ impl Account {
         self.shared.images.clear().await;
     }
 
-    /// Sets this session's status now if online, and again after every new session.
+    /// Sets this session's status now if online, and again after every new session. The store's
+    /// [`status`](crate::state::Store::status) is this one at once, until the synced settings
+    /// name another.
     pub async fn set_status(&self, status: PresenceStatus) -> Result<(), SendError> {
+        self.shared.store.choose_status(status);
         *self
             .shared
             .status

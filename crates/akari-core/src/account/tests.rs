@@ -1643,6 +1643,24 @@ async fn set_status_while_offline_waits_for_the_next_session() {
 }
 
 #[tokio::test]
+async fn a_chosen_status_silences_at_once_whether_online_or_not() {
+    let mut fake = FakeGateway::start().await;
+    let account = start(&fake);
+
+    account.set_status(PresenceStatus::Idle).await.unwrap();
+    assert_eq!(account.store().status(), PresenceStatus::Idle);
+    let subscription = account.store().subscribe();
+    let _connection = online(&mut fake, &account).await;
+    events_until(&subscription, "Online").await;
+    account
+        .set_status(PresenceStatus::DoNotDisturb)
+        .await
+        .unwrap();
+
+    assert_eq!(account.store().status(), PresenceStatus::DoNotDisturb);
+}
+
+#[tokio::test]
 async fn the_status_is_sent_again_after_a_new_session_but_not_after_a_resume() {
     let mut fake = FakeGateway::start().await;
     let account = start(&fake);

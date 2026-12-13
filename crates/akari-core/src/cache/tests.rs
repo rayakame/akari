@@ -585,6 +585,8 @@ pub(crate) fn with_settings(mut entities: Entities) -> Entities {
         unreadable: false,
         skin_tone: SkinTone::MediumDark,
         text_and_images: None,
+        status: Default::default(),
+        quiet: Default::default(),
         age_agreements: Arc::new([Snowflake::new(100), Snowflake::new(200)].into()),
         reaction_uses: Arc::new(ReactionUses::from_uses(vec![
             ReactionUse {

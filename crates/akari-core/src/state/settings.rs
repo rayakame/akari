@@ -3,10 +3,12 @@ use std::sync::Arc;
 
 use crate::emoji::SkinTone;
 use crate::gateway::settings_proto::{
-    GuildFolder, GuildFolders, Redactions, TextAndImages, decode_preloaded,
+    GuildFolder, GuildFolders, NotificationsProto, Redactions, StatusProto, TextAndImages,
+    decode_preloaded,
 };
 use crate::gateway::{
-    ChannelOverride, NotificationSettings, SettingsProtoUpdate, UserGuildSettings, Versioned,
+    ChannelOverride, NotificationSettings, PresenceStatus, SettingsProtoUpdate, UserGuildSettings,
+    Versioned,
 };
 use crate::model::{ChannelId, GuildId, MessageNotificationLevel, Timestamp};
 
@@ -156,6 +158,69 @@ impl ChannelSettings {
 
 fn muted_at(muted: bool, ends: Option<Timestamp>, now: Timestamp) -> bool {
     muted && ends.is_none_or(|end| end > now)
+}
+
+/// The status the user chose in the synced settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct StatusSetting {
+    /// `None` when absent, or one no user chooses ("unknown", "offline", "streaming").
+    pub(crate) status: Option<PresenceStatus>,
+    pub(crate) expires: Option<Timestamp>,
+}
+
+impl StatusSetting {
+    fn from_proto(proto: Option<&StatusProto>) -> Self {
+        let Some(proto) = proto else {
+            return Self::default();
+        };
+        Self {
+            status: match proto.status.as_deref() {
+                Some("online") => Some(PresenceStatus::Online),
+                Some("idle") => Some(PresenceStatus::Idle),
+                Some("dnd") => Some(PresenceStatus::DoNotDisturb),
+                Some("invisible") => Some(PresenceStatus::Invisible),
+                _ => None,
+            },
+            expires: at_millis(proto.expires_at_ms),
+        }
+    }
+
+    // The official client sets an expired status back to online (module 562518).
+    pub(crate) fn now(&self, now: Timestamp) -> PresenceStatus {
+        match self.status {
+            Some(status) if self.expires.is_none_or(|end| end > now) => status,
+            _ => PresenceStatus::Online,
+        }
+    }
+}
+
+/// Quiet mode (Focus mode) from the synced settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct QuietMode {
+    pub(crate) on: bool,
+    pub(crate) ends: Option<Timestamp>,
+}
+
+impl QuietMode {
+    fn from_proto(proto: Option<&NotificationsProto>) -> Self {
+        proto.map_or_else(Self::default, |proto| Self {
+            on: proto.quiet_mode.unwrap_or(false),
+            ends: at_millis(proto.focus_mode_expires_at_ms),
+        })
+    }
+
+    // The official client turns it off at its end (module 562518).
+    pub(crate) fn on_now(&self, now: Timestamp) -> bool {
+        muted_at(self.on, self.ends, now)
+    }
+}
+
+// The proto's "0" is no time.
+fn at_millis(millis: Option<u64>) -> Option<Timestamp> {
+    let millis = millis.filter(|millis| *millis != 0)?;
+    Some(Timestamp::from_unix_millis(
+        i64::try_from(millis).unwrap_or(i64::MAX),
+    ))
 }
 
 fn unreads(flags: u64, all: u64, mentions: u64) -> Option<Unreads> {
@@ -338,7 +403,7 @@ pub(crate) struct UserSettings {
     // `None` holds the DM settings.
     pub(crate) guilds: HashMap<Option<GuildId>, Arc<GuildSettings>>,
     pub(crate) notification_flags: u64,
-    // READY's proto didn't decode, so the store keeps the folders and display settings it had.
+    // READY's proto didn't decode, so the store keeps what it had from the proto.
     pub(crate) unreadable: bool,
     // As Discord has it; an absent or unknown value is the default.
     pub(crate) skin_tone: SkinTone,
@@ -349,6 +414,9 @@ pub(crate) struct UserSettings {
     pub(crate) age_agreements: Arc<super::media::AgeAgreements>,
     // Akari's own, kept across READY: the emoji the user reacts with.
     pub(crate) reaction_uses: Arc<super::recent::ReactionUses>,
+    // Not cached: READY brings them before any message.
+    pub(crate) status: StatusSetting,
+    pub(crate) quiet: QuietMode,
 }
 
 impl UserSettings {
@@ -376,6 +444,8 @@ impl UserSettings {
                     settings.skin_tone = skin_tone(preloaded.text_and_images.as_ref());
                     settings.text_and_images =
                         Some(preloaded.text_and_images_bytes.unwrap_or_default().into());
+                    settings.status = StatusSetting::from_proto(preloaded.status.as_ref());
+                    settings.quiet = QuietMode::from_proto(preloaded.notifications.as_ref());
                 }
                 Err(err) => {
                     tracing::warn!(error = %err, "READY's settings proto not read");
@@ -444,6 +514,12 @@ impl UserSettings {
                     self.text_and_images = Some(bytes.into());
                 } else if !update.partial {
                     self.text_and_images = Some(Arc::from([]));
+                }
+                if preloaded.status.is_some() || !update.partial {
+                    self.status = StatusSetting::from_proto(preloaded.status.as_ref());
+                }
+                if preloaded.notifications.is_some() || !update.partial {
+                    self.quiet = QuietMode::from_proto(preloaded.notifications.as_ref());
                 }
                 let changed = display != self.display;
                 self.display = display;

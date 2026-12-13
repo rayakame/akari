@@ -14,7 +14,8 @@ use super::read_states::{Ack, ReadStates};
 use super::replies::{ReplyTarget, ReplyTo};
 use super::send::{Cooldowns, DEFAULT_LENGTH_LIMIT, Slowmode, length_limit};
 use super::settings::{
-    DisplaySettings, GuildSettings, NotificationLevel, ServerListItem, UserSettings, server_list,
+    DisplaySettings, GuildSettings, NotificationLevel, ServerListItem, StatusSetting, UserSettings,
+    server_list,
 };
 use super::threads::ThreadIndex;
 use super::types::{
@@ -27,8 +28,8 @@ use super::windows::{
 };
 use crate::gateway::{
     AvailableGuild, ChannelDelete, ChannelUpdate, DispatchEvent, GatewayGuild, GuildDelete,
-    GuildEmojisUpdate, GuildMemberUpdate, GuildRoleDelete, GuildRoleEvent, GuildUpdate, Ready,
-    ThreadListSync, ThreadMemberUpdate, ThreadMembersUpdate, UserUpdate,
+    GuildEmojisUpdate, GuildMemberUpdate, GuildRoleDelete, GuildRoleEvent, GuildUpdate,
+    PresenceStatus, Ready, ThreadListSync, ThreadMemberUpdate, ThreadMembersUpdate, UserUpdate,
 };
 use crate::load_report::PageOutcome;
 use crate::model::{self, ChannelId, EmojiId, GuildId, MessageId, Permissions, Timestamp, UserId};
@@ -459,6 +460,8 @@ pub(crate) struct State {
     // Explicit content scans asked and given up on this session.
     scans: super::media::Scans,
     tone: super::picker::ToneWish,
+    // Chosen through `Account::set_status`, until the synced settings name another status.
+    chosen_status: Option<PresenceStatus>,
     clock: Arc<Clock>,
 }
 
@@ -515,6 +518,7 @@ impl State {
             page_tickets: 0,
             scans: super::media::Scans::default(),
             tone: super::picker::ToneWish::default(),
+            chosen_status: None,
             clock,
         }
     }
@@ -533,13 +537,14 @@ impl State {
         self.swap(next, derived, diff, events);
     }
 
-    // A READY whose settings proto didn't decode keeps the folders and display settings the
-    // store had.
+    // A READY whose settings proto didn't decode keeps what the store had from the proto.
     pub(crate) fn keep_unreadable_settings(&self, next: &mut Entities) {
         if std::mem::take(&mut next.settings.unreadable) {
             next.settings.folders = self.entities.settings.folders.clone();
             next.settings.display = self.entities.settings.display;
             next.settings.skin_tone = self.entities.settings.skin_tone;
+            next.settings.status = self.entities.settings.status;
+            next.settings.quiet = self.entities.settings.quiet;
         }
     }
 
@@ -629,6 +634,10 @@ impl State {
         if self.entities.me().is_none_or(|me| next.me() == Some(me)) {
             next.settings.age_agreements = self.entities.settings.age_agreements.clone();
             next.settings.reaction_uses = self.entities.settings.reaction_uses.clone();
+        }
+        // The first READY has no synced status to tell a change from.
+        if self.ready {
+            self.follow_status(self.entities.settings.status, next.settings.status);
         }
         self.recounts = match self.journal.take() {
             Some(journal) => self.replay(&journal, &mut next, &mut derived, diff.as_mut()),
@@ -991,12 +1000,14 @@ impl State {
             }
             E::UserSettingsProtoUpdate(update) => {
                 let shown = self.skin_tone();
+                let status = self.entities.settings.status;
                 self.tracking_server_list(events, |state, events| {
                     if state.entities.settings.apply_proto(*update) {
                         events.push(StoreEvent::DisplaySettingsChanged);
                     }
                 });
                 self.tone_moved(shown, events);
+                self.follow_status(status, self.entities.settings.status);
             }
             E::NotificationSettingsUpdate(settings) => {
                 self.set_notification_flags(settings.flags, None, events);
@@ -2112,6 +2123,25 @@ impl State {
 
     pub(crate) fn display_settings(&self) -> DisplaySettings {
         self.entities.settings.display
+    }
+
+    pub(crate) fn choose_status(&mut self, status: PresenceStatus) {
+        self.chosen_status = Some(status);
+    }
+
+    fn follow_status(&mut self, before: StatusSetting, after: StatusSetting) {
+        if before != after {
+            self.chosen_status = None;
+        }
+    }
+
+    pub(crate) fn status(&self, now: Timestamp) -> PresenceStatus {
+        self.chosen_status
+            .unwrap_or_else(|| self.entities.settings.status.now(now))
+    }
+
+    pub(crate) fn quiet_mode(&self, now: Timestamp) -> bool {
+        self.entities.settings.quiet.on_now(now)
     }
 
     pub(crate) fn channel_muted_at(&self, channel: ChannelId, now: Timestamp) -> bool {
