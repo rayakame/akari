@@ -31,7 +31,7 @@ fn varint(mut value: u64) -> Vec<u8> {
     }
 }
 
-fn bytes_field(number: u64, payload: &[u8]) -> Vec<u8> {
+pub(super) fn bytes_field(number: u64, payload: &[u8]) -> Vec<u8> {
     [
         varint(number << 3 | 2),
         varint(payload.len() as u64),
@@ -40,7 +40,7 @@ fn bytes_field(number: u64, payload: &[u8]) -> Vec<u8> {
     .concat()
 }
 
-fn varint_field(number: u64, value: u64) -> Vec<u8> {
+pub(super) fn varint_field(number: u64, value: u64) -> Vec<u8> {
     [varint(number << 3), varint(value)].concat()
 }
 

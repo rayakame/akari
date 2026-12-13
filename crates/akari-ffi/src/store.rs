@@ -9,6 +9,7 @@ use crate::embeds::{self, RichText};
 use crate::emoji::{EmojiAccess, EmojiSection, EmojiVersion, PickerEmoji};
 use crate::formatted::FormattedText;
 use crate::names::{Names, Speaker};
+use crate::notifications::{AppBadge, NotificationRecord, PresenceStatus};
 use crate::records::{
     AgeGate, Badge, Channel, ChannelBadge, ConnectionState, ContentStats, DisplaySettings,
     ForumPosts, ForumView, Guild, GuildBadge, GuildSettings, Message, MessageActions,
@@ -172,6 +173,54 @@ impl Store {
     /// How media shows and animates; `DisplaySettingsChanged` says to read it again.
     pub fn display_settings(&self) -> DisplaySettings {
         self.core.display_settings().into()
+    }
+
+    /// The user's status as notifications see it: one this session chose, until the synced
+    /// settings name another, else the synced one until it expires, else online. No event: a
+    /// host reads it when it needs it.
+    pub fn status(&self) -> PresenceStatus {
+        self.core.status().into()
+    }
+
+    /// Quiet mode from the synced settings, on until it ends; no event, as for `status`.
+    pub fn quiet_mode(&self) -> bool {
+        self.core.quiet_mode()
+    }
+
+    /// The app icon's badge; `AppBadgeChanged` says to read it again.
+    pub fn app_badge(&self) -> AppBadge {
+        self.core.app_badge().into()
+    }
+
+    /// A notification the core keeps, by the IDs `NotificationAdded` carries; `None` once its
+    /// channel was cleared or twenty newer ones came. Its content is parsed on each read.
+    pub fn notification(
+        &self,
+        channel_id: ChannelId,
+        message_id: MessageId,
+    ) -> Option<NotificationRecord> {
+        let record = self.core.notification(channel_id, message_id)?;
+        let names = Names::new(&self.core, record.channel_id);
+        let message = self.message(&record.message, &names, &mut 0);
+        Some(NotificationRecord::new(&record, message, || {
+            let source = &record.message;
+            let document = akari_markdown::parse_notification(&source.content);
+            RichText {
+                formatted: FormattedText::new(
+                    &document,
+                    &source.content,
+                    &names,
+                    Speaker::Message(source),
+                ),
+                text: source.content.to_string(),
+            }
+        }))
+    }
+
+    /// The channel's notifications, oldest first, at most twenty: on either notification event a
+    /// host withdraws those it shows that aren't listed.
+    pub fn notification_ids(&self, channel_id: ChannelId) -> Vec<MessageId> {
+        self.core.notification_ids(channel_id)
     }
 
     /// The skin tone the picker applies: the user's pick at once, else Discord's;
