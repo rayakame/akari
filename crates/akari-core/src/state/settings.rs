@@ -226,12 +226,13 @@ impl QuietMode {
     }
 }
 
-// The proto's "0" is no time.
+// The proto's "0" is no time, and so is one past the year 9999, which reads as the epoch.
 fn at_millis(millis: Option<u64>) -> Option<Timestamp> {
     let millis = millis.filter(|millis| *millis != 0)?;
     Some(Timestamp::from_unix_millis(
         i64::try_from(millis).unwrap_or(i64::MAX),
     ))
+    .filter(|at| at.unix_millis() != 0)
 }
 
 fn unreads(flags: u64, all: u64, mentions: u64) -> Option<Unreads> {

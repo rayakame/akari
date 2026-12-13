@@ -143,7 +143,8 @@ module 873298). Notifications read both
 
 - `status.status` is `online`, `idle`, `dnd` or `invisible`; any other word, or none, reads as
   no status. `status_expires_at_ms` is its end, `0` for none. `quiet_mode` is on until
-  `focus_mode_expires_at_ms`, `0` for no end. A wrong wire type for either field makes the proto
+  `focus_mode_expires_at_ms`, `0` for no end. An end past the year 9999, which Akari's time
+  can't hold, reads as no end too. A wrong wire type for either field makes the proto
   unreadable, as for the other fields.
 - READY sets both. An update replaces each of the two it carries; a full update without one
   resets it (no status, quiet mode off), a partial one keeps it. A READY whose proto doesn't

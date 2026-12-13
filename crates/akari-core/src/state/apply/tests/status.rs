@@ -78,6 +78,16 @@ async fn the_status_counts_until_its_expiry_then_reads_online() {
 }
 
 #[test]
+fn an_end_past_the_year_9999_reads_as_none() {
+    let far = 9_007_199_254_740_991;
+
+    let store = store_with(&proto(&[status_field("dnd", far), quiet_field(true, far)]));
+
+    assert_eq!(store.status(), PresenceStatus::DoNotDisturb);
+    assert!(store.quiet_mode());
+}
+
+#[test]
 fn each_status_a_user_can_choose_reads_as_itself_and_others_as_online() {
     let read = |status: &str| store_with(&proto(&[status_field(status, 0)])).status();
 
