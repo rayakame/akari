@@ -61,7 +61,9 @@ What passes then notifies:
   suppress settings let through. A DM's level is the DM settings' and its own override, so a DM
   set to mentions notifies only mentions, as in the client.
 - **A voice or stage chat:** only a mention. The official client notifies every message there
-  only while connected to the call, which Akari never is.
+  only while connected to the call, which Akari never is. *Akari:* the apps don't open voice
+  chats yet, so a click on such a notification opens the channel's server on macOS, where the
+  client opens the chat (module 534765), and only an ack from another session clears it.
 - **A thread:** only a joined one, never one whose member is muted. Its own level (the member's
   flags `ALL_MESSAGES` 2, `ONLY_MENTIONS` 4, `NO_MESSAGES` 8, read in that order as the client
   does, module 607508) decides; without one it inherits "nothing" under a muted category of its
