@@ -1,3 +1,4 @@
+import AkariFFI
 import Foundation
 import Testing
 
@@ -331,17 +332,42 @@ final class InboxModelTests {
         inbox.close()
     }
 
+    func picture(of message: UInt64, cover: MediaCover? = nil) -> AkariFFI.Attachment {
+        .init(
+            id: id(1), filename: "a.png", title: nil, description: nil, contentType: nil,
+            size: 1, kind: .image, width: 4, height: 4, placeholder: nil, spoiler: false,
+            animated: false, key: .attachment(channelId: id(11), messageId: id(message), attachmentId: id(1)),
+            display: .media, cover: cover)
+    }
+
+    // Covers and mention spans change without a message event: the FFI README asks for a reread.
+    @Test
+    func theDisplaySettingsAndTheUsersRolesRereadTheCards() async throws {
+        var covered = mention(103)
+        covered.attachments = [picture(of: 103)]
+        store.update { $0.mentions = mentioned([covered]) }
+        let inbox = await opened()
+
+        covered.attachments = [picture(of: 103, cover: .sensitive)]
+        store.update { $0.mentions = mentioned([covered]) }
+        inbox.apply(EventBatch([.displaySettingsChanged]))
+        #expect(inbox.rows.first?.row.message.attachments.first?.cover == .sensitive)
+
+        covered.content = "#secret"
+        store.update { $0.mentions = mentioned([covered]) }
+        inbox.apply(EventBatch([.currentMemberUpdated(guildId: id(2))]))
+        #expect(inbox.rows.first?.row.message.content == "message 103", "another server's roles")
+        inbox.apply(EventBatch([.currentMemberUpdated(guildId: id(1))]))
+
+        #expect(inbox.rows.first?.row.message.content == "#secret")
+        inbox.close()
+    }
+
     // The official client draws such a row's text alone: nothing under it until the user agrees.
     @Test
     func aRowBehindTheAgeGateShowsItsTextAlone() async throws {
         var gated = mention(103)
-        gated.attachments = [
-            Attachment(
-                id: id(1), filename: "a.png", title: nil, description: nil, contentType: nil,
-                size: 1, kind: .image, width: 4, height: 4, placeholder: nil, spoiler: false,
-                animated: false, key: .attachment(channelId: id(11), messageId: id(103), attachmentId: id(1)),
-                display: .media, cover: nil)
-        ]
+        gated.attachments = [picture(of: 103)]
         gated.embeds = [
             Embed(
                 index: 0, kind: .rich, inline: false, color: nil, url: nil, provider: nil, author: nil,

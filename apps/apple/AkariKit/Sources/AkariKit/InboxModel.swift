@@ -296,8 +296,9 @@ public final class InboxModel {
             row.row.reply.map { batch.replyTargetsChanged[$0.channelId]?.contains($0.messageId) == true }
                 ?? false
         }
+        // Covers and channel mentions change with the display settings and the user's roles.
         if batch.everythingChanged || batch.mentionsChanged || batch.ageGatesChanged
-            || headersChanged(batch) || replyChanged
+            || batch.displaySettingsChanged || headersChanged(batch) || replyChanged
         {
             reread()
         }
@@ -313,7 +314,7 @@ public final class InboxModel {
         let guilds = Set(rows.map(\.header.guildId))
         return guilds.contains { guild in
             batch.channelsChanged[guild] != nil
-                || guild.map { batch.guildsChanged.contains($0) } == true
+                || guild.map { batch.guildsChanged.contains($0) || batch.membersChanged.contains($0) } == true
         }
     }
 
