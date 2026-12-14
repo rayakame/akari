@@ -71,7 +71,8 @@ screen, so views render from them without calling into Rust.
   presenter (`docs/ui/notifications.md`). For each channel a batch names
   (`notificationChannels`) it reads `notificationIds(channelId:)`, takes back what it posted
   that the core no longer keeps (the twenty newer, a channel opened, read or focused again) and
-  posts what is new, oldest first, each post waiting for the one before: the message ID as
+  posts what is new, oldest first, each post waiting for the one before (their avatars are
+  asked for at once, none for one taken back meanwhile): the message ID as
   identifier, the channel as thread, the core's title, `NotificationText`'s body (`nil` posts
   nothing), the default sound unless the sounds preference is off, the route in `userInfo` and
   the author's avatar as a circular 128-pixel PNG in a file of its own (`NotificationAvatar`),

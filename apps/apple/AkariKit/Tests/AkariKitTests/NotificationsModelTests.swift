@@ -258,10 +258,13 @@ final class NotificationsModelTests {
         #expect(!FileManager.default.fileExists(atPath: late.path))
     }
 
+    // A burst's avatars come at once; only the posts wait for the one before.
     @Test
-    func bannersComeInTheCoresOrder() async {
+    func bannersComeInTheCoresOrderWithTheirAvatarsFetchedTogether() async throws {
         let held = Signal()
+        let asked = Locked<[ImageKey]>([])
         let model = makeModel { key in
+            asked.withLock { $0.append(key) }
             if key == user(2).avatar {
                 await held.wait()
             }
@@ -270,7 +273,7 @@ final class NotificationsModelTests {
         store.update { $0.notify(notification(500, by: user(2)), notification(501, by: user(3))) }
 
         model.apply(EventBatch([Self.added(notification(500)), Self.added(notification(501))]))
-        try? await Task.sleep(for: .milliseconds(50))
+        try await eventually { asked.current.count == 2 }
         #expect(presenter.posts.current.isEmpty, "the newer one waits for the older")
         held.fire()
         await finished(model.posting)
@@ -279,16 +282,35 @@ final class NotificationsModelTests {
     }
 
     @Test
-    func aNotificationTakenBackBeforeItsAvatarIsNeverPosted() async throws {
+    func aNotificationTakenBackWhileItWaitsAsksForNoAvatar() async {
+        let asked = Locked<[ImageKey]>([])
+        let model = makeModel { key in
+            asked.withLock { $0.append(key) }
+            return nil
+        }
+        store.update { $0.notify(notification(500, by: user(2)), notification(600, in: 11, by: user(3))) }
+
+        model.apply(EventBatch([Self.added(notification(500)), Self.added(notification(600, in: 11))]))
+        clear(11, in: model)
+        await finished(model.posting)
+
+        #expect(postedIds == ["500"])
+        #expect(asked.current == [user(2).avatar])
+    }
+
+    @Test
+    func aNotificationTakenBackWhileItsAvatarLoadsIsNeverPosted() async throws {
         let images = TestImages()
         let file = try images.png("ray", width: 8, height: 8)
-        let held = Signal()
+        let (loading, held) = (Signal(), Signal())
         let model = makeModel { _ in
+            loading.fire()
             await held.wait()
             return file
         }
         store.update { $0.notify(notification(500)) }
         model.apply(EventBatch([Self.added(notification(500))]))
+        await loading.wait()
 
         clear(10, in: model)
         held.fire()

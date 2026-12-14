@@ -76,6 +76,8 @@ else "Uploaded {name}", else the title alone. Only "none" posts nothing.
 
 - Each notification the core keeps (`NotificationAdded`) posts once, in the core's order: within
   a batch the oldest first, and each post waits for the one before, so banners keep their order.
+  Their avatars are asked for at once, so a burst's last banner doesn't wait for every avatar
+  before it.
 - **While Akari is in front too,** as a banner, with its sound and in the list (main 65260
   answers badge, banner, list and sound; Akari's notifications carry no badge number, the Dock's
   badge is set on its own). The channel open in the window doesn't notify while the window has

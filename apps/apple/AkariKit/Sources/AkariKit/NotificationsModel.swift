@@ -136,19 +136,31 @@ public final class NotificationsModel {
             route: NotificationRoute(
                 account: accountId, channel: record.channelId, guild: record.guildId,
                 message: record.messageId))
-        let previous = posting
         let author = record.author.avatar
         let (channel, message) = (record.channelId, record.messageId)
+        // Its avatar comes at once; only the post waits for the one before.
+        let prepared = Task { [weak self] in
+            await self?.prepare(notification, author: author, channel: channel, message: message)
+        }
+        let previous = posting
         posting = Task { [weak self] in
             await previous?.value
-            await self?.deliver(notification, author: author, channel: channel, message: message)
+            guard let ready = await prepared.value else {
+                return
+            }
+            await self?.deliver(ready, channel: channel, message: message)
         }
     }
 
-    private func deliver(
+    private func isPosted(_ message: MessageId, in channel: ChannelId) -> Bool {
+        posted[channel]?.contains(message) == true
+    }
+
+    // `nil` when it won't show: not allowed, or taken back before its avatar was asked for.
+    private func prepare(
         _ notification: PostedNotification, author: ImageKey, channel: ChannelId,
         message: MessageId
-    ) async {
+    ) async -> PostedNotification? {
         let status = await presenter.authorization()
         if status != authorization {
             authorization = status
@@ -158,11 +170,20 @@ public final class NotificationsModel {
                 toldDenied = true
                 Self.log.info("Notifications are off for Akari in System Settings; none shows")
             }
-            return
+            return nil
+        }
+        guard isPosted(message, in: channel) else {
+            return nil
         }
         var notification = notification
         notification.avatar = await avatarFile(author)
-        guard posted[channel]?.contains(message) == true else {
+        return notification
+    }
+
+    private func deliver(_ notification: PostedNotification, channel: ChannelId, message: MessageId)
+        async
+    {
+        guard isPosted(message, in: channel) else {
             notification.avatar.map { try? FileManager.default.removeItem(at: $0) }
             return
         }
@@ -174,7 +195,7 @@ public final class NotificationsModel {
             return
         }
         // Taken back while the system was adding it.
-        if posted[channel]?.contains(message) != true {
+        if !isPosted(message, in: channel) {
             presenter.remove(identifiers: [notification.identifier])
         }
     }
