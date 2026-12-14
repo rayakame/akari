@@ -124,7 +124,8 @@ channel's unread state, mentions and pins dot come from, get an image as the app
 a box of a given size, and print the notifications Akari would show in the official client's
 words, with the Dock badge, the status and quiet mode, for a window with or without focus and
 the channels it has open, and list the recent mentions and take one off (`mentions list|remove`).
-`akari-ffi` exposes the client, both logins, `Account`, store reads, change events and the message APIs, including the send rules, the read calls and `end_session`, and images
+`akari-ffi` exposes the client, both logins, `Account`, store reads, change events and the
+message APIs, including the send rules, the read calls and `end_session`, and images
 (`PendingImage`, placeholders, layout, the records' image keys, a message's stickers and each custom
 emoji span's key, the display settings, the skin tone and its write, attachments with their kind, size, placeholder, key,
 place and cover, embeds with their text formatted by Discord's embed rules, the age gate and the
