@@ -654,6 +654,27 @@ struct InboxChannelHeaderTests {
         #expect(disc.from >= InboxLayout.channelLeading && disc.to <= InboxLayout.channelLeading + 32, "\(disc)")
         #expect(disc.to - disc.from > 30, "\(disc)")
     }
+
+    // As in the DM list: Discord's default group icon is its own asset.
+    @Test(arguments: [NSAppearance.Name.darkAqua, .aqua])
+    func aGroupWithoutAnIconShowsTheGroupSymbol(theme: NSAppearance.Name) throws {
+        let trio = InboxModel.Header(
+            channelId: ChannelId(rawValue: 22), guildId: nil, kind: .groupDm, name: "trio", place: "3 Members",
+            icon: .group(nil))
+        let image = try drawn(trio, theme: theme)
+        let symbol = try #require(try Rendered.token(Palette.textDefault, appearance: theme))
+
+        var inked = 0
+        let box = (InboxLayout.channelLeading * image.scale)..<((InboxLayout.channelLeading + 32) * image.scale)
+        let rows = (InboxLayout.channelTop + 2) * image.scale..<((InboxLayout.channelTop + 34) * image.scale)
+        for x in Int(box.lowerBound)..<Int(box.upperBound) {
+            for y in Int(rows.lowerBound)..<Int(rows.upperBound) where same(image.pixel(x, y), symbol) {
+                inked += 1
+            }
+        }
+
+        #expect(inked > 10, "\(inked) pixels of the symbol")
+    }
 }
 
 // The title bar's button: muted at rest, lit under the pointer with its box, active while the

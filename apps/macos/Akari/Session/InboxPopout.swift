@@ -478,6 +478,8 @@ struct InboxChannelHeader: View {
                 .help(name)
         case .avatar(let key):
             UserAvatar(key: key, size: InboxLayout.channelIcon)
+        case .group(let key):
+            GroupIcon(icon: key, size: InboxLayout.channelIcon)
         }
     }
 }

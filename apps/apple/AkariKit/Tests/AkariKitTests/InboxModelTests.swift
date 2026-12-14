@@ -398,7 +398,7 @@ final class InboxModelTests {
         #expect(headers.map(\.channelId) == [id(11), id(12), id(31), id(22), id(20)])
         #expect(headers.map(\.guildId) == [id(1), id(1), id(1), nil, nil])
         #expect(headers[0].icon == .server(name: "Akari Lab", icon: nil))
-        #expect(headers[3].icon == .avatar(groupIcon))
+        #expect(headers[3].icon == .group(groupIcon))
         #expect(headers[4].icon == .avatar(ray.avatar))
         #expect(inbox.rows.map(\.row.authorName) == Array(repeating: "Ray", count: 5))
         inbox.close()

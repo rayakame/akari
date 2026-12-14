@@ -93,7 +93,19 @@ struct ConversationAvatar: View {
     var body: some View {
         if conversation.channel.kind == .dm {
             UserAvatar(conversation.recipients.first, size: size, place: place, hovered: hovered)
-        } else if let icon = conversation.channel.icon {
+        } else {
+            GroupIcon(icon: conversation.channel.icon, size: size)
+        }
+    }
+}
+
+/// A group's icon, or the group symbol on a disc without one.
+struct GroupIcon: View {
+    let icon: ImageKey?
+    let size: CGFloat
+
+    var body: some View {
+        if let icon {
             // Discord asks a group's icon as a still PNG: it never plays, hovered or not.
             RemoteImage(key: icon, cornerRadius: size / 2, placeholder: .disc)
                 .frame(width: size, height: size)

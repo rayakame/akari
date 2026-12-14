@@ -39,8 +39,10 @@ public final class InboxModel {
         public enum Icon: Equatable, Sendable {
             /// The server's icon, or its initials without one.
             case server(name: String, icon: ImageKey?)
-            /// A person's avatar or a group's icon; `nil` shows the group's disc.
+            /// A person's avatar.
             case avatar(ImageKey?)
+            /// A group's icon; `nil` shows the group's symbol, as the DM list does.
+            case group(ImageKey?)
         }
 
         public let channelId: ChannelId
@@ -468,7 +470,7 @@ public final class InboxModel {
                     channelId: channel.id, guildId: nil, kind: channel.kind,
                     name: DirectMessageListModel.name(channel, recipients),
                     place: group ? InboxModel.members(channel.recipientIds.count + 1) : nil,
-                    icon: .avatar(group ? channel.icon : recipients.first?.avatar))
+                    icon: group ? .group(channel.icon) : .avatar(recipients.first?.avatar))
             default:
                 let guild = channel.guildId.flatMap { store.guild(id: $0) }
                 let parent = channel.parentId.flatMap { store.channel(id: $0) }?.name

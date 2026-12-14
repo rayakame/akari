@@ -121,7 +121,9 @@ The filter button's menu has three checkable items:
   corners of 8 (the icon's own stylesheet rounds it fully, which the header's may change), an
   avatar is round; the name's symbol is the channel list's SF Symbol at 11. The official header
   also has a chevron, from the Unreads tab's collapsing sections, which the Mentions tab never
-  collapses; Akari leaves it out. A DM shows no activity: Akari has no presence yet.*
+  collapses; Akari leaves it out. A DM shows no activity: Akari has no presence yet. A group
+  without an icon shows the group symbol on a disc, as in the DM list: Discord's default is its
+  own asset.*
 - *Jump and ✓ are the SF Symbols `arrow.right.circle` and `checkmark` in the pins card's 32
   square buttons, 8 apart.*
 - *Jump on a mention in a voice or stage channel's chat opens its server, as a notification's
