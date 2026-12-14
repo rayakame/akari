@@ -362,6 +362,8 @@ public final class InboxModel {
         defer { asking = false }
         repeat {
             askAgain = false
+            // Until the core's word comes, other batches would read the list not loaded.
+            state = .loading
             try? await account.loadMentions()
             guard !retired, !Task.isCancelled else {
                 return

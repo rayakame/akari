@@ -224,6 +224,26 @@ final class InboxModelTests {
         inbox.close()
     }
 
+    // Batches before the core's word that the page is on its way: a dead network costs one timeout.
+    @Test
+    func otherBatchesWhileTheFirstPageLoadsAskForNothingMore() async throws {
+        account.holdMentionLoads.withLock { $0 = true }
+        account.mentionLoadError.withLock { $0 = .Network(kind: .timeout) }
+        let inbox = model()
+        let opening = Task { await inbox.open() }
+        try await eventually { self.count(.loadMentions) == 1 }
+
+        inbox.apply(EventBatch([.pinsChanged(channelId: id(11))]))
+        await finished(inbox.pendingLoad)
+        account.holdMentionLoads.withLock { $0 = false }
+        account.mentionLoadReplies.send(())
+        await opening.value
+
+        #expect(count(.loadMentions) == 1)
+        #expect(inbox.phase == .failed)
+        inbox.close()
+    }
+
     // Every card ✓'d, then the next page failed: the core takes no first page again, only that one.
     @Test
     func tryAgainAfterALaterPageFailedAsksForThatPage() async throws {
