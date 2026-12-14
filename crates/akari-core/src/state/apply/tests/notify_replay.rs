@@ -126,3 +126,34 @@ fn a_deleted_or_answered_message_during_the_replay_doesnt_notify() {
     assert!(kept(&state, GENERAL).is_empty());
     assert!(kept(&state, VOICE).is_empty());
 }
+
+#[test]
+fn deleting_the_newest_replayed_message_still_notifies_an_earlier_one() {
+    let mut state = notifying(|ready| {
+        ready["user_guild_settings"]["entries"][0]["suppress_everyone"] = false.into();
+    });
+    state.connection_lost();
+    create(&mut state, mention(1, GENERAL));
+    create(&mut state, mention(2, GENERAL));
+    apply(
+        &mut state,
+        "MESSAGE_DELETE",
+        json!({"id": (NEW + 2).to_string(), "channel_id": GENERAL.to_string()}),
+    );
+
+    create(&mut state, mention(1, VOICE));
+    let mut everyone = chat(2, VOICE);
+    everyone["mention_everyone"] = true.into();
+    create(&mut state, everyone);
+    let mut settings = ready_value()["user_guild_settings"]["entries"][0].clone();
+    settings["channel_overrides"][1]["message_notifications"] = 3.into();
+    settings["suppress_everyone"] = true.into();
+    apply(&mut state, "USER_GUILD_SETTINGS_UPDATE", settings);
+
+    assert_eq!(
+        resumed(&mut state),
+        [added(GENERAL, NEW + 1), added(VOICE, NEW + 1)]
+    );
+    assert_eq!(kept(&state, GENERAL), [NEW + 1]);
+    assert_eq!(kept(&state, VOICE), [NEW + 1]);
+}

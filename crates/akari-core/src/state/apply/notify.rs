@@ -75,29 +75,33 @@ impl State {
     // RESUMED: what a resume replayed notifies if the rule still lets it, as things are now.
     pub(super) fn notify_replayed(&mut self, events: &mut Vec<StoreEvent>) {
         let now = Timestamp::from_unix_millis(self.now_millis());
-        for replayed in self.notifications.end_replay() {
-            let source = &replayed.source;
-            if self
-                .entities
-                .read_states
-                .get(source.channel_id)
-                .and_then(|state| state.acked)
-                .is_some_and(|acked| acked >= source.id)
-            {
-                continue;
-            }
-            let channel = self.entities.channels.get(&source.channel_id);
-            let still = match replayed.record.kind {
-                NotificationKind::Message => {
-                    let concern = channel.and_then(|channel| self.concern(channel, source, now));
-                    self.notifies(source, concern, now)
+        for entries in self.notifications.end_replay() {
+            for replayed in entries.into_iter().rev() {
+                let source = &replayed.source;
+                if self
+                    .entities
+                    .read_states
+                    .get(source.channel_id)
+                    .and_then(|state| state.acked)
+                    .is_some_and(|acked| acked >= source.id)
+                {
+                    break;
                 }
-                NotificationKind::ForumPost => {
-                    channel.is_some_and(|post| self.post_notifies(post, now))
+                let channel = self.entities.channels.get(&source.channel_id);
+                let still = match replayed.record.kind {
+                    NotificationKind::Message => {
+                        let concern =
+                            channel.and_then(|channel| self.concern(channel, source, now));
+                        self.notifies(source, concern, now)
+                    }
+                    NotificationKind::ForumPost => {
+                        channel.is_some_and(|post| self.post_notifies(post, now))
+                    }
+                };
+                if still {
+                    self.notifications.deliver(replayed.record, events);
+                    break;
                 }
-            };
-            if still {
-                self.notifications.deliver(replayed.record, events);
             }
         }
     }

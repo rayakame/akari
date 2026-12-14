@@ -74,8 +74,8 @@ pub(crate) const POST_WAIT_MILLIS: i64 = 30_000;
 pub(crate) struct Notifications {
     // Oldest first.
     channels: HashMap<ChannelId, VecDeque<Arc<NotificationRecord>>>,
-    // Between the connection's loss and RESUMED: each channel's newest.
-    replay: Option<BTreeMap<ChannelId, Replayed>>,
+    // Between the connection's loss and RESUMED: each channel's held notifications, oldest first.
+    replay: Option<BTreeMap<ChannelId, Vec<Replayed>>>,
     posts: HashMap<ChannelId, PendingPost>,
 }
 
@@ -110,17 +110,20 @@ impl Notifications {
             return;
         };
         // A post's first message can pass the message rule too: the post's record came first.
-        let newer = replay
-            .get(&record.channel_id)
-            .is_none_or(|held| held.record.message_id < record.message_id);
-        if newer {
-            replay.insert(
-                record.channel_id,
+        let entries = replay.entry(record.channel_id).or_default();
+        if let Err(at) =
+            entries.binary_search_by_key(&record.message_id, |held| held.record.message_id)
+        {
+            entries.insert(
+                at,
                 Replayed {
                     record: Arc::new(record),
                     source: source.clone(),
                 },
             );
+            if entries.len() > PER_CHANNEL {
+                entries.remove(0);
+            }
         }
     }
 
@@ -146,8 +149,8 @@ impl Notifications {
         self.replay.get_or_insert_with(BTreeMap::new);
     }
 
-    // RESUMED: what waited, by channel, for the caller to judge again.
-    pub(crate) fn end_replay(&mut self) -> Vec<Replayed> {
+    // RESUMED: what waited, by channel (oldest first), for the caller to judge again.
+    pub(crate) fn end_replay(&mut self) -> Vec<Vec<Replayed>> {
         self.replay
             .take()
             .map(|replay| replay.into_values().collect())
@@ -196,11 +199,12 @@ impl Notifications {
 
     pub(crate) fn forget_replayed(&mut self, channel: ChannelId, ids: &[MessageId]) {
         if let Some(replay) = &mut self.replay
-            && replay
-                .get(&channel)
-                .is_some_and(|held| ids.contains(&held.record.message_id))
+            && let Some(entries) = replay.get_mut(&channel)
         {
-            replay.remove(&channel);
+            entries.retain(|held| !ids.contains(&held.record.message_id));
+            if entries.is_empty() {
+                replay.remove(&channel);
+            }
         }
     }
 
