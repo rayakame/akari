@@ -320,6 +320,34 @@ final class NotificationsModelTests {
         #expect(!FileManager.default.fileExists(atPath: file.path))
     }
 
+    // Releasing the model while an earlier post waits still deletes the queued notification's file.
+    @Test
+    func releasingTheModelWhileAPostWaitsRemovesItsAvatarFile() async throws {
+        let images = TestImages()
+        let file = try images.png("ray", width: 8, height: 8)
+        presenter.holdPosts.withLock { $0 = true }
+        let prepared = Signal()
+        var model: NotificationsModel? = makeModel { key in
+            guard key == user(3).avatar else {
+                return nil
+            }
+            prepared.fire()
+            return file
+        }
+        store.update { $0.notify(notification(500, by: user(2)), notification(501, by: user(3))) }
+        model?.apply(EventBatch([Self.added(notification(500)), Self.added(notification(501))]))
+        await presenter.postReplies.pulled(1)
+        await prepared.wait()
+        let posting = model?.posting
+        model = nil
+
+        presenter.postReplies.send(())
+        await finished(posting)
+
+        #expect(postedIds == ["500"])
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
     @Test
     func aNotificationTakenBackWhileItPostsIsRemovedAgain() async {
         presenter.holdPosts.withLock { $0 = true }
