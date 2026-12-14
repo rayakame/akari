@@ -35,10 +35,12 @@ struct InboxCommands: Commands {
     static func toggle(
         _ session: SessionModel?,
         keyWindow: () -> NSWindow? = { NSApp.keyWindow },
+        windows: () -> [NSWindow] = { NSApp.windows },
+        modalWindow: () -> NSWindow? = { NSApp.modalWindow },
         mainWindowShown: () -> Bool = { MainWindowClose.shows(NSApp.windows) }
     ) {
-        guard mainWindowShown(), NSApp.modalWindow == nil,
-            !NSApp.windows.contains(where: { $0.attachedSheet != nil }),
+        guard mainWindowShown(), modalWindow() == nil,
+            !windows().contains(where: { $0.attachedSheet != nil }),
             !(keyWindow()?.contentView is ViewerView)
         else {
             return
