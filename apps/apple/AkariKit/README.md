@@ -79,12 +79,13 @@ screen, so views render from them without calling into Rust.
   or is removed again. With desktop notifications off it posts nothing, and those never show
   later. `askPermissionOnce()`, the first time the session is online, asks only while the user
   hasn't decided; `authorization` is read again before each post, and denied posts nothing,
-  with one log line (`app.akari`, `notifications`). `end()` takes back what the session posted.
+  with one log line (`app.akari`, `notifications`). `end()` takes back what the session posted,
+  and the model posts nothing after it, also from the rest of the batch that ended the session.
 - `AppBadgeModel` (`session.appBadge`) puts `Store.appBadge()` on the `DockTile`:
   `label(_:unreadBadge:)` is the number, else "•" while a server shows unread and the unread
   badge preference is on, else `nil`. It reads the badge at the start, after READY or the
   restored cache and on `appBadgeChanged`, sets the tile only when the label changes, and
-  `end()` clears it. Without a tile nothing is read.
+  `end()` clears it for good. Without a tile nothing is read.
 - `LoginModel` runs the QR code login beside the email/password form (MFA, SMS, new
   location); whichever finishes first logs in and cancels the other. A captcha shows as not
   supported yet.

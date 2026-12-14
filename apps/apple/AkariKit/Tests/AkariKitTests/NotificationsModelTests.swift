@@ -445,6 +445,28 @@ final class NotificationsModelTests {
         #expect(presenter.shown.current.isEmpty)
     }
 
+    // The batch that ends the session may carry more: nothing of it shows on the login screen.
+    @Test
+    func anEndedSessionPostsAndBadgesNothingMore() async throws {
+        let tile = FakeDockTile()
+        let (app, session, core) = try await restored(tile: tile)
+        core.update { state in
+            state.notify(notification(500))
+            state.appBadge = AppBadge(count: 3, dot: false)
+        }
+
+        session.apply(
+            EventBatch([
+                .notificationAdded(channelId: id(10), messageId: id(500)), .appBadgeChanged,
+                .connection(state: .closed(error: .AuthenticationFailed)),
+            ]))
+        await finished(session.notifications.posting)
+
+        #expect(app.screen.login != nil)
+        #expect(presenter.posts.current.isEmpty)
+        #expect(tile.labels == [nil], "cleared, never set again")
+    }
+
     // The new session's core keeps no records of the old one's, so nothing would take them back.
     @Test
     func aReconnectTakesBackWhatTheOldSessionPosted() async throws {

@@ -5,6 +5,7 @@ public final class AppBadgeModel {
     private let store: Store
     private let tile: DockTile?
     private let preferences: () -> NotificationPreferences
+    private var ended = false
 
     init(store: Store, tile: DockTile?, preferences: @escaping () -> NotificationPreferences) {
         self.store = store
@@ -12,9 +13,9 @@ public final class AppBadgeModel {
         self.preferences = preferences
     }
 
-    /// Reads the badge again; without a tile there is nothing to show.
+    /// Reads the badge again; without a tile or once ended there is nothing to show.
     func reload() {
-        guard let tile else {
+        guard let tile, !ended else {
             return
         }
         let shown = Self.label(store.appBadge(), unreadBadge: preferences().unreadBadge)
@@ -31,6 +32,7 @@ public final class AppBadgeModel {
 
     /// Clears the badge, as the official client does when its window goes.
     func end() {
+        ended = true
         tile?.badgeLabel = nil
     }
 

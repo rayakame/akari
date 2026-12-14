@@ -23,6 +23,7 @@ public final class NotificationsModel {
     // Never posted, also once the preference is back on: the official client shows nothing late.
     @ObservationIgnored private var passed: [ChannelId: Set<MessageId>] = [:]
     @ObservationIgnored private var asked = false
+    @ObservationIgnored private var ended = false
     @ObservationIgnored private var toldDenied = false
     @ObservationIgnored private(set) var asking: Task<Void, Never>?
     // The last post: each waits for the one before, so banners come in the core's order.
@@ -62,6 +63,10 @@ public final class NotificationsModel {
     }
 
     func apply(_ batch: EventBatch) {
+        // The batch that ended the session goes on after `end()`.
+        guard !ended else {
+            return
+        }
         let new = batch.notificationChannels.flatMap(reconcile)
         for (record, body) in new.sorted(by: { $0.record.messageId < $1.record.messageId }) {
             post(record, body: body)
@@ -70,6 +75,7 @@ public final class NotificationsModel {
 
     /// Takes back what this session posted.
     func end() {
+        ended = true
         let all = posted.values.flatMap { $0 }.map(\.description)
         posted = [:]
         passed = [:]
