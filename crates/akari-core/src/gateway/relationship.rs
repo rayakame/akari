@@ -22,7 +22,7 @@ pub struct Relationship {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct RelationshipUpdate {
     pub id: UserId,
-    /// `None` when unchanged.
+    /// `None` when absent, which the official client reads as not ignored.
     pub user_ignored: Option<bool>,
     /// `None` when absent, which the official client reads as not spam.
     pub is_spam_request: Option<bool>,
