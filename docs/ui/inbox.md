@@ -125,6 +125,10 @@ The filter button's menu has three checkable items:
   square buttons, 8 apart.*
 - *Jump on a mention in a voice or stage channel's chat opens its server, as a notification's
   click does: Akari doesn't open those chats yet. The official client opens the chat.*
+- *Jump and a click on the header go straight to a likely spammer's message: Akari marks likely
+  spammers nowhere yet, the message list included. The official client asks first in a DM or for
+  a user who may time members out, and otherwise refuses ("This person is likely a spammer").
+  Blocked and ignored authors' mentions, which it refuses too, have no card.*
 - *A page that failed with no card to show says "Akari couldn't load your mentions." with "Try
   Again" in the empty state's place, which asks for that page again: the first, or the next one
   once every card went; the official client keeps its spinner. Where cards show (an earlier
