@@ -129,9 +129,9 @@ impl State {
         }
     }
 
-    /// Per channel, the messages of viewed windows, threads' starters and pins lists whose media
-    /// waits for a scan nobody asked for yet; with `retry`, also those whose ask failed and that Discord
-    /// still hasn't scanned.
+    /// Per channel, the messages of viewed windows, threads' starters, pins lists and the recent
+    /// mentions whose media waits for a scan nobody asked for yet; with `retry`, also those whose
+    /// ask failed and that Discord still hasn't scanned.
     pub(crate) fn scans_due(&self, retry: bool) -> Vec<(ChannelId, Vec<MessageId>)> {
         let mut due: BTreeMap<ChannelId, BTreeSet<MessageId>> = BTreeMap::new();
         let mut consider = |message: &Message| {
@@ -162,7 +162,11 @@ impl State {
                 consider(&starter);
             }
         }
-        for message in self.windows.pinned_messages() {
+        for message in self
+            .windows
+            .pinned_messages()
+            .chain(self.windows.mention_messages())
+        {
             consider(message);
         }
         due.into_iter()
@@ -190,6 +194,7 @@ impl State {
         events: &mut Vec<StoreEvent>,
     ) {
         let mut pins_changed = false;
+        let mut mentions_changed = false;
         for id in ids {
             if !self.scans.settled.insert(*id) {
                 continue;
@@ -210,15 +215,23 @@ impl State {
             {
                 pins_changed = true;
             }
+            if let Some(listed) = self.windows.listed_mention(channel, *id)
+                && self.waits(&listed, unsettled)
+            {
+                mentions_changed = true;
+            }
         }
         if pins_changed {
             events.push(StoreEvent::PinsChanged {
                 channel_id: channel,
             });
         }
+        if mentions_changed {
+            events.push(StoreEvent::MentionsChanged);
+        }
     }
 
-    // A READY: the scans of messages no window, starter or pins list shows any more go.
+    // A READY: the scans of messages no window, starter, pins list or the mentions show any more go.
     pub(crate) fn forget_gone_scans(&mut self) {
         let mut shown = HashSet::new();
         for channel in self.windows.channels() {
@@ -232,7 +245,12 @@ impl State {
                 shown.insert(starter.id);
             }
         }
-        shown.extend(self.windows.pinned_messages().map(|message| message.id));
+        shown.extend(
+            self.windows
+                .pinned_messages()
+                .chain(self.windows.mention_messages())
+                .map(|message| message.id),
+        );
         let scans = &mut self.scans;
         for ids in [&mut scans.asked, &mut scans.settled, &mut scans.failed] {
             ids.retain(|id| shown.contains(id));
@@ -278,6 +296,13 @@ impl State {
             .collect();
         for channel_id in pin_channels {
             events.push(StoreEvent::PinsChanged { channel_id });
+        }
+        if self
+            .windows
+            .mention_messages()
+            .any(|message| is_private(message.channel_id) && has_media(message))
+        {
+            events.push(StoreEvent::MentionsChanged);
         }
     }
 

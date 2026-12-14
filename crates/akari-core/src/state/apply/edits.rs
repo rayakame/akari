@@ -334,6 +334,9 @@ impl State {
                 channel_id: channel,
             });
         }
+        if self.windows.listed_mention(channel, message).is_some() {
+            events.push(StoreEvent::MentionsChanged);
+        }
     }
 
     // The disk has Discord's text, written while the save waited.

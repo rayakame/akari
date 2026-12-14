@@ -15,7 +15,7 @@ use crate::lenient::parse_list;
 use crate::model::{
     self, ChannelId, ChannelType, DISCORD_EPOCH, GuildId, MessageId, Timestamp, UserId,
 };
-use crate::state::{AckBody, ReactionEmoji, limit_in};
+use crate::state::{AckBody, MentionsFilter, ReactionEmoji, limit_in};
 use crate::{DiscordClient, LoadReport, Token};
 
 const CHANNEL: &str = "channels/{}";
@@ -38,6 +38,8 @@ const STICKER_PACK: &str = "sticker-packs/{}";
 const PINS: &str = "channels/{}/messages/pins";
 const PIN: &str = "channels/{}/messages/pins/{}";
 const PINS_ACK: &str = "channels/{}/pins/ack";
+const MENTIONS: &str = "users/@me/mentions";
+const MENTION: &str = "users/@me/mentions/{}";
 const REACTIONS: &str = "channels/{}/messages/{}/reactions";
 const REACTIONS_EMOJI: &str = "channels/{}/messages/{}/reactions/{}";
 const REACTION_OWN: &str = "channels/{}/messages/{}/reactions/{}/@me";
@@ -394,6 +396,13 @@ enum Waiting {
 pub(crate) struct Reactors {
     pub(crate) users: Vec<model::User>,
     // Skipped users count too: a short page means the end is reached.
+    pub(crate) received: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct MentionPage {
+    pub(crate) messages: Vec<model::Message>,
+    // Skipped messages count too: a full page means more.
     pub(crate) received: usize,
 }
 
@@ -898,6 +907,44 @@ impl AccountRest {
             self.request(HttpMethod::POST, &path)
         })
         .await?;
+        Ok(())
+    }
+
+    // The newest first. The official client's query, in its order (module 378939).
+    pub(crate) async fn list_mentions(
+        &self,
+        before: Option<MessageId>,
+        limit: u8,
+        filter: &MentionsFilter,
+    ) -> Result<MentionPage, RequestError> {
+        let before = before.map_or_else(String::new, |id| format!("before={}&", id.get()));
+        let guild = filter
+            .guild
+            .map_or_else(String::new, |id| format!("&guild_id={}", id.get()));
+        let path = format!(
+            "users/@me/mentions?{before}limit={limit}{guild}&roles={}&everyone={}",
+            filter.roles, filter.everyone
+        );
+        let route = RouteKey::new(Method::Get, MENTIONS, 0);
+        let Exchange { body, .. } = self
+            .send(route, Waiting::Idempotent, || {
+                self.request(HttpMethod::GET, &path)
+            })
+            .await
+            .map_err(RequestError::from)?;
+        let (messages, received) =
+            parse_list(&body).map_err(|_| RequestError::UnexpectedResponse)?;
+        Ok(MentionPage { messages, received })
+    }
+
+    pub(crate) async fn delete_mention(&self, message: MessageId) -> Result<(), RequestError> {
+        let path = format!("users/@me/mentions/{}", message.get());
+        let route = RouteKey::new(Method::Delete, MENTION, 0);
+        self.send(route, Waiting::Idempotent, || {
+            self.request(HttpMethod::DELETE, &path)
+        })
+        .await
+        .map_err(RequestError::from)?;
         Ok(())
     }
 

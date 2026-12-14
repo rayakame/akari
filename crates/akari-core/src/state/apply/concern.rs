@@ -1,5 +1,7 @@
-use super::State;
-use crate::model::{self, ChannelId, ChannelType, GuildId, MessageType, Permissions, Timestamp};
+use super::{Entities, State};
+use crate::model::{
+    self, ChannelId, ChannelType, GuildId, MessageType, Permissions, RoleId, Timestamp,
+};
 use crate::state::badges::{opt_in_chosen, opted_in};
 use crate::state::settings::NotificationLevel;
 use crate::state::types::{Channel, User};
@@ -157,6 +159,15 @@ impl Concern {
     }
 }
 
+impl Entities {
+    // One of the user's roles in the guild, by their member.
+    pub(super) fn mentions_my_role(&self, guild: Option<GuildId>, roles: &[RoleId]) -> bool {
+        guild
+            .and_then(|guild| self.members.get(&guild))
+            .is_some_and(|member| member.roles.iter().any(|role| roles.contains(role)))
+    }
+}
+
 impl State {
     pub(super) fn channel_visible(&self, channel: &Channel, now_millis: i64) -> bool {
         channel.guild_id.is_none()
@@ -216,15 +227,7 @@ impl State {
                 .as_ref()
                 .and_then(Option::as_deref)
                 .is_some_and(|replied| replied.author.id == me);
-        let role = channel
-            .guild_id
-            .and_then(|guild| entities.members.get(&guild))
-            .is_some_and(|member| {
-                member
-                    .roles
-                    .iter()
-                    .any(|role| message.mention_roles.contains(role))
-            });
+        let role = entities.mentions_my_role(channel.guild_id, &message.mention_roles);
         let visible = self.channel_visible(channel, now.unix_millis());
         Some(Concern {
             mentions: Mentions {

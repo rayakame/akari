@@ -4525,6 +4525,7 @@ mod expressions;
 mod forum_posts;
 mod forum_unreads;
 mod images;
+mod mentions;
 mod notifications;
 mod pins;
 mod post_create;

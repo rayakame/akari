@@ -38,8 +38,11 @@ pub(crate) const DEFAULT_LIMITS: WindowLimits = WindowLimits {
     messages: 200,
 };
 
+mod mentions;
 mod pins;
 
+pub(crate) use mentions::{MENTIONS_PAGE, MentionsAsk, MentionsLoad};
+pub use mentions::{MentionsFilter, MentionsPage, MentionsState};
 #[cfg(test)]
 pub(crate) use pins::MAX_MISSED as PINS_MAX_MISSED;
 pub(crate) use pins::{PINS_PAGE, PinsAsk, PinsLoad};
@@ -605,6 +608,7 @@ pub(crate) struct Windows {
     fetches: u64,
     pins: HashMap<ChannelId, pins::PinsList>,
     pin_counter: u64,
+    mentions: mentions::MentionsList,
 }
 
 /// A thread's starter to fetch, and the fetch its answer settles.
@@ -656,6 +660,7 @@ impl Windows {
             fetches: 0,
             pins: HashMap::new(),
             pin_counter: 0,
+            mentions: mentions::MentionsList::default(),
         }
     }
 
@@ -1313,6 +1318,7 @@ impl Windows {
         });
         rows.chain(starters)
             .chain(self.pinned_messages())
+            .chain(self.mention_messages())
             .filter_map(|message| message.replied_to())
             .filter(|(named, _)| *named == channel)
             .map(|(_, id)| id)
@@ -2030,6 +2036,7 @@ impl Windows {
         .flatten();
         let starters = self.update_starters(update, users);
         self.update_pins(update, known, users, events);
+        self.update_mentions(update, users, events);
         let Some(window) = self.windows.get_mut(&channel) else {
             self.announce_starters(channel, id, starters, events);
             return false;
@@ -2104,6 +2111,7 @@ impl Windows {
         changes: &[ReactionChange],
     ) {
         self.note_missed_pins_reactions(channel_id, id, changes);
+        self.note_missed_mentions_reactions(channel_id, id, changes);
         let loading = self.windows.get(&channel_id).is_some_and(Window::loading);
         if loading && self.let_go() {
             for change in changes {
@@ -2121,6 +2129,7 @@ impl Windows {
     ) -> bool {
         let mut row = false;
         self.react_pins(channel_id, id, changes, events);
+        self.react_mentions(channel_id, id, changes, events);
         if let Some(window) = self.windows.get_mut(&channel_id) {
             if let Ok(index) = Window::position(&window.messages, id) {
                 row = react(&mut window.messages[index], changes);
@@ -2162,6 +2171,7 @@ impl Windows {
             self.note(channel_id, Missed::Deleted(id));
         }
         self.delete_pin(channel_id, id, events);
+        self.delete_mention(channel_id, id, events);
         let Some(window) = self.windows.get_mut(&channel_id) else {
             return;
         };
@@ -2335,6 +2345,7 @@ impl Windows {
             }
         }
         self.stale_pins(events);
+        self.stale_mentions(events);
     }
 }
 

@@ -292,3 +292,45 @@ async fn pinned_unscanned_media_is_scanned_without_viewing_the_channel_and_does_
     let asked_ids: Vec<Vec<String>> = scans(&server).await.iter().map(asked).collect();
     assert_eq!(asked_ids, [["9"], ["10"]]);
 }
+
+// A mention in a group no window shows is the inbox's row, whose media is asked for too.
+#[tokio::test]
+async fn a_listed_mentions_media_is_asked_for() {
+    const GROUP_SCAN: &str = "/api/v9/channels/300000000000000011/explicit-media";
+    let mut fake = FakeGateway::start().await;
+    let server = MockServer::start().await;
+    Mock::given(method("PATCH"))
+        .and(path(GROUP_SCAN))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v9/users/@me/mentions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    let account = start_with(&fake, &server);
+    let subscription = account.store().subscribe();
+    let mut connection = online(&mut fake, &account).await;
+    events_until(&subscription, "Online").await;
+    account.load_mentions().await.unwrap();
+    let mut mention = dm_message(2, 12, false);
+    mention["d"]["channel_id"] = "300000000000000011".into();
+
+    connection.send(mention).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut asked_ids = Vec::new();
+    while asked_ids.is_empty() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        asked_ids = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.url.path() == GROUP_SCAN)
+            .map(asked)
+            .collect();
+    }
+
+    assert_eq!(asked_ids, [["12"]]);
+}
