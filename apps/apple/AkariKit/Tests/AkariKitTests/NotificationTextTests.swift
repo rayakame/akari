@@ -82,7 +82,7 @@ struct NotificationTextTests {
         #expect(body(.voiceMessage) == "Sent a voice message")
         #expect(body(.upload(fileName: "cat.png")) == "Uploaded cat.png")
         #expect(body(.embed(text: "**Title** text")) == "**Title** text")
-        #expect(body(.forumPost(postName: "Ideas", authorName: "ray")) == "Ideas \u{2013} Posted by ray")
+        #expect(body(.forumPost(postName: "Ideas", authorName: "ray")) == "Ideas - Posted by ray", "en-US")
         #expect(body(.empty) == "", "a banner with its title alone")
     }
 

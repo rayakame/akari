@@ -27,7 +27,7 @@ public enum NotificationText {
         case .empty:
             ""
         case .forumPost(let postName, let authorName):
-            "\(postName) \u{2013} Posted by \(authorName)"
+            "\(postName) - Posted by \(authorName)"
         }
     }
 
