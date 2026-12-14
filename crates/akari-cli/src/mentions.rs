@@ -13,7 +13,8 @@ const PAGE: usize = 25;
 #[derive(Subcommand)]
 pub enum MentionsCommand {
     /// List a page of your recent mentions, the newest first: each message's ID, its channel's
-    /// and where the channel is. IDs and counts only.
+    /// and where the channel is (its server, a DM, a message request or spam). IDs and counts
+    /// only.
     List {
         /// Leave out @everyone and @here.
         #[arg(long)]
@@ -24,7 +25,8 @@ pub enum MentionsCommand {
         /// Only this server's mentions.
         #[arg(long, value_name = "GUILD_ID")]
         guild: Option<u64>,
-        /// The page before this message; the pages before it are asked for first.
+        /// The page before this message; the newer pages are asked for first, as the inbox
+        /// pages.
         #[arg(long, value_name = "MESSAGE_ID")]
         before: Option<u64>,
     },
@@ -98,7 +100,6 @@ pub(crate) async fn lines(
     Ok(lines)
 }
 
-// A full page lies before `before`, or the list ends there.
 fn reached(store: &Store, before: MessageId) -> bool {
     store
         .mentions()
@@ -115,8 +116,9 @@ fn place(channel: Option<&Channel>) -> String {
         return "unknown channel".to_owned();
     };
     match (channel.kind, channel.guild_id) {
-        (ChannelType::Dm, _) => "DM".to_owned(),
-        (ChannelType::GroupDm, _) => "group DM".to_owned(),
+        (ChannelType::Dm | ChannelType::GroupDm, _) => {
+            private_place(channel.kind, channel.message_request, channel.spam).to_owned()
+        }
         (_, guild) => {
             let kind = if channel.thread.is_some() {
                 "thread"
@@ -126,6 +128,15 @@ fn place(channel: Option<&Channel>) -> String {
             let guild = guild.map_or(0, GuildId::get);
             format!("{kind} in {guild}")
         }
+    }
+}
+
+fn private_place(kind: ChannelType, request: bool, spam: bool) -> &'static str {
+    match (spam, request, kind) {
+        (true, _, _) => "spam",
+        (_, true, _) => "message request",
+        (_, _, ChannelType::GroupDm) => "group DM",
+        _ => "DM",
     }
 }
 
@@ -153,6 +164,24 @@ mod tests {
     #[test]
     fn a_channel_gone_between_two_reads_says_so() {
         assert_eq!(place(None), "unknown channel");
+    }
+
+    #[test]
+    fn a_private_channel_says_whether_it_is_a_request_or_spam() {
+        assert_eq!(private_place(ChannelType::Dm, false, false), "DM");
+        assert_eq!(
+            private_place(ChannelType::GroupDm, false, false),
+            "group DM"
+        );
+        assert_eq!(
+            private_place(ChannelType::Dm, true, false),
+            "message request"
+        );
+        assert_eq!(
+            private_place(ChannelType::GroupDm, true, false),
+            "message request"
+        );
+        assert_eq!(private_place(ChannelType::Dm, true, true), "spam");
     }
 
     #[test]

@@ -380,10 +380,13 @@ never prints the token.
 
 `akari-cli mentions list [--no-everyone] [--no-roles] [--guild <guild_id>] [--before <message_id>]`
 asks for the first page with the filter as the inbox would and prints a line per row: the
-message's ID, its channel's ID and where the channel is (`DM`, `group DM`, `channel in
-<guild_id>`, `thread in <guild_id>`), then how many and whether more come. With `--before` it asks
-for pages until a full page lies before that message, or the list ends, and prints that page. IDs
-and counts only: no names, no content. `akari-cli mentions remove <message_id>` takes a mention
+message's ID, its channel's ID and where the channel is (`DM`, `group DM`, `message request`,
+`spam`, `channel in <guild_id>`, `thread in <guild_id>`), then how many and whether more come.
+With `--before` it asks for the newer pages first, as the inbox pages, until a full page lies
+before that message or the list ends, and prints that page. IDs and counts only: no names, no
+content. Rows of channels the store lacks or behind the age gate aren't counted, as the inbox
+doesn't draw them; `RUST_LOG=akari_core::load=debug` logs each page's entries (`mentions`) and how
+many carry a `guild_id` (`with_guild`). `akari-cli mentions remove <message_id>` takes a mention
 off the list and says whether Discord took it.
 
 ```text

@@ -55,6 +55,11 @@ impl Shared {
             target: "akari_core::load",
             first = ask.before.is_none(),
             mentions = page.received,
+            with_guild = page
+                .messages
+                .iter()
+                .filter(|message| message.guild_id.is_some())
+                .count(),
             "mentions loaded"
         );
         pending.ask = None;
