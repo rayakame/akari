@@ -379,3 +379,42 @@ fn reading_a_low_importance_channel_lets_a_later_marked_unread_mention_reach_the
         "a read ended the low-importance flag"
     );
 }
+
+#[test]
+fn updating_a_parent_channel_keeps_its_threads_indexed_for_badges_and_notifications() {
+    let mut state = super::notify::notifying(|ready| {
+        read_general(ready);
+        ready["guilds"][0]["properties"]["owner_id"] = MIRA.to_string().into();
+        ready["merged_members"][0][0]["roles"] = json!([]);
+    });
+    apply(&mut state, "MESSAGE_CREATE", mention(1, THREAD));
+    assert_eq!(app_badge(&state), (1, false));
+
+    apply(
+        &mut state,
+        "CHANNEL_UPDATE",
+        json!({
+            "id": GENERAL.to_string(),
+            "permission_overwrites": [{"id": G1.to_string(), "type": 0, "allow": "0", "deny": "1024"}],
+        }),
+    );
+    assert_eq!(app_badge(&state), (0, false));
+
+    apply(
+        &mut state,
+        "CHANNEL_UPDATE",
+        json!({
+            "id": GENERAL.to_string(),
+            "permission_overwrites": [{"id": G1.to_string(), "type": 0, "allow": "0", "deny": "0"}],
+        }),
+    );
+    assert_eq!(app_badge(&state), (1, false));
+
+    let events = apply(&mut state, "MESSAGE_CREATE", mention(2, THREAD));
+    assert!(
+        events
+            .iter()
+            .any(|event| event.starts_with("NotificationAdded(")),
+        "{events:?}"
+    );
+}

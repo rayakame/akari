@@ -1307,8 +1307,12 @@ impl State {
             let id = next.id;
             let behind = self.list_behind(id);
             self.mark_channel(&next);
-            self.threads.remove(&known);
-            self.threads.add(&next);
+            if known.is_thread() {
+                self.threads.remove(&known);
+            }
+            if next.is_thread() {
+                self.threads.add(&next);
+            }
             let stored = next.clone();
             self.changing_pins(id, events, |state| {
                 state.entities.channels.insert(id, stored);
