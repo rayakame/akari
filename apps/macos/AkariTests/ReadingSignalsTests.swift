@@ -6,6 +6,7 @@ import Testing
 
 @MainActor
 final class ReadingSignalsTests {
+    let account: CrowdedAccount
     let session: SessionModel
     let window: NSWindow
     private let windowLifetime: WindowLifetime
@@ -18,8 +19,10 @@ final class ReadingSignalsTests {
 
     init() {
         window = TestWindow.make(size: NSSize(width: 400, height: 300))
+        let account = CrowdedAccount()
+        self.account = account
         let session = SessionModel(
-            userId: UserId(rawValue: 1), account: CrowdedAccount(),
+            userId: UserId(rawValue: 1), account: account,
             memory: AccountMemory(defaults: MemoryDefaults())
         ) { _ in }
         self.session = session
@@ -162,6 +165,19 @@ final class ReadingSignalsTests {
 
         signals.handle(try click(in: window))
         #expect(session.reading == [channel])
+    }
+
+    @Test
+    func fastUserSwitchingUnfocusesTheWindowUntilTheSessionReturns() {
+        let signals = signals()
+        _ = signals
+        #expect(account.windowFocused.withLock { $0 } == [false, true])
+
+        workspace.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        #expect(account.windowFocused.withLock { $0 } == [false, true, false])
+
+        workspace.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        #expect(account.windowFocused.withLock { $0 } == [false, true, false, true])
     }
 
     // Events the app dispatches reach the monitor before any window.

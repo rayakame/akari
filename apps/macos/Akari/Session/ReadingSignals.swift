@@ -116,7 +116,7 @@ final class ReadingSignals: NSObject {
         guard let window else {
             return
         }
-        session.setAppActive(isActive())
+        session.setAppActive(sessionActive && isActive())
         session.setWindowKey(isKey(window))
         session.setWindowVisible(sessionActive && isVisible(window))
         // A closed window can come back with this view still in it.

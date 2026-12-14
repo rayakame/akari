@@ -43,7 +43,11 @@ nonisolated final class CrowdedAccount: Account, @unchecked Sendable {
     override func supersedeAroundLoads(channelId: ChannelId) {}
     override func setReading(channelIds: [ChannelId]) {}
 
-    override func setWindowFocused(focused: Bool) {}
+    let windowFocused = OSAllocatedUnfairLock(initialState: [Bool]())
+
+    override func setWindowFocused(focused: Bool) {
+        windowFocused.withLock { $0.append(focused) }
+    }
     override func setOpenChannels(channelIds: [ChannelId]) {}
     override func markRead(channelId: ChannelId) {}
     override func markGuildsRead(guildIds: [GuildId]) {}
