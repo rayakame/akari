@@ -161,6 +161,68 @@ fn nothing_joins_before_the_inbox_first_asks() {
     assert_eq!(state.windows.mention_messages().count(), 0);
 }
 
+// The gateway's order across channels isn't the IDs' order.
+#[test]
+fn a_live_mention_takes_its_place_by_id() {
+    let mut state = inbox();
+
+    let newest = create(&mut state, message(400_000_000_000_000_103, GENERAL));
+    let oldest = create(&mut state, message(400_000_000_000_000_101, THREAD));
+    let between = create(&mut state, message(400_000_000_000_000_102, GENERAL));
+    let again = create(&mut state, message(400_000_000_000_000_102, GENERAL));
+
+    assert!(told(&newest) && told(&oldest) && told(&between));
+    assert!(!told(&again), "{again:?}");
+    assert_eq!(
+        listed(&state),
+        [
+            400_000_000_000_000_103,
+            400_000_000_000_000_102,
+            400_000_000_000_000_101
+        ]
+    );
+}
+
+#[test]
+fn a_live_mention_older_than_the_pages_leaves_the_next_page_where_it_was() {
+    let mut state = ready_state();
+    open(&mut state, true);
+    load(
+        &mut state,
+        MentionsLoad::First,
+        &page_of(400_000_000_000_000_299, 25),
+    );
+
+    create(&mut state, message(400_000_000_000_000_270, GENERAL));
+
+    assert_eq!(listed(&state).last(), Some(&400_000_000_000_000_270));
+    assert_eq!(
+        next_before(&mut state),
+        Some(Some(400_000_000_000_000_275)),
+        "the oldest message the pages listed, not the live one"
+    );
+
+    let mut short = ready_state();
+    open(&mut short, true);
+    load(
+        &mut short,
+        MentionsLoad::First,
+        &page_of(400_000_000_000_000_299, 20),
+    );
+    for live in (274..=279).rev() {
+        create(&mut short, message(400_000_000_000_000_000 + live, GENERAL));
+    }
+    open(&mut short, false);
+    open(&mut short, true);
+    assert_eq!(listed(&short).last(), Some(&400_000_000_000_000_275));
+    assert!(short.mentions().has_more);
+    assert_eq!(
+        next_before(&mut short),
+        Some(Some(400_000_000_000_000_280)),
+        "closing cut a live row older than the pages, which go on from their own oldest"
+    );
+}
+
 #[test]
 fn live_inserts_leave_out_dms_own_system_and_blocked_messages() {
     let mut state = inbox();
@@ -1496,7 +1558,7 @@ fn changes_while_a_page_loads_reach_its_rows() {
     create(&mut state, message(400_000_000_000_000_290, GENERAL));
     assert_eq!(
         listed(&state),
-        [400_000_000_000_000_290, 400_000_000_000_000_500],
+        [400_000_000_000_000_500, 400_000_000_000_000_290],
         "shown while the page loads"
     );
     apply(

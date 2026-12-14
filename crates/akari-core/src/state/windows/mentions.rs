@@ -437,7 +437,7 @@ impl Windows {
         events.push(StoreEvent::MentionsChanged);
     }
 
-    // A live mention the filter takes goes on top, once.
+    // A live mention the filter takes goes in by its ID, the newest first, once.
     pub(crate) fn insert_mention(
         &mut self,
         mut message: Admitted,
@@ -459,7 +459,8 @@ impl Windows {
         if list.loading() && list.first {
             list.inserted.push(message.id);
         }
-        list.items.insert(0, message);
+        let index = list.items.partition_point(|row| row.id > message.id);
+        list.items.insert(index, message);
         let cut = list.trim();
         events.push(StoreEvent::MentionsChanged);
         self.loosen_many(cut.unwrap_or_default());

@@ -300,9 +300,10 @@ keeps `recentMentionFilterSettings` in its local storage, and sets it with
   Nothing is acked.
 - **RECENT_MENTION_DELETE** (`message_id`) takes the row out, whether this device's ✓ or another's
   removed it.
-- **Live mentions** join the top, once per message, from the first page the host asks for on
-  (*Akari:* the client keeps them from the session's start, but its first page replaces them
-  anyway), by the client's rule `G`: a MESSAGE_CREATE in a channel the store has that mentions
+- **Live mentions** join once per message where their ID puts them (*Akari:* the client puts each
+  on top, though the gateway's order across channels isn't the IDs'), from the first page the host
+  asks for on (*Akari:* the client keeps them from the session's start, but its first page replaces
+  them anyway), by the client's rule `G`: a MESSAGE_CREATE in a channel the store has that mentions
   the user directly, by @everyone or @here unless that filter is off, or by one of their roles
   unless that one is off. The guild's suppress settings and mutes play no part. Left out: 1:1 DMs
   (group DMs stay), another server's while the filter names one, the user's own messages, system
