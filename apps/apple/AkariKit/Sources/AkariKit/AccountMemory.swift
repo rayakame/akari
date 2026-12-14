@@ -15,6 +15,7 @@ public struct AccountMemory: Sendable {
 
     private static let key = "lastAccount"
     private static let notificationsKey = "notificationPreferences"
+    private static let inboxFilterKey = "inboxFilter"
     // Thread-safe per Apple's documentation, but not marked Sendable.
     nonisolated(unsafe) private let defaults: UserDefaults
 
@@ -49,6 +50,22 @@ public struct AccountMemory: Sendable {
                 "unreadBadge": newValue.unreadBadge,
             ]
             defaults.set(stored, forKey: Self.notificationsKey)
+        }
+    }
+
+    /// The inbox's filter, for every account on this device, as the official client keeps it.
+    public var inboxFilter: InboxFilter {
+        get {
+            let stored = defaults.dictionary(forKey: Self.inboxFilterKey) as? [String: Bool] ?? [:]
+            return InboxFilter(
+                everyone: stored["everyone"] ?? true, roles: stored["roles"] ?? true,
+                allServers: stored["allServers"] ?? true)
+        }
+        nonmutating set {
+            let stored = [
+                "everyone": newValue.everyone, "roles": newValue.roles, "allServers": newValue.allServers,
+            ]
+            defaults.set(stored, forKey: Self.inboxFilterKey)
         }
     }
 

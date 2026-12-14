@@ -1,0 +1,520 @@
+import Foundation
+import Testing
+
+@testable import AkariKit
+
+let inboxRay = user(2, name: "Ray")
+let inboxGroupIcon = ImageKey.groupIcon(channelId: id(22), hash: "abc")
+
+// Guild 1 "Akari Lab": #general (11) in the category "Text Channels" (5) with messages 1 and 2
+// loaded, #random (12) without one, the thread "bugs" (31) under #general. Guild 2 "Elsewhere":
+// #news (41). The DM 20 with Ray, the group DM "trio" (22) with Ray and Sam.
+func stageInbox(_ store: FakeStore) {
+    store.update { state in
+        state.connection = .online
+        state.currentUser = user(1, name: "me")
+        state.add(guild(1, name: "Akari Lab"), guild(2, name: "Elsewhere"))
+        state.list(
+            [
+                channel(5, kind: .guildCategory, name: "Text Channels"),
+                channel(11, name: "general", parent: 5), channel(12, name: "random"),
+                thread(31, in: 11, name: "bugs"),
+            ], in: 1)
+        state.list([channel(41, guild: 2, name: "news")], in: 2)
+        var trio = group(22, name: "trio", with: [2, 3])
+        trio.icon = inboxGroupIcon
+        state.talk(dm(20, with: 2), trio, with: inboxRay, user(3, name: "Sam"))
+        state.windows[id(11)] = window([1, 2])
+        state.show(message(1, in: 11), message(2, in: 11))
+    }
+}
+
+@MainActor @Suite(.timeLimit(.minutes(1)))
+final class InboxModelTests {
+    let store = FakeStore()
+    let account: FakeAccount
+    let defaults = MemoryDefaults()
+    let memory: AccountMemory
+    let ray = inboxRay
+    let groupIcon = inboxGroupIcon
+    var jumps: [Jump] = []
+
+    struct Jump: Equatable {
+        let message: MessageId
+        let channel: ChannelId
+        let shift: Bool
+    }
+
+    init() {
+        account = FakeAccount(store: store)
+        memory = AccountMemory(defaults: defaults)
+        stageInbox(store)
+    }
+
+    func mention(_ raw: UInt64, in channel: UInt64 = 11) -> Message {
+        message(raw, in: channel, by: ray)
+    }
+
+    func mentions(_ raws: [UInt64], in channel: UInt64 = 11, more: Bool = false, state: MentionsState = .loaded)
+        -> MentionsPage
+    {
+        mentioned(raws.map { mention($0, in: channel) }, more: more, state: state)
+    }
+
+    // The model in guild 1 (`nil`: at home), as the session makes it; jumps go to `jumps`.
+    func model(in guild: UInt64? = 1) -> InboxModel {
+        InboxModel(guildId: guild.map(id), store: store, account: account, memory: memory) {
+            [weak self] message, channel, shift in
+            self?.jumps.append(Jump(message: message, channel: channel, shift: shift))
+        }
+    }
+
+    func opened(in guild: UInt64? = 1) async -> InboxModel {
+        let inbox = model(in: guild)
+        await inbox.open()
+        return inbox
+    }
+
+    func shown(_ inbox: InboxModel) -> [UInt64] {
+        inbox.rows.map(\.id.rawValue)
+    }
+
+    func count(_ call: CallLog.Call) -> Int {
+        store.log.calls.filter { $0 == call }.count
+    }
+
+    // What the inbox asked the core, in order.
+    var inboxCalls: [CallLog.Call] {
+        store.log.actions.filter { call in
+            switch call {
+            case .setInboxOpen, .setMentionsFilter, .loadMentions, .loadMoreMentions, .removeMention: true
+            default: false
+            }
+        }
+    }
+
+    // MARK: Loading
+
+    @Test
+    func openingAsksForTheFirstPageWithTheSpinnerMeanwhile() async throws {
+        account.holdMentionLoads.withLock { $0 = true }
+        account.mentionsAfterLoad.withLock { $0 = mentioned([self.mention(103), self.mention(102, in: 12)]) }
+        let inbox = model()
+        #expect(inboxCalls.isEmpty, "the view opens it as it shows")
+
+        let opening = Task { await inbox.open() }
+        try await eventually { self.store.log.calls.contains(.loadMentions) }
+        // The core says so as the page is asked for.
+        inbox.apply(EventBatch([.mentionsChanged]))
+        #expect(inbox.phase == .loading)
+        #expect(!inbox.loadingMore, "the first page's spinner, not the one under the rows")
+        #expect(inbox.rows.isEmpty)
+        #expect(inboxCalls == [.setInboxOpen(true), .loadMentions], "open before the page")
+        account.holdMentionLoads.withLock { $0 = false }
+        account.mentionLoadReplies.send(())
+        await opening.value
+
+        #expect(inbox.phase == .list)
+        #expect(shown(inbox) == [103, 102])
+        #expect(count(.loadMentions) == 1)
+        inbox.close()
+    }
+
+    @Test
+    func anEmptyInboxSaysSoInTheOfficialWords() async throws {
+        account.mentionsAfterLoad.withLock { $0 = mentioned([]) }
+        let inbox = await opened()
+
+        #expect(inbox.phase == .empty)
+        #expect(InboxModel.emptyTitle == "You made it through everything!")
+        #expect(InboxModel.protipLabel == "Protip:")
+        #expect(InboxModel.protip == "Whenever someone mentions you it will be saved here for 7 days.")
+        inbox.close()
+    }
+
+    // Akari: the official client shows a failed first page as its spinner.
+    @Test
+    func aFailedFirstPageIsntAnEmptyInboxAndTriesAgain() async throws {
+        account.mentionLoadError.withLock { $0 = .Network(kind: .connect) }
+        let inbox = await opened()
+
+        #expect(inbox.phase == .failed)
+        #expect(InboxModel.failedText == "Akari couldn't load your mentions.")
+
+        account.mentionLoadError.withLock { $0 = nil }
+        account.mentionsAfterLoad.withLock { $0 = self.mentions([103]) }
+        await inbox.retry()
+
+        #expect(count(.loadMentions) == 2)
+        #expect(inbox.phase == .list)
+        #expect(shown(inbox) == [103])
+        inbox.close()
+    }
+
+    @Test
+    func theEndOfTheListAndTheButtonLoadTheNextPage() async throws {
+        store.update { $0.mentions = self.mentions([125, 124], more: true) }
+        account.holdMentionLoads.withLock { $0 = true }
+        let inbox = await opened()
+        #expect(inbox.hasMore && inbox.offersMore)
+
+        account.mentionsAfterMore.withLock { $0 = self.mentions([125, 124, 123], more: true) }
+        let paging = Task { await inbox.reachedEnd() }
+        try await eventually { self.store.log.calls.contains(.loadMoreMentions) }
+        inbox.apply(EventBatch([.mentionsChanged]))
+        #expect(inbox.loadingMore && !inbox.offersMore)
+        await inbox.reachedEnd()
+        account.mentionLoadReplies.send(())
+        await paging.value
+        #expect(count(.loadMoreMentions) == 1, "one at a time")
+        #expect(shown(inbox) == [125, 124, 123])
+
+        account.mentionsAfterMore.withLock { $0 = self.mentions([125, 124, 123, 122]) }
+        let button = Task { await inbox.loadMore() }
+        try await eventually { self.count(.loadMoreMentions) == 2 }
+        account.mentionLoadReplies.send(())
+        await button.value
+
+        #expect(shown(inbox) == [125, 124, 123, 122])
+        #expect(!inbox.hasMore && !inbox.loadingMore && !inbox.offersMore)
+        await inbox.reachedEnd()
+        #expect(count(.loadMoreMentions) == 2, "nothing more")
+        inbox.close()
+    }
+
+    // Akari: the official client offers nothing after a failed later page.
+    @Test
+    func aFailedLaterPageKeepsTheRowsAndLeavesTheNextTryToTheButton() async throws {
+        store.update { $0.mentions = self.mentions([125, 124], more: true) }
+        let inbox = await opened()
+        account.mentionLoadError.withLock { $0 = .ServerError(status: 502) }
+
+        await inbox.reachedEnd()
+        #expect(inbox.phase == .list)
+        #expect(shown(inbox) == [125, 124])
+        #expect(inbox.offersMore && !inbox.offersRetry)
+        await inbox.reachedEnd()
+        #expect(count(.loadMoreMentions) == 1, "no retry by scrolling")
+
+        account.mentionLoadError.withLock { $0 = nil }
+        account.mentionsAfterMore.withLock { $0 = self.mentions([125, 124, 123]) }
+        await inbox.loadMore()
+
+        #expect(count(.loadMoreMentions) == 2)
+        #expect(shown(inbox) == [125, 124, 123])
+        inbox.close()
+    }
+
+    // A new session leaves the rows shown but not loaded: the core asks for the first page again.
+    @Test
+    func aListThatIsntLoadedAnyMoreIsAskedForAgain() async throws {
+        store.update { $0.mentions = self.mentions([103]) }
+        let inbox = await opened()
+        #expect(count(.loadMentions) == 1, "the core decides whether Discord is asked")
+        account.holdMentionLoads.withLock { $0 = true }
+        account.mentionsAfterLoad.withLock { $0 = self.mentions([104, 103]) }
+
+        store.update { $0.mentions = self.mentions([103], state: .notLoaded) }
+        inbox.apply(EventBatch([.ready]))
+
+        try await eventually { self.count(.loadMentions) == 2 }
+        inbox.apply(EventBatch([.mentionsChanged]))
+        #expect(shown(inbox) == [103], "an earlier connection's rows show meanwhile")
+        #expect(inbox.loadingMore, "its spinner under them")
+        account.mentionLoadReplies.send(())
+        try await eventually { self.store.mentions().state == .loaded }
+        inbox.apply(EventBatch([.mentionsChanged]))
+
+        #expect(shown(inbox) == [104, 103])
+        inbox.close()
+    }
+
+    @Test
+    func mentionsChangedRereadsTheList() async throws {
+        store.update { $0.mentions = self.mentions([103]) }
+        let inbox = await opened()
+
+        store.update { $0.mentions = self.mentions([104, 103]) }
+        inbox.apply(EventBatch([.pinsChanged(channelId: id(11))]))
+        #expect(shown(inbox) == [103])
+        inbox.apply(EventBatch([.mentionsChanged]))
+
+        #expect(shown(inbox) == [104, 103])
+        inbox.close()
+    }
+
+    // MARK: Rows
+
+    @Test
+    func rowsCarryTheirChannelHeader() async throws {
+        store.update { state in
+            state.mentions = mentioned([
+                self.mention(105), self.mention(104, in: 12), self.mention(103, in: 31),
+                self.mention(102, in: 22), self.mention(101, in: 20),
+            ])
+        }
+        let inbox = await opened()
+        let headers = inbox.rows.map(\.header)
+
+        #expect(headers.map(\.name) == ["general", "random", "bugs", "trio", "Ray"])
+        #expect(
+            headers.map(\.place) == [
+                "Akari Lab \u{203A} Text Channels", "Akari Lab", "Akari Lab \u{203A} general", "3 Members",
+                nil,
+            ])
+        #expect(headers.map(\.kind) == [.guildText, .guildText, .publicThread, .groupDm, .dm])
+        #expect(headers.map(\.channelId) == [id(11), id(12), id(31), id(22), id(20)])
+        #expect(headers.map(\.guildId) == [id(1), id(1), id(1), nil, nil])
+        #expect(headers[0].icon == .server(name: "Akari Lab", icon: nil))
+        #expect(headers[3].icon == .avatar(groupIcon))
+        #expect(headers[4].icon == .avatar(ray.avatar))
+        #expect(inbox.rows.map(\.row.authorName) == Array(repeating: "Ray", count: 5))
+        inbox.close()
+    }
+
+    @Test(arguments: [(0, "No Members"), (1, "1 Member"), (2, "2 Members")] as [(Int, String)])
+    func aGroupsPlaceCountsItsMembersInTheOfficialWords(count: Int, words: String) {
+        #expect(InboxModel.members(count) == words)
+    }
+
+    @Test
+    func aRowsReplyLineFollowsItsTarget() async throws {
+        let answer = reply(104, to: 1, in: 11, by: ray)
+        store.update { $0.mentions = mentioned([answer]) }
+        let inbox = await opened()
+        #expect(inbox.rows.first?.row.reply?.target == .notLoaded)
+
+        store.update { $0.answer(.deleted, message: 1, in: 11) }
+        inbox.apply(EventBatch([.replyTargetChanged(channelId: id(11), targetId: id(1))]))
+
+        #expect(inbox.rows.first?.row.reply?.target == .deleted)
+        inbox.close()
+    }
+
+    @Test
+    func aRenamedChannelOrServerRenamesItsHeader() async throws {
+        store.update { $0.mentions = self.mentions([103]) }
+        let inbox = await opened()
+
+        store.update { state in
+            state.channels[id(11)]?.name = "lobby"
+            state.guilds[id(1)]?.name = "Lab"
+        }
+        inbox.apply(EventBatch([.channelUpdated(channelId: id(11), guildId: id(1))]))
+        #expect(inbox.rows.first?.header.name == "lobby")
+        inbox.apply(EventBatch([.guildUpdated(guildId: id(1))]))
+
+        #expect(inbox.rows.first?.header.place == "Lab \u{203A} Text Channels")
+        inbox.close()
+    }
+
+    // The official client draws such a row's text alone: nothing under it until the user agrees.
+    @Test
+    func aRowBehindTheAgeGateShowsItsTextAlone() async throws {
+        var gated = mention(103)
+        gated.attachments = [
+            Attachment(
+                id: id(1), filename: "a.png", title: nil, description: nil, contentType: nil,
+                size: 1, kind: .image, width: 4, height: 4, placeholder: nil, spoiler: false,
+                animated: false, key: .attachment(channelId: id(11), messageId: id(103), attachmentId: id(1)),
+                display: .media, cover: nil)
+        ]
+        gated.embeds = [
+            Embed(
+                index: 0, kind: .rich, inline: false, color: nil, url: nil, provider: nil, author: nil,
+                title: nil, description: nil, fields: [], media: [], video: nil, thumbnail: nil,
+                footer: nil, tall: false, cover: nil)
+        ]
+        gated.stickers = [Sticker(id: id(7), name: "wave", format: .png, key: .sticker(stickerId: id(7), format: .png))]
+        store.update { state in
+            state.mentions = mentioned([gated])
+            state.ageGates[id(11)] = .ask(server: false)
+        }
+        let inbox = await opened()
+        let row = try #require(inbox.rows.first)
+
+        #expect(row.hidesAccessories)
+        #expect(row.row.message.attachments.isEmpty && row.row.message.embeds.isEmpty)
+        #expect(row.row.message.stickers.isEmpty)
+        #expect(row.row.message.content == gated.content)
+
+        store.update { $0.ageGates[id(11)] = .open }
+        inbox.apply(EventBatch([.ageGateChanged(guildId: id(1))]))
+
+        let open = try #require(inbox.rows.first)
+        #expect(!open.hidesAccessories)
+        #expect(open.row.message.attachments.count == 1 && open.row.message.stickers.count == 1)
+        inbox.close()
+    }
+
+    // MARK: Jump and the check
+
+    @Test
+    func jumpNamesTheMessageAndShiftAndAcksNothing() async throws {
+        store.update { $0.mentions = mentioned([self.mention(2), self.mention(102, in: 12)]) }
+        let inbox = await opened()
+
+        inbox.jump(to: inbox.rows[0], shift: true)
+        inbox.jump(to: inbox.rows[1], shift: false)
+
+        #expect(
+            jumps == [
+                Jump(message: id(2), channel: id(11), shift: true),
+                Jump(message: id(102), channel: id(12), shift: false),
+            ])
+        #expect(account.markedRead.current.isEmpty)
+        #expect(inboxCalls == [.setInboxOpen(true), .loadMentions])
+        inbox.close()
+        inbox.jump(to: try #require(inbox.rows.first), shift: false)
+        #expect(jumps.count == 2, "not once closed")
+    }
+
+    @Test
+    func theCheckRemovesTheRowAtOnce() async throws {
+        account.holdMentionRemovals.withLock { $0 = true }
+        account.mentionRemovalError.withLock { $0 = .ServerError(status: 500) }
+        store.update { $0.mentions = self.mentions([103, 102, 101]) }
+        let inbox = await opened()
+
+        inbox.remove(inbox.rows[1])
+        #expect(shown(inbox) == [103, 101], "before the core heard")
+        // The core's list before the call: the row stays out.
+        inbox.apply(EventBatch([.mentionsChanged]))
+        #expect(shown(inbox) == [103, 101])
+        try await eventually { self.store.log.calls.contains(.removeMention(id(102))) }
+        inbox.apply(EventBatch([.mentionsChanged]))
+        #expect(shown(inbox) == [103, 101])
+        account.mentionRemovalReplies.send(())
+        // A refusal brings nothing back.
+        try await eventually { !inbox.removing.contains(id(102)) }
+
+        #expect(shown(inbox) == [103, 101])
+        #expect(account.markedRead.current.isEmpty, "nothing is read")
+        inbox.close()
+    }
+
+    // The row comes back only if the core still lists it once Discord answered.
+    @Test
+    func aRowTheCoreKeepsAfterTheCheckShowsAgain() async throws {
+        store.update { $0.mentions = self.mentions([103, 102]) }
+        let inbox = await opened()
+        account.holdMentionRemovals.withLock { $0 = true }
+
+        inbox.remove(inbox.rows[1])
+        try await eventually { self.store.log.calls.contains(.removeMention(id(102))) }
+        store.update { $0.mentions = self.mentions([103, 102]) }
+        account.mentionRemovalReplies.send(())
+
+        try await eventually { self.shown(inbox) == [103, 102] }
+        inbox.close()
+    }
+
+    // MARK: Filters
+
+    @Test
+    func filtersStayOnTheDevice() async throws {
+        #expect(memory.inboxFilter == InboxFilter(everyone: true, roles: true, allServers: true))
+        let inbox = await opened()
+        #expect(inbox.filter == InboxFilter())
+        #expect(!inboxCalls.contains { if case .setMentionsFilter = $0 { true } else { false } })
+
+        inbox.setFilter(InboxFilter(everyone: false, roles: true, allServers: true))
+
+        #expect(memory.inboxFilter == InboxFilter(everyone: false, roles: true, allServers: true))
+        #expect(inbox.filter.everyone == false)
+        #expect(inboxCalls.contains(.setMentionsFilter(MentionsFilter(everyone: false, roles: true, guildId: nil))))
+        try await eventually { self.count(.loadMentions) == 2 }
+        inbox.close()
+
+        // Another account on this device sets it before its first page.
+        let other = FakeAccount()
+        let next = InboxModel(
+            guildId: id(1), store: other.fakeStore, account: other, memory: AccountMemory(defaults: defaults)
+        ) { _, _, _ in }
+        await next.open()
+        #expect(
+            other.fakeStore.log.actions == [
+                .setInboxOpen(true), .setMentionsFilter(MentionsFilter(everyone: false, roles: true, guildId: nil)),
+                .loadMentions,
+            ])
+    }
+
+    @Test
+    func theServerFilterIsOfferedOnlyInAServer() async throws {
+        let inbox = await opened()
+        #expect(inbox.offersServerFilter)
+        inbox.placeChanged(to: nil)
+        #expect(!inbox.offersServerFilter)
+        #expect(!model(in: nil).offersServerFilter)
+        inbox.close()
+    }
+
+    @Test
+    func thisServerAsksForTheOpenServersMentions() async throws {
+        memory.inboxFilter = InboxFilter(allServers: false)
+        let inbox = await opened()
+
+        #expect(
+            inboxCalls == [
+                .setInboxOpen(true), .setMentionsFilter(MentionsFilter(everyone: true, roles: true, guildId: id(1))),
+                .loadMentions,
+            ])
+        inbox.close()
+    }
+
+    @Test
+    func anotherServerInThisServerModeAsksForItsMentions() async throws {
+        memory.inboxFilter = InboxFilter(allServers: false)
+        let inbox = await opened()
+        #expect(count(.loadMentions) == 1)
+
+        inbox.placeChanged(to: id(2))
+
+        #expect(inboxCalls.contains(.setMentionsFilter(MentionsFilter(everyone: true, roles: true, guildId: id(2)))))
+        try await eventually { self.count(.loadMentions) == 2 }
+        inbox.placeChanged(to: id(2))
+        #expect(count(.setMentionsFilter(MentionsFilter(everyone: true, roles: true, guildId: id(2)))) == 1)
+        inbox.close()
+    }
+
+    @Test
+    func anotherServerWithAllServersAsksNothing() async throws {
+        let inbox = await opened()
+
+        inbox.placeChanged(to: id(2))
+        await Task.yield()
+
+        #expect(inboxCalls == [.setInboxOpen(true), .loadMentions])
+        inbox.close()
+    }
+
+    @Test
+    func closingTellsTheCoreOnceAndAsksNothingMore() async throws {
+        store.update { $0.mentions = self.mentions([103], more: true) }
+        let shut = model()
+        shut.close()
+        #expect(inboxCalls.isEmpty, "never opened")
+        let inbox = await opened()
+
+        inbox.close()
+        inbox.close()
+        await inbox.open()
+        await inbox.loadMore()
+        inbox.setFilter(InboxFilter(everyone: false))
+
+        #expect(inboxCalls == [.setInboxOpen(true), .loadMentions, .setInboxOpen(false)])
+    }
+
+    @Test
+    func thisServerAtHomeFallsBackToAllServers() async throws {
+        memory.inboxFilter = InboxFilter(roles: false, allServers: false)
+        let inbox = await opened(in: nil)
+
+        #expect(inbox.filter == InboxFilter(roles: false, allServers: true))
+        #expect(memory.inboxFilter == InboxFilter(roles: false, allServers: true), "saved")
+        #expect(inboxCalls.contains(.setMentionsFilter(MentionsFilter(everyone: true, roles: false, guildId: nil))))
+        inbox.close()
+    }
+
+
+}
