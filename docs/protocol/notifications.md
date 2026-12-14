@@ -334,6 +334,9 @@ keeps `recentMentionFilterSettings` in its local storage, and sets it with
   which the host decides by `Store::age_gate`. *Akari:* the client also hides every
   age-restricted row from a user it hasn't verified or inferred to be an adult (module 323073's
   `Jm`, by `ageVerificationStatus`), which Akari doesn't keep.
+- **Only channels the user may view:** a server channel's rows hide, and its live mentions stay
+  out, while the user lacks `VIEW_CHANNEL` there; DMs and groups always show. *Akari:* the
+  client's row (module 713024's `sS`) checks no permission.
 - **A new filter:** narrowing it (@everyone or roles off, a server named or changed) takes out
   the rows it refuses; widening keeps them (*Akari:* the client empties the list). Either way
   the list reads `NotLoaded` until the next first page, and a page on its way is dropped.

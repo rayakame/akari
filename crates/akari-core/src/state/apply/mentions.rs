@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::concern::{Concern, Mentions, Suppress, senders};
 use super::{Entities, State};
-use crate::model::{self, ChannelId, ChannelType, MessageId, MessageType, UserId};
+use crate::model::{self, ChannelId, ChannelType, MessageId, MessageType, Permissions, UserId};
 use crate::state::edits::Admitted;
 use crate::state::events::StoreEvent;
 use crate::state::types::{Channel, Message};
@@ -100,7 +100,15 @@ impl State {
             return false;
         };
         let (restricted, server) = self.age_restricted(channel);
-        !(restricted || server) || self.nsfw_allowed() == Some(true)
+        self.may_view(channel) && (!(restricted || server) || self.nsfw_allowed() == Some(true))
+    }
+
+    // Akari's own: the client's row checks no permission.
+    fn may_view(&self, channel: &Channel) -> bool {
+        channel.guild_id.is_none()
+            || self
+                .permissions(channel.id, self.now_millis())
+                .is_some_and(|permissions| permissions.contains(Permissions::VIEW_CHANNEL))
     }
 
     // A copy of the message the store has anywhere, the mentions list's too: images ask for it.
@@ -219,7 +227,9 @@ impl State {
 
     // Before the window takes the message: `concern` is `None` for a channel the store lacks.
     pub(super) fn live_mention(&self, message: &model::Message, concern: Option<Concern>) -> bool {
-        let Some(concern) = concern.filter(|_| self.windows.takes_mentions()) else {
+        let Some(concern) =
+            concern.filter(|concern| concern.visible && self.windows.takes_mentions())
+        else {
             return false;
         };
         let Some(channel) = self.entities.channels.get(&message.channel_id) else {

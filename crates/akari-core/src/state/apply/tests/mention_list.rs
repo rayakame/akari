@@ -502,6 +502,87 @@ fn a_channel_turning_age_restricted_hides_its_rows_with_an_event() {
     assert!(listed(&state).is_empty());
 }
 
+// Not the server's owner: GENERAL's overwrite for @everyone, `deny`, decides what the user sees
+// unless their role allows it.
+fn general_denies(deny: &str) -> Value {
+    json!({
+        "id": GENERAL.to_string(),
+        "permission_overwrites": [{"id": G1.to_string(), "type": 0, "allow": "0", "deny": deny}]
+    })
+}
+
+fn not_the_owner(ready: &mut Value) {
+    ready["guilds"][0]["properties"]["owner_id"] = MIRA.to_string().into();
+}
+
+// Akari: the client's row (module 713024's `sS`) checks no permission.
+#[test]
+fn a_channel_the_user_may_no_longer_view_hides_its_rows_and_takes_no_live_ones() {
+    let mut state = inbox_where(|ready| {
+        not_the_owner(ready);
+        ready["merged_members"][0][0]["roles"] = json!([]);
+    });
+    create(&mut state, message(400_000_000_000_000_101, GENERAL));
+    create(&mut state, message(400_000_000_000_000_102, THREAD));
+    create(&mut state, dm_message(400_000_000_000_000_103, GROUP));
+    state.note_mentions(&mut Vec::new());
+
+    let hidden = written(&mut state, "CHANNEL_UPDATE", general_denies("1024"));
+    assert!(told(&hidden), "{hidden:?}");
+    assert_eq!(
+        listed(&state),
+        [400_000_000_000_000_103],
+        "a thread by its parent, and a group whatever a server says"
+    );
+    let live = written(
+        &mut state,
+        "MESSAGE_CREATE",
+        message(400_000_000_000_000_104, GENERAL),
+    );
+    assert!(!told(&live), "{live:?}");
+
+    let shown = written(&mut state, "CHANNEL_UPDATE", general_denies("0"));
+    assert!(told(&shown), "{shown:?}");
+    assert_eq!(
+        listed(&state),
+        [
+            400_000_000_000_000_103,
+            400_000_000_000_000_102,
+            400_000_000_000_000_101
+        ],
+        "hidden, not taken; the live one never joined"
+    );
+}
+
+#[test]
+fn a_role_that_no_longer_shows_a_channel_hides_its_rows() {
+    let mut state = inbox_where(|ready| {
+        not_the_owner(ready);
+        ready["guilds"][0]["channels"][1]["permission_overwrites"] =
+            general_denies("1024")["permission_overwrites"].clone();
+    });
+    create(&mut state, message(400_000_000_000_000_101, GENERAL));
+    state.note_mentions(&mut Vec::new());
+    assert_eq!(
+        listed(&state),
+        [400_000_000_000_000_101],
+        "the role is an admin"
+    );
+
+    let events = written(
+        &mut state,
+        "GUILD_ROLE_UPDATE",
+        json!({
+            "guild_id": G1.to_string(),
+            "role": {"id": ROLE.to_string(), "name": "crew", "permissions": "0", "position": 1,
+                     "color": 0, "hoist": false, "managed": false, "mentionable": true, "flags": 0}
+        }),
+    );
+
+    assert!(told(&events), "{events:?}");
+    assert!(listed(&state).is_empty());
+}
+
 fn mentions_changes(subscription: &crate::state::Subscription) -> usize {
     use futures_util::FutureExt;
 

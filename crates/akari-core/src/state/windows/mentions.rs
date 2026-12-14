@@ -19,7 +19,7 @@ const KEPT: usize = MENTIONS_PAGE as usize;
 pub struct MentionsPage {
     /// The newest first, each kept current like a window's copy; only those the official client
     /// draws a row for: of a channel the store has, and not behind the age gate unless Discord
-    /// says the user may see NSFW content.
+    /// says the user may see NSFW content; and only of channels the user may view.
     pub items: Vec<Arc<Message>>,
     /// Discord has more after `items`:
     /// [`Account::load_more_mentions`](crate::Account::load_more_mentions) asks.
