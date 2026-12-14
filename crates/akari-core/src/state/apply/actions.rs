@@ -249,6 +249,7 @@ impl State {
         self.message(channel, id)
             .or_else(|| self.windows.starter_of(channel, id))
             .or_else(|| self.windows.outbox_message(channel, id))
+            .or_else(|| self.windows.listed_mention(channel, id))
     }
 
     fn is_system_dm(&self, channel: &Channel) -> bool {

@@ -316,8 +316,8 @@ list itself is in [Pins](#pins).
 `MessageActions`: `reply`, `reply_pings`, `mention_toggle`, `edit`, `delete`, `pin`, `unpin`,
 `react`, `toggle_reaction`, `remove_reactions`, `mark_unread`, `copy_link`, `create_thread`
 and `view_thread`, all false for a message the store doesn't have. A message only the pins list
-has is asked about with its own IDs, and one the list has is pinned there whatever an older
-copy says. The rules are akari-core's
+or the recent mentions have is asked about with its own IDs, and one the pins list has is pinned
+there whatever an older copy says. The rules are akari-core's
 ([message-actions.md](../../docs/ui/message-actions.md)); a host asks when its bar or menu
 opens and decides nothing itself. No event of its own reports a change: the answer moves with
 the message, its channel, the user's roles, the end of a timeout and, for `reply`, the
@@ -592,9 +592,10 @@ than a page, or a new session began
   agreed for that server) shows only its text, without what goes under it (attachments, embeds,
   stickers, reactions), as the official client's inbox draws it; the host leaves them out, and
   `AgeGateChanged` says to look again.
-- The list takes live mentions only once a page was asked for. A row's reactions are read by its
-  IDs and its images by its record's keys, as a list's row's; `Store.message` finds a row the
-  list alone has.
+- The list takes live mentions only once a page was asked for. A row's reactions, actions, edit
+  and delete are read and changed by its IDs, also where only the list has the message (the
+  official client's inbox reacts there), and its images by its record's keys, as a list's row's;
+  `Store.message` finds a row the list alone has.
 
 ## The emoji picker
 

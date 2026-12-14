@@ -263,12 +263,44 @@ fn edits_reactions_and_deletes_reach_listed_messages() {
         Some("fixed".to_owned()),
         "a listed message is one the store has, for its images"
     );
+}
+
+// The official client's inbox draws a row's reactions as a channel's (module 713024 hands it to
+// 636922, whose 699352 leaves them interactive), also where no window has the message.
+#[test]
+fn a_row_only_the_list_has_is_reacted_to_and_acted_on() {
+    use crate::state::ReactionEmoji;
+    use crate::state::apply::reactions::OwnChange;
+
+    let mut state = inbox();
+    create(&mut state, message(400_000_000_000_000_101, GENERAL));
+    let (channel, row) = (id(GENERAL), id(400_000_000_000_000_101));
+    let now = state.now_millis();
+    let emoji = ReactionEmoji::unicode("👍");
+
+    let actions = state.message_actions(channel, row, now);
+    let mut reacted = Vec::new();
+    let wanted = state.want_reaction(channel, row, &emoji, OwnChange::React, now, &mut reacted);
+
     assert!(
-        state
-            .message(id(GENERAL), id(400_000_000_000_000_101))
-            .is_none(),
-        "though not one to act on"
+        actions.react && actions.toggle_reaction && actions.copy_link,
+        "{actions:?}"
     );
+    assert!(wanted.is_some_and(|wanted| wanted.changed));
+    assert!(told(&reacted.iter().map(describe).collect::<Vec<_>>()));
+    let reactions = state.mentions().items[0].reactions().to_vec();
+    assert_eq!((reactions.len(), reactions[0].me), (1, true));
+    let mut unreacted = Vec::new();
+    state.want_reaction(
+        channel,
+        row,
+        &emoji,
+        OwnChange::Unreact,
+        now,
+        &mut unreacted,
+    );
+    assert!(told(&unreacted.iter().map(describe).collect::<Vec<_>>()));
+    assert!(state.mentions().items[0].reactions().is_empty());
 }
 
 #[test]

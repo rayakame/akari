@@ -307,7 +307,10 @@ keeps `recentMentionFilterSettings` in its local storage, and sets it with
   or an app's message such a user ran.
 - **Copies:** edits, reactions and deletes reach the rows as they reach every copy of a message;
   a reply's row keeps the message it answers known, and a row's media that waits for its
-  explicit content scan is asked for ([cdn.md](cdn.md)). A row's reactions are read by its IDs.
+  explicit content scan is asked for ([cdn.md](cdn.md)). A row's reactions and actions are read
+  by its IDs, and reacting works on it as on any copy, also where only the list has the message:
+  the client's inbox draws its reactions live (module 713024 renders module 636922, whose 699352
+  leaves them interactive).
 - **Rows go** with the ✓, RECENT_MENTION_DELETE, MESSAGE_DELETE and MESSAGE_DELETE_BULK, the
   deletion of their channel or thread, leaving their guild, and a block or an ignore of their
   author (RELATIONSHIP_ADD, RELATIONSHIP_UPDATE). *Akari:* a guild's outage only hides its rows
