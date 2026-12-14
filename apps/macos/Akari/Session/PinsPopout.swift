@@ -569,11 +569,13 @@ extension View {
 // Links, spoilers and media open from the list, after Jump.
 struct PinnedPreview: NSViewRepresentable {
     let row: MessageListModel.Row
+    var highlightsMention = true
     var now: Date?
     @Environment(\.imageCache) private var images
 
     final class Coordinator {
         var row: MessageListModel.Row?
+        var highlightsMention: Bool?
         weak var images: ImageCache?
         // "Today at …" holds until the day changes.
         var day: Date?
@@ -591,13 +593,16 @@ struct PinnedPreview: NSViewRepresentable {
         let coordinator = context.coordinator
         let time = now ?? Date()
         let day = Calendar.current.startOfDay(for: time)
-        if coordinator.day == day, coordinator.row == row, coordinator.images === images {
+        if coordinator.day == day, coordinator.row == row,
+            coordinator.highlightsMention == highlightsMention, coordinator.images === images
+        {
             return
         }
         coordinator.row = row
+        coordinator.highlightsMention = highlightsMention
         coordinator.images = images
         coordinator.day = day
-        view.show(row, images: images, now: time)
+        view.show(row, images: images, highlightsMention: highlightsMention, now: time)
     }
 }
 

@@ -401,7 +401,7 @@ struct InboxCard: View {
         VStack(alignment: .leading, spacing: 0) {
             InboxChannelHeader(
                 header: row.header, jump: { jump(modifiers().contains(.shift)) }, check: check)
-            PinnedPreview(row: row.row)
+            PinnedPreview(row: row.row, highlightsMention: false)
                 .frame(width: previewWidth, height: preview)
                 .padding(.top, InboxLayout.messageMargin)
         }

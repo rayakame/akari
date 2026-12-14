@@ -43,7 +43,7 @@ struct MessagePreview: NSViewRepresentable {
     /// leaves out the space a list keeps before a group.
     static func configure(
         _ cell: MessageCell, with message: Message, reply: ReplyLine? = nil, authorName: String? = nil,
-        menu: Bool = true, spaced: Bool = true, now: Date
+        menu: Bool = true, spaced: Bool = true, highlightsMention: Bool = true, now: Date
     ) {
         cell.menuItems = { menu ? MessageMenu.copyText(message) : [] }
         let calendar = Calendar.current
@@ -60,7 +60,7 @@ struct MessagePreview: NSViewRepresentable {
                 let times = TimestampText(
                     locale: locale, timeZone: calendar.timeZone, calendar: calendar)
                 return (line, ReplyLineView.text(of: line, now: now, times: times))
-            }, replyJumps: false)
+            }, replyJumps: false, highlightsMention: highlightsMention)
     }
 
     // As the list shows them, nothing revealed.
@@ -157,14 +157,16 @@ final class MessagePreviewView: NSView, CursorAuthority {
     }
 
     /// A system message as the list's line, else the message without the space before a group.
-    func show(_ row: MessageListModel.Row, images: ImageCache?, now: Date) {
+    func show(
+        _ row: MessageListModel.Row, images: ImageCache?, highlightsMention: Bool = true, now: Date
+    ) {
         guard let notice = row.noticeParts else {
             noticeCell?.isHidden = true
             cell.isHidden = false
             cell.images = images
             MessagePreview.configure(
                 cell, with: row.shown, reply: row.reply, authorName: row.authorName, menu: false,
-                spaced: false, now: now)
+                spaced: false, highlightsMention: highlightsMention, now: now)
             return
         }
         cell.isHidden = true

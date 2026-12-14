@@ -508,6 +508,32 @@ final class InboxPopoutTests {
         #expect(InboxFilterButton.items(inbox).map(\.title) == ["Include @everyone mentions", "Include @role mentions"])
         close(session)
     }
+
+    // Discord's inbox cards render through MessagePreview (module 636922) without the list's
+    // yellow mention bar and background tint.
+    @Test
+    func inboxCardsSitOnTheCardSurfaceWithoutTheListsMentionBar() throws {
+        var mentioned = FakeBrowserStore.pinned(0).message.unpinned
+        mentioned.mentionsMe = true
+        let messageRow = MessageListModel.Row(
+            id: mentioned.id, message: mentioned,
+            noticeContext: Message.NoticeContext(currentUserId: FakeBrowserStore.me))
+        let header = InboxModel.Header(
+            channelId: FakeBrowserStore.parent, guildId: FakeBrowserStore.guild, kind: .guildText,
+            name: "new", place: "Akari Lab", icon: .server(name: "Akari Lab", icon: nil))
+        let inboxRow = InboxModel.Row(row: messageRow, header: header, hidesAccessories: false)
+        let previewHeight = PinsLayout.previewHeight(messageRow, width: InboxLayout.previewWidth(for: InboxLayout.cardWidth))
+        let size = NSSize(width: InboxLayout.cardWidth, height: InboxLayout.cardHeight(preview: previewHeight))
+
+        let image = try Rendered(
+            InboxCard(row: inboxRow, jump: { _ in }, check: {}).ignoresSafeArea(),
+            size: size)
+        let cardSurface = try #require(try Rendered.token(Palette.surfaceHigher))
+        let y = 1 + InboxLayout.channelTop + InboxLayout.channelRow + InboxLayout.messageMargin + 10
+
+        #expect(same(image.color(2, y), cardSurface), "no mention bar at the preview's left edge")
+        #expect(same(image.color(10, y), cardSurface), "no mention tint behind the preview")
+    }
 }
 
 // The title bar's button and the popout in windows of their own over the session's, as the pins
