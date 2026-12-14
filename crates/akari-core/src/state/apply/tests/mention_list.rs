@@ -939,6 +939,51 @@ fn rows_of_channels_the_store_doesnt_have_are_left_out() {
     );
 }
 
+fn nsfw_general(ready: &mut Value) {
+    ready["guilds"][0]["channels"][1]["nsfw"] = true.into();
+}
+
+fn restricted_server(ready: &mut Value) {
+    ready["guilds"][0]["properties"]["owner_configured_content_level"] = 3.into();
+}
+
+// Module 713024 draws no row where module 874850's `$v` holds: an age-restricted channel (a
+// thread by its parent) or server, while Discord hasn't said the user may see NSFW content.
+#[test]
+fn rows_behind_the_age_gate_show_only_to_a_user_allowed_nsfw() {
+    for restrict in [nsfw_general, restricted_server] {
+        for (allowed, shown) in [
+            (json!(true), true),
+            (json!(false), false),
+            (Value::Null, false),
+        ] {
+            let mut state = ready_where(|ready| {
+                ready["user"]["nsfw_allowed"] = allowed.clone();
+                restrict(ready);
+            });
+            load(
+                &mut state,
+                MentionsLoad::First,
+                &[message(400_000_000_000_000_101, GENERAL)],
+            );
+            create(&mut state, message(400_000_000_000_000_102, THREAD));
+            create(&mut state, dm_message(400_000_000_000_000_103, GROUP));
+
+            let expected: &[u64] = if shown {
+                &[
+                    400_000_000_000_000_103,
+                    400_000_000_000_000_102,
+                    400_000_000_000_000_101,
+                ]
+            } else {
+                &[400_000_000_000_000_103]
+            };
+            assert_eq!(listed(&state), expected, "nsfw_allowed {allowed}");
+            assert_eq!(state.windows.mention_messages().count(), 3, "kept, hidden");
+        }
+    }
+}
+
 #[test]
 fn changes_while_a_page_loads_reach_its_rows() {
     let mut state = ready_state();

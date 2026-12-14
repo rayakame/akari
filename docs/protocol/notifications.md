@@ -312,9 +312,15 @@ keeps `recentMentionFilterSettings` in its local storage, and sets it with
   deletion of their channel or thread, leaving their guild, and a block or an ignore of their
   author (RELATIONSHIP_ADD, RELATIONSHIP_UPDATE). *Akari:* a guild's outage only hides its rows
   until it is back; the client drops them.
-- **Only channels the store has:** the client draws no row for a channel it doesn't know; Akari
-  keeps such a row hidden, so it shows once the channel is known, and the next page still goes
-  on from it.
+- **Only rows the client draws:** the client draws no row for a channel it doesn't know, nor for
+  an age-restricted channel (a thread by its parent) or one of an age-restricted server while the
+  user's `nsfw_allowed` isn't true (module 874850's `$v`). Akari keeps such a row hidden, so it
+  shows once the channel is known or the user may see it, and the next page still goes on from
+  it. A row it draws behind the age gate the user hasn't agreed to for that server shows only its
+  text, without its attachments, embeds, stickers and reactions (`hideAccessories`), which the
+  host decides by `Store::age_gate`. *Akari:* the client
+  also hides every age-restricted row from a user it hasn't verified or inferred to be an adult
+  (module 323073's `Jm`, by `ageVerificationStatus`), which Akari doesn't keep.
 - **A new filter:** narrowing it (@everyone or roles off, a server named or changed) takes out
   the rows it refuses; widening keeps them (*Akari:* the client empties the list). Either way
   the list reads `NotLoaded` until the next first page, and a page on its way is dropped.

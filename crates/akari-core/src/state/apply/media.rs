@@ -6,7 +6,7 @@ use crate::model::{ChannelId, ChannelType, GuildId, MessageId, UserId};
 use crate::state::embeds::{self, ShownEmbed};
 use crate::state::events::StoreEvent;
 use crate::state::media::{self, AgeGate, Covered, MediaCover, Scan, ShownAttachment};
-use crate::state::types::{Message, StarterMessage};
+use crate::state::types::{Channel, Message, StarterMessage};
 
 const HIDE_MEDIA_DOWNLOAD_OPTIONS: u64 = 1 << 15;
 
@@ -71,6 +71,17 @@ impl State {
         let Some(guild) = channel.guild_id else {
             return AgeGate::Open;
         };
+        let (restricted, server) = self.age_restricted(channel);
+        media::age_gate(
+            restricted,
+            server,
+            self.nsfw_allowed(),
+            self.entities.settings.age_agreements.contains(&guild),
+        )
+    }
+
+    // Whether the channel and whether its server are age-restricted (module 874850's `Gc`).
+    pub(super) fn age_restricted(&self, channel: &Channel) -> (bool, bool) {
         // Threads and forum posts are as their parent (the client's ChannelStore, 734057).
         let restricted = channel.nsfw
             || channel
@@ -78,17 +89,11 @@ impl State {
                 .filter(|_| channel.thread.is_some())
                 .and_then(|parent| self.entities.channels.get(&parent))
                 .is_some_and(|parent| parent.nsfw);
-        let server = self
-            .entities
-            .guilds
-            .get(&guild)
+        let server = channel
+            .guild_id
+            .and_then(|guild| self.entities.guilds.get(&guild))
             .is_some_and(|guild| guild.age_restricted);
-        media::age_gate(
-            restricted,
-            server,
-            self.nsfw_allowed(),
-            self.entities.settings.age_agreements.contains(&guild),
-        )
+        (restricted, server)
     }
 
     // Module 207133 reads the flag for a forum post (a forum or media channel's thread) from its
@@ -348,7 +353,7 @@ impl State {
         }
     }
 
-    fn nsfw_allowed(&self) -> Option<bool> {
+    pub(super) fn nsfw_allowed(&self) -> Option<bool> {
         self.entities
             .current_user
             .as_ref()

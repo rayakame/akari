@@ -1969,7 +1969,7 @@ impl Store {
     /// The user's recent mentions, the newest first, as the inbox lists them: pages from
     /// [`Account::load_mentions`](crate::Account::load_mentions), and live mentions under the
     /// list's filter once one was asked for. Read it again on `MentionsChanged`. A message's
-    /// reactions are read by its own IDs.
+    /// reactions are read by its own IDs; where [`Store::age_gate`] asks, only its text shows.
     pub fn mentions(&self) -> MentionsPage {
         self.read(|inner| inner.state.mentions())
     }

@@ -667,7 +667,8 @@ impl Store {
     }
 
     /// The user's recent mentions, the newest first, as the inbox lists them; read again on
-    /// `MentionsChanged`. A row's reactions are read by its own IDs, as a list's are.
+    /// `MentionsChanged`. A row's reactions are read by its own IDs, as a list's are; while
+    /// `age_gate` of its channel is `Ask`, only its text shows.
     pub fn mentions(&self) -> MentionsPage {
         let page = self.core.mentions();
         let mut misses = 0;

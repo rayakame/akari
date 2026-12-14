@@ -563,7 +563,8 @@ way), a new session or a pin the list couldn't place left it `NotLoaded`, or the
 ## Recent mentions
 
 `Store.mentions()` is the inbox's list as loaded: a `MentionsPage` with `items` (each a `Message`
-record, formatted like a list's, the newest first, only of channels the store has), `has_more`,
+record, formatted like a list's, the newest first, only of channels the store has and none behind
+the age gate unless the user may see NSFW content), `has_more`,
 `state` (a `MentionsState`: `NotLoaded`, `Loading`, `Loaded` or `Failed`, as the pins list's, so
 `Failed` without items isn't an empty list) and the `filter` it was asked or kept with.
 `MentionsChanged` (no IDs: there is one list) says to read it again: a page began, came or failed,
@@ -585,6 +586,10 @@ the filter changed, the inbox closed with more than a page, or a new session beg
   at once, widening keeps them.
 - `set_inbox_open(open)` when the inbox opens and closes: closed, the list keeps its newest 25
   rows and says `has_more`, and live mentions keep it there.
+- A row whose channel `age_gate(channel_id)` reads `Ask` (the user may see NSFW content but hasn't
+  agreed for that server) shows only its text, without what goes under it (attachments, embeds,
+  stickers, reactions), as the official client's inbox draws it; the host leaves them out, and
+  `AgeGateChanged` says to look again.
 - The list takes live mentions only once a page was asked for. A row's reactions are read by its
   IDs and its images by its record's keys, as a list's row's; `Store.message` finds a row the
   list alone has.
