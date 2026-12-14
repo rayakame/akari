@@ -112,8 +112,8 @@ public enum NotificationText {
         return content.substring(with: NSRange(location: start, length: end - start))
     }
 
-    // As the client's `az` (module 551639): first-strong isolates around a name.
+    // As the client's `az` (module 551639): first-strong isolates around a non-empty name.
     private static func isolated(_ text: String) -> String {
-        "\u{2068}\(text)\u{2069}"
+        text.isEmpty ? "" : "\u{2068}\(text)\u{2069}"
     }
 }

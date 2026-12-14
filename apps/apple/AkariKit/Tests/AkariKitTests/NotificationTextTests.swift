@@ -73,6 +73,18 @@ struct NotificationTextTests {
         #expect(NotificationText.flatten(content, times: times) == "<spoiler>")
     }
 
+    // Module 551639 leaves an empty string bare instead of emitting an empty isolate pair.
+    @Test
+    func anEmptyChannelNameLeavesOutItsIsolates() {
+        let content = spanned([
+            .text("in "),
+            .span("<#9>", .channel(id: id(9), name: .known(name: ""), kind: .groupDm)),
+            .text("!"),
+        ])
+
+        #expect(NotificationText.flatten(content, times: times) == "in !")
+    }
+
     @Test
     func bodiesUseTheClientsWords() {
         #expect(body(.forwarded) == "Forwarded a message")
