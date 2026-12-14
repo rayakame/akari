@@ -455,12 +455,7 @@ struct PinnedCard: View {
                     unpins: unpins, busy: busy, hoveredLook: hoveredLook,
                     jump: jump, unpin: unpin)
             }
-            .background(Color(nsColor: Palette.surfaceHigher))
-            .clipShape(RoundedRectangle(cornerRadius: PinsLayout.cardRadius))
-            .overlay {
-                RoundedRectangle(cornerRadius: PinsLayout.cardRadius)
-                    .strokeBorder(Color(nsColor: Palette.borderSubtle), lineWidth: 1)
-            }
+            .cardChrome()
             .accessibilityElement(children: .contain)
             .accessibilityAction(named: PinsModel.jump) { jump(false) }
             .accessibilityActions {
@@ -501,7 +496,7 @@ private struct PinnedCardHover: View {
             }
             .background(Color(nsColor: Palette.surfaceHigh), in: RoundedRectangle(cornerRadius: 8))
             if unpins {
-                UnpinButton(busy: busy) {
+                CardIconButton(symbol: "xmark", label: PinsModel.unpin, busy: busy) {
                     unpin(modifiers().contains(.shift))
                 }
                 .background(Color(nsColor: Palette.surfaceHigh), in: RoundedRectangle(cornerRadius: 8))
@@ -510,8 +505,11 @@ private struct PinnedCardHover: View {
     }
 }
 
-struct UnpinButton: View {
-    let busy: Bool
+// A card's small secondary button, 32 square, over the card's backing.
+struct CardIconButton: View {
+    let symbol: String
+    let label: String
+    var busy = false
     let action: () -> Void
     @State private var hovered = false
 
@@ -521,7 +519,7 @@ struct UnpinButton: View {
                 if busy {
                     ProgressView().controlSize(.small)
                 } else {
-                    Image(systemName: "xmark")
+                    Image(systemName: symbol)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color(nsColor: Palette.textStrong))
                 }
@@ -539,8 +537,20 @@ struct UnpinButton: View {
         .disabled(busy)
         .onHover { hovered = $0 }
         .background(CursorArea(busy ? .arrow : .pointingHand))
-        .help(PinsModel.unpin)
-        .accessibilityLabel(PinsModel.unpin)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
+extension View {
+    /// A pinned message's or a recent mention's card: its surface, border and corners.
+    func cardChrome() -> some View {
+        background(Color(nsColor: Palette.surfaceHigher))
+            .clipShape(RoundedRectangle(cornerRadius: PinsLayout.cardRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: PinsLayout.cardRadius)
+                    .strokeBorder(Color(nsColor: Palette.borderSubtle), lineWidth: 1)
+            }
     }
 }
 

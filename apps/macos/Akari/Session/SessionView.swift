@@ -15,11 +15,14 @@ struct SessionView<MessageArea: View>: View {
     @ViewBuilder let messageArea: (MessageListModel, ChannelName) -> MessageArea
     @State private var sidebarWidth = SidebarWidth.stored(in: .standard)
     @State private var pinHeights = PinHeightCache()
+    @State private var inboxHeights = PinHeightCache()
     @Environment(\.refusalSound) private var refusalSound
 
     var body: some View {
         VStack(spacing: 0) {
-            TitleBar(title: windowTitle)
+            TitleBar(
+                title: windowTitle,
+                inbox: InboxButton(selected: session.inbox != nil, toggle: session.toggleInbox))
             ConnectionBar(notice: session.notice, reconnect: reconnect)
             // The login screen shows the logout warning; only this one belongs to a session.
             if warning == .tokenNotSaved, let warning {
@@ -67,6 +70,23 @@ struct SessionView<MessageArea: View>: View {
                     )
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .id(ObjectIdentifier(pins))
+                }
+            }
+        }
+        .overlayPreferenceValue(InboxButtonBounds.self) { anchor in
+            GeometryReader { proxy in
+                if let inbox = session.inbox, let anchor {
+                    let frame = InboxLayout.frame(
+                        of: inbox, button: proxy[anchor], area: proxy.size, heights: inboxHeights)
+                    ChildWindowsHost(
+                        content: AnyView(
+                            InboxPanel(inbox: inbox, size: frame.size, heights: inboxHeights)
+                                .imageEnvironment(session)),
+                        frame: frame, browser: true, label: InboxModel.title,
+                        restoresFocus: true, onClose: session.closeInbox, refocus: session.refocusChannel
+                    )
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .id(ObjectIdentifier(inbox))
                 }
             }
         }
@@ -150,6 +170,7 @@ struct SessionView<MessageArea: View>: View {
         // Akari's stand-in for the official client's shake when Discord refuses a reaction.
         .onChange(of: session.refusedReactions) { refusalSound() }
         .onChange(of: session.pins.map(ObjectIdentifier.init)) { _, _ in pinHeights.clear() }
+        .onChange(of: session.inbox.map(ObjectIdentifier.init)) { _, _ in inboxHeights.clear() }
     }
 
     private func ask(

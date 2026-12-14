@@ -132,6 +132,13 @@ nonisolated enum TypeScale {
     static let protip = TextStyle(14, .semibold, line: 18)
     static let protipText = TextStyle(14, line: 18)
     static let emptyText = TextStyle(16, line: 20)
+    // The inbox: Discord's body-sm tab, body-md channel, body-xs place and tip, heading-xl title.
+    static let inboxTab = TextStyle(14, .semibold, line: 20)
+    static let inboxChannel = TextStyle(16, .semibold, line: 20)
+    static let inboxPlace = TextStyle(12, line: 16)
+    static let inboxEmptyTitle = TextStyle(24, .semibold, line: 32)
+    static let inboxProtip = TextStyle(14, .medium, line: 16)
+    static let inboxTip = TextStyle(12, line: 16)
     // The New Thread form: text-md/medium titles and labels, text-md fields, text-xs notes,
     // text-sm/medium for the starter's error and the small button.
     static let formTitle = TextStyle(16, .medium, line: 20)
