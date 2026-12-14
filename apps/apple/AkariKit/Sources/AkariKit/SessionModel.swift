@@ -57,7 +57,13 @@ public final class SessionModel {
     let appBadge: AppBadgeModel
     /// Collapsed categories, Akari's own: Discord's clients don't sync them.
     public let collapsed: CollapsedCategories
-    public private(set) var place: Place = .home
+    public private(set) var place: Place = .home {
+        didSet {
+            if place != oldValue {
+                inbox?.placeChanged(to: placeGuild)
+            }
+        }
+    }
     /// The open guild's channels; `nil` at home.
     public private(set) var channels: ChannelListModel? {
         didSet { channels?.setOpen(openChannelId) }
@@ -144,6 +150,15 @@ public final class SessionModel {
     }
     /// The dot on the header's pins button: the channel has pins the user hasn't seen.
     public private(set) var pinsUnread = false
+    /// The open inbox, under the title bar's Inbox button. Opening the pins popout or the
+    /// Threads browser closes it.
+    public private(set) var inbox: InboxModel? {
+        didSet {
+            if oldValue !== inbox {
+                oldValue?.close()
+            }
+        }
+    }
     /// The channel list's "More Active Threads" popout's threads, following the store while
     /// `peek(at:)` names a channel; empty otherwise.
     public private(set) var peekedThreads: [ThreadPeek] = []
@@ -967,6 +982,7 @@ public final class SessionModel {
         }
         engage()
         pins = nil
+        inbox = nil
         threadBrowser = ThreadBrowserModel(
             parentId: parent, presentation: presentation, userId: userId, store: store,
             account: account)
@@ -1014,6 +1030,7 @@ public final class SessionModel {
         }
         engage()
         threadBrowser = nil
+        inbox = nil
         pins = PinsModel(
             channelId: channel, store: store, account: account,
             jump: { [weak self] message, shift in
@@ -1041,6 +1058,37 @@ public final class SessionModel {
 
     public func closePins() {
         pins = nil
+    }
+
+    /// The title bar's Inbox button and ⌘I: opens the inbox (closing the pins popout and the
+    /// Threads popout) or closes it; nothing while `showsModal`, as in the official client.
+    public func toggleInbox() {
+        guard !showsModal else {
+            return
+        }
+        if inbox != nil {
+            closeInbox()
+            return
+        }
+        engage()
+        closePins()
+        threadBrowser = nil
+        inbox = InboxModel(
+            guildId: placeGuild, store: store, account: account, memory: memory,
+            jump: { [weak self] message, channel, shift in
+                if !shift {
+                    self?.closeInbox()
+                }
+                self?.jump(to: message, in: channel)
+            })
+    }
+
+    public func closeInbox() {
+        inbox = nil
+    }
+
+    private var placeGuild: GuildId? {
+        if case .guild(let guild) = place { guild } else { nil }
     }
 
     private func rereadPinsDot() {
@@ -1479,6 +1527,7 @@ public final class SessionModel {
         ended = true
         reactors = nil
         pins?.retire()
+        inbox?.retire()
         updateReading()
         tellOpenChannels()
         account.close()
@@ -1648,6 +1697,7 @@ public final class SessionModel {
             closePins()
         }
         pins?.apply(batch)
+        inbox?.apply(batch)
         if let open = pinsChannel,
             batch.everythingChanged || batch.pinsUnreadChanged.contains(open)
                 || !batch.guildSettingsChanged.isEmpty
@@ -2100,6 +2150,7 @@ public final class SessionModel {
         ended = true
         reactors = nil
         pins?.retire()
+        inbox?.retire()
         connection = .closed(error: error)
         updateReading()
         onClosed(error)
