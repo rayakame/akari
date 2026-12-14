@@ -96,7 +96,8 @@ without one (module 534765); Akari's store rarely has the owner, so a post that 
 to 30 s for its first message (the message with the post's ID), whose author names it, and is
 judged again then, so Do Not Disturb, quiet mode, focus or a mute that came meanwhile holds it
 back. No first message in that time, no notification. A first message by a SPAMMER-flagged author shows none.
-A new session forgets the waiting posts.
+What clears a channel's notifications ends the post's wait too: an ack of the post from any
+session, the post opened, focus regained with it open. A new session forgets the waiting posts.
 
 *Akari:* a first message sent with @silent (`SUPPRESS_NOTIFICATIONS`) shows none either. The
 client notifies the post at THREAD_CREATE, whatever its first message says; Akari names the post

@@ -186,6 +186,7 @@ impl Notifications {
         if let Some(replay) = &mut self.replay {
             replay.remove(&channel);
         }
+        self.posts.remove(&channel);
         if self.channels.remove(&channel).is_some() {
             events.push(StoreEvent::NotificationsCleared {
                 channel_id: channel,

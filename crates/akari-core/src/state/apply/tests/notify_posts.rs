@@ -248,6 +248,45 @@ fn a_waiting_post_is_judged_again_when_its_first_message_comes() {
     assert_eq!(after(&|_| {}), [added(POST, POST)]);
 }
 
+#[test]
+fn a_waiting_post_read_opened_or_focused_shows_nothing() {
+    let post = Snowflake::new(POST);
+    let after = |before: &dyn Fn(&mut State), change: &dyn Fn(&mut State)| {
+        let mut state = forum_state(|_| {});
+        before(&mut state);
+        apply(&mut state, "THREAD_CREATE", new_post(MIRA));
+        change(&mut state);
+        notified(&mut state, "MESSAGE_CREATE", first_message())
+    };
+    let in_the_background = |state: &mut State| {
+        state.set_focused(false, &mut Vec::new());
+        state.set_open(&[post], &mut Vec::new());
+    };
+
+    assert!(
+        after(&|_| {}, &|state| {
+            apply(state, "MESSAGE_ACK", ack(POST, POST));
+        })
+        .is_empty(),
+        "acked in any session"
+    );
+    assert!(
+        after(&|_| {}, &|state| state.set_open(&[post], &mut Vec::new())).is_empty(),
+        "opened"
+    );
+    assert!(
+        after(&in_the_background, &|state| state
+            .set_focused(true, &mut Vec::new()))
+        .is_empty(),
+        "focused with the post open"
+    );
+    assert_eq!(
+        after(&in_the_background, &|_| {}),
+        [added(POST, POST)],
+        "open while the window is in the background"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_post_whose_first_message_never_comes_shows_nothing() {
     let mut late = forum_state(|_| {});
