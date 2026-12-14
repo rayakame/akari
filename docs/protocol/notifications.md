@@ -157,11 +157,13 @@ client writes them:
 - text and line breaks as written: bold, italics, quotes, headings, lists, links, @everyone,
   @here, slash commands and backslashes stay literal;
 - code (inline and blocks) with its backticks, in isolates;
-- a user as "@" and their name, in isolates; one the store doesn't know as written;
+- a user as "@" and their name, in isolates; one the store doesn't know as written, in isolates
+  too;
 - a role as "@" and its name, a channel as `#name` (`#"name"` for threads, voice channels and
-  categories), both in isolates; unknown ones as written; a channel the user can't view by its
-  name too, as the client doesn't ask, and one Discord sent obfuscated (`OBFUSCATED`, 1 << 17)
-  as "No Access" (`/YzI63`, module 47167);
+  categories, "@name" for a DM, a group DM's name bare), both in isolates; unknown ones as
+  written, in isolates too; a channel the user can't view by its name too, as the client doesn't
+  ask, and one Discord sent obfuscated (`OBFUSCATED`, 1 << 17) as "No Access" (`/YzI63`, module
+  47167);
 - a custom emoji as `:name:`; a timestamp formatted, style `f` when it has none;
 - `<id:…>` with its name only (a linked role's ID goes);
 - each spoiler, whatever is inside, as "<spoiler>" (`F+x38C` lowercased).

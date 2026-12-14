@@ -87,10 +87,11 @@ client writes them:
 - `Code` as the span's own `start..end`, which keeps the backticks (the kind's range is the code
   alone), in isolates (U+2068 … U+2069);
 - `User` as "@" and the `Known` name, `Role` as "@" and its name, `Channel` as `#name` (`#"name"`
-  for threads, voice channels and categories, with `\` and `"` escaped), each in isolates; one
-  whose name isn't `Known` as its source, but a `Channel` of `NoAccess` as "No Access"
-  (`/YzI63`), in isolates. Here a channel the user can't view is `Known` as the client names it;
-  only one Discord sent obfuscated is `NoAccess`;
+  for threads, voice channels and categories, with `\` and `"` escaped; "@name" for a DM, a group
+  DM's name bare); one whose name isn't `Known` as its source, but a `Channel` of `NoAccess` as
+  "No Access" (`/YzI63`); each in isolates, known or not, as the client wraps every mention. Here
+  a channel the user can't view is `Known` as the client names it; only one Discord sent
+  obfuscated is `NoAccess`;
 - `Emoji` as `:name:`, `Timestamp` formatted (`LongDateShortTime` when the source has no style),
   `Navigation` as `<id:name>` read from the source (a linked role's ID left out);
 - the spans of one spoiler as one "<spoiler>".
