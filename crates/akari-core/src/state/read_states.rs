@@ -272,7 +272,9 @@ impl ReadStates {
                 acked: Some(Snowflake::new(position)),
                 mentions,
                 estimated: false,
-                low_importance: known.is_some_and(|state| state.low_importance),
+                low_importance: ack.manual
+                    && mentions > 0
+                    && known.is_some_and(|state| state.low_importance),
             },
         )
     }

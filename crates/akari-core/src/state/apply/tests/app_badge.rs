@@ -354,3 +354,28 @@ fn the_users_own_poll_result_counts_on_the_channel_and_app_badge() {
     assert_eq!(state.channel_badge(Snowflake::new(GROUP)).mentions, 1);
     assert_eq!(app_badge(&state), (2, false));
 }
+
+#[test]
+fn reading_a_low_importance_channel_lets_a_later_marked_unread_mention_reach_the_dock() {
+    let mut state = ready_where(|ready| ready["read_state"]["entries"][0]["flags"] = 5.into());
+    assert_eq!(app_badge(&state), (0, true), "low importance from READY");
+
+    apply(
+        &mut state,
+        "MESSAGE_ACK",
+        ack(GENERAL, 400_000_000_000_000_003),
+    );
+    assert_eq!(app_badge(&state), (0, false), "read");
+
+    let mut marked = ack(GENERAL, 400_000_000_000_000_002);
+    marked["manual"] = true.into();
+    marked["mention_count"] = 1.into();
+    apply(&mut state, "MESSAGE_ACK", marked);
+
+    assert_eq!(rail(&state), 1);
+    assert_eq!(
+        app_badge(&state),
+        (1, false),
+        "a read ended the low-importance flag"
+    );
+}
