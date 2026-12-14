@@ -116,6 +116,28 @@ fn titles_name_the_channel_and_category_the_thread_and_parent_the_group_or_nobod
     );
 }
 
+#[test]
+fn an_obfuscated_category_or_channel_reads_no_access_in_the_title() {
+    let mira = iso("Mira");
+    let hidden_category = ready_where(|ready| {
+        ready["guilds"][0]["channels"][0]["name"] = "".into();
+        ready["guilds"][0]["channels"][0]["flags"] = (1u64 << 17).into();
+    });
+    assert_eq!(
+        title(&hidden_category, &plain(400_000_000_000_000_212, GENERAL)),
+        format!("{mira} ({}, {})", iso("#general"), iso("No Access"))
+    );
+
+    let hidden_channel = ready_where(|ready| {
+        ready["guilds"][0]["channels"][1]["name"] = "".into();
+        ready["guilds"][0]["channels"][1]["flags"] = (1u64 << 17).into();
+    });
+    assert_eq!(
+        title(&hidden_channel, &plain(400_000_000_000_000_213, GENERAL)),
+        format!("{mira} ({}, {})", iso("No Access"), iso("Text Channels"))
+    );
+}
+
 fn dm_plain(id: u64, channel: u64) -> Value {
     let mut message = dm_message(id, channel);
     message["mentions"] = json!([]);

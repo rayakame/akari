@@ -111,12 +111,12 @@ impl State {
         if !self.post_notifies(post, Timestamp::from_unix_millis(now_millis)) {
             return;
         }
-        let forum_name = forum.name.as_deref().unwrap_or_default();
+        let forum_name = self.channel_name(forum, false);
         let waiting = PendingPost {
             asked_at: now_millis,
             guild: guild.id,
             title: format!("{} (#{forum_name})", guild.name).into(),
-            post_name: post.name.clone().unwrap_or_default(),
+            post_name: self.channel_name(post, false).into(),
         };
         self.notifications
             .wait_for_post(post.id, waiting, now_millis);
@@ -312,6 +312,9 @@ impl State {
 
     // The official client's `m1` (module 47167), with `#` and quotes where `prefixed`.
     fn channel_name(&self, channel: &Channel, prefixed: bool) -> String {
+        if channel.is_obfuscated() {
+            return "No Access".to_owned();
+        }
         let name = channel.name.as_deref().unwrap_or_default();
         match channel.kind {
             ChannelType::GroupDm if name.is_empty() => channel
