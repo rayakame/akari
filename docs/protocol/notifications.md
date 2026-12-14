@@ -247,7 +247,8 @@ request that is neither.
 telling the account whether the window has focus (not unless `--focused`, so Identify already
 says "unfocused") and which channels are open (`--open`, once each for a channel and the thread
 beside it). It prints the status and quiet mode at READY, the Dock badge at start and on every
-change, and until Ctrl+C a line per notification and per cleared channel:
+change, and until Ctrl+C (which also ends it while it connects) a line per notification and per
+cleared channel:
 
 ```text
 status: online, quiet mode: off

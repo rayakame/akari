@@ -3,12 +3,12 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use akari_core::DiscordClient;
 use akari_core::gateway::PresenceStatus;
 use akari_core::model::{ChannelId, ChannelType, GuildId, MessageType, RoleId, Snowflake, UserId};
 use akari_core::state::{
     AppBadge, ConnectionState, Message, NotificationBody, NotificationRecord, Store, StoreEvent,
 };
+use akari_core::{Account, DiscordClient};
 use akari_markdown::{Inline, InlineKind};
 use clap::Args;
 use tokio::signal::unix::{SignalKind, signal};
@@ -41,7 +41,10 @@ pub async fn run<S: Accounts>(
             return ExitCode::FAILURE;
         }
     };
-    let session = match open(client, store, &args).await {
+    let connecting = async {
+        interrupts.recv().await;
+    };
+    let session = match open(client, store, &args, connecting).await {
         Ok(session) => session,
         Err(code) => return code,
     };
@@ -58,13 +61,14 @@ async fn open<S: Accounts>(
     client: &DiscordClient,
     store: &Arc<S>,
     args: &NotificationsArgs,
+    stop: impl Future<Output = ()>,
 ) -> Result<Session, ExitCode> {
-    session::open_with(client, store, |account| {
+    let prepare = |account: &Account| {
         account.set_window_focused(args.focused);
         let open: Vec<ChannelId> = args.open.iter().map(|&id| Snowflake::new(id)).collect();
         account.set_open_channels(&open);
-    })
-    .await
+    };
+    session::open_with(client, store, prepare, stop).await
 }
 
 async fn watch(
@@ -583,7 +587,14 @@ mod tests {
         args: NotificationsArgs,
         last: &str,
     ) -> Vec<String> {
-        let Ok(session) = open(&client, &Arc::new(OneAccount), &args).await else {
+        let Ok(session) = open(
+            &client,
+            &Arc::new(OneAccount),
+            &args,
+            std::future::pending(),
+        )
+        .await
+        else {
             panic!("the session didn't open");
         };
         let output = Output::default();
@@ -706,6 +717,41 @@ mod tests {
 
         assert_eq!(closed, ExitCode::FAILURE);
         assert_eq!(ended, ExitCode::SUCCESS);
+    }
+
+    #[tokio::test]
+    async fn ctrl_c_ends_the_command_before_the_session_opens() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        // Takes every connection and never answers.
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        let client = crate::tests::client(
+            "http://127.0.0.1:9",
+            Some(format!("ws://{address}/")),
+            Arc::new(OneAccount),
+        );
+        let args = NotificationsArgs {
+            focused: false,
+            open: Vec::new(),
+        };
+        let ctrl_c = sleep(Duration::from_millis(50));
+
+        let opened = timeout(
+            Duration::from_secs(5),
+            open(&client, &Arc::new(OneAccount), &args, ctrl_c),
+        )
+        .await;
+
+        match opened {
+            Ok(Err(code)) => assert_eq!(code, ExitCode::SUCCESS),
+            Ok(Ok(_)) => panic!("a session opened"),
+            Err(_) => panic!("Ctrl+C didn't end the wait for the session"),
+        }
     }
 
     // A gateway that ends the session with Discord's "authentication failed", after READY or
