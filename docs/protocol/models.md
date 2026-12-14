@@ -234,7 +234,9 @@ Sources: [message object](https://docs.discord.food/resources/message#message-st
   answers: a blocked or ignored one silences the message as its author would
   ([notifications.md](notifications.md#when-a-message-notifies)). It is `None` when it doesn't
   parse.
-- Not modeled: `message_snapshots`, `components`, `poll`, `activity`, `resolved`, `stickers`,
+- `poll` keeps only `question.text`, which a notification's body names
+  ([notifications.md](notifications.md#title-and-body)). It is `None` when it doesn't parse.
+- Not modeled: `message_snapshots`, `components`, `activity`, `resolved`, `stickers`,
   `mention_channels`, `potions`, `shared_client_theme`.
 
 ## Open points
