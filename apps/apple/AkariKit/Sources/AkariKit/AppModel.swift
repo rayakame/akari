@@ -34,6 +34,9 @@ public final class AppModel {
     public private(set) var logoutError: TokenStoreError?
     /// Brings the main window forward; the host sets it.
     @ObservationIgnored public var bringForward: @MainActor () -> Void = {}
+    /// What the main window's focus is right now; a starting or reconnecting session tells the
+    /// core before Identify.
+    @ObservationIgnored public var windowFocus: (@MainActor () -> (active: Bool, key: Bool))?
 
     @ObservationIgnored private let client: DiscordClient
     @ObservationIgnored private let memory: AccountMemory
@@ -252,6 +255,10 @@ public final class AppModel {
             self?.closed(userId, error)
         }
         screen = .session(session)
+        if let focus = windowFocus?() {
+            session.setAppActive(focus.active)
+            session.setWindowKey(focus.key)
+        }
         let clicked = clickedWhileStarting
         clickedWhileStarting = nil
         if let clicked, clicked.account == userId {

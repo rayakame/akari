@@ -40,4 +40,28 @@ final class WindowFocusTests {
         #expect(account.focusCalls.current == [true])
         session.close()
     }
+
+    // Starting a restored session or reconnecting tells the core the window's focus before Identify.
+    @Test
+    func openingOrReconnectingASessionTellsTheCoreTheWindowsFocusBeforeConnect() async throws {
+        let client = FakeClient()
+        let memory = AccountMemory(defaults: MemoryDefaults())
+        memory.lastAccount = id(42)
+        client.tokens.withLock { $0[id(42)] = "stored.token" }
+        let app = AppModel(client: client, memory: memory)
+        app.windowFocus = { (active: true, key: true) }
+
+        await app.start()
+        let first = try #require(client.accounts.current.first)
+        #expect(first.focusBeforeConnect.current == [true])
+
+        first.fakeStore.subscription.send(.connection(state: .closed(error: .Stopped)))
+        await first.fakeStore.subscription.batches.pulled(2)
+        app.reconnect()
+
+        let second = try #require(client.accounts.current.last)
+        #expect(second !== first)
+        #expect(second.focusBeforeConnect.current == [true])
+        try #require(app.screen.session).close()
+    }
 }

@@ -35,6 +35,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         quit = { limit in await app.prepareToQuit(limit: limit) }
         app.bringForward = showWindow
+        app.windowFocus = {
+            let main = NSApp.windows.first { $0.identifier?.rawValue == "main" }
+            return (NSApp.isActive, main?.holdsKey ?? false)
+        }
         notifications.open = { app.openNotification($0) }
     }
 
