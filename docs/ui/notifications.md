@@ -102,9 +102,9 @@ else "Uploaded {name}", else the title alone. Only "none" posts nothing.
 
 ## The click
 
-- Brings the main window forward, opening it again if it was closed, and opens the channel where
-  it lives, not the message, as the client does (module 534765). Nothing is marked read by the
-  click itself; the channel reads as any opened channel does.
+- Brings the main window forward and opens the channel where it lives, not the message, as the
+  client does (module 534765). Nothing is marked read by the click itself; the channel reads as
+  any opened channel does.
 - Another account's notification only brings the window forward, as does one clicked on the
   login screen.
 - *Akari:* a voice or stage chat's notification opens the channel's server: the client opens the
@@ -151,10 +151,9 @@ settings for Akari turn the same things off.
   (module 747310).
 - No bounce: the client bounces the Dock only for an incoming call (module 747310).
 
-## Closing the window
+## The window
 
-*Akari:* closing the main window (its close button, ⌘W) doesn't quit Akari. The session goes on
-without it: notifications, the Dock's badge and the cache. The Dock icon or a notification's
-click opens the same window again, as it was. ⌘Q quits. The client on macOS hides the whole app
-instead, after leaving full screen (main 70527), which ⌘Tab also undoes; Akari's window closes
-as other Mac apps' windows do, so ⌘Tab brings no window back until the Dock icon is clicked.
+As in the client on macOS (main 70527), the main window never closes. Its close button and ⌘W
+leave full screen when the window is in full screen, else hide Akari as ⌘H does. ⌘Tab, the Dock
+icon or a notification's click bring the window back as it was, and the session goes on
+meanwhile: notifications, the Dock's badge and the cache. ⌘Q quits.

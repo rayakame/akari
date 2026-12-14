@@ -233,7 +233,7 @@ slowmode, Post); a media channel opens the same page as a gallery of 16:9 tiles;
 notifications show as banners on `UNUserNotificationCenter` (also while Akari is in front, the
 avatar attached, the default sound, grouped by channel, the last launch's removed), the Dock icon
 has the app badge, a banner's click brings the window forward on its channel, and closing the
-window keeps Akari running (the Dock icon or a click opens the same window again); it shows
+window hides Akari as the official client does (in full screen it leaves full screen); it shows
 the
 connection state and reconnects. akari-core also has the SQLite disk
 cache (`akari_core::cache`): one file per account with the last session's state and recent

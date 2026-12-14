@@ -8,7 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var limit: Duration = .seconds(1)
     var reply: (Bool) -> Void = { NSApp.reply(toApplicationShouldTerminate: $0) }
     let notifications = NotificationDelegate()
-    private var showWindow: @MainActor () -> Void = {}
+    private var showWindow: (@MainActor () -> Void)?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         launching(testing: Launch.isTesting)
@@ -26,8 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// The window's content hands over what opens the window again, and the app to quit,
-    /// reopen and open clicks for.
+    /// The window's content hands over what brings the window forward, and the app to quit for,
+    /// bring forward and open clicks in.
     func attach(_ app: AppModel?, showWindow: @escaping @MainActor () -> Void) {
         self.showWindow = showWindow
         guard let app else {
@@ -38,13 +38,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         notifications.open = { app.openNotification($0) }
     }
 
-    // Closing the window keeps the session: notifications, the Dock's badge and the cache.
+    // The window only hides (MainWindowClose); the session outlives it anyway.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
 
+    // Before the window's content attached, SwiftUI's own reopen shows it.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        guard !hasVisibleWindows else {
+        guard !hasVisibleWindows, let showWindow else {
             return true
         }
         showWindow()

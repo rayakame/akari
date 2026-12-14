@@ -98,14 +98,14 @@ struct AppDelegateTests {
         #expect(heard.first === delegate.notifications)
     }
 
-    // The session lives on without its window: notifications, the Dock's badge and the cache.
+    // The window only hides, but a window closed some other way still leaves the session on.
     @Test
     func closingTheLastWindowKeepsAkariRunning() {
         #expect(!AppDelegate().applicationShouldTerminateAfterLastWindowClosed(NSApp))
     }
 
     @Test
-    func theDockReopensTheWindowOnlyWhenNoneShows() {
+    func theDockShowsTheWindowOnlyWhenNoneShows() {
         let delegate = AppDelegate()
         var shown = 0
         delegate.attach(nil) { shown += 1 }
@@ -114,6 +114,12 @@ struct AppDelegateTests {
         #expect(shown == 0)
         #expect(!delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
         #expect(shown == 1)
+    }
+
+    // Before the window's content attached, SwiftUI's own reopen shows the window.
+    @Test
+    func theDockLeavesTheReopenToSwiftUIUntilTheWindowAttached() {
+        #expect(AppDelegate().applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
     }
 
     @Test
@@ -149,32 +155,6 @@ struct AppDelegateTests {
         #expect(shown == 1)
     }
 
-    // Design B.7: SwiftUI keeps a closed `Window` with its views and state, and the window's
-    // own `openWindow` brings the same one back, here through the Dock's reopen.
-    @Test
-    func closingTheWindowKeepsAkariRunningAndAClickReopensIt() async throws {
-        let window = try await mainWindow()
-        let content = try #require(window.contentView)
-        defer { TestHost.keepOutOfSight(window) }
-
-        window.performClose(nil)
-        try await waitUntil("closed") { !window.isVisible }
-
-        #expect(NSApp.windows.contains(window), "kept while closed")
-        let delegate = try #require(NSApp.delegate)
-        #expect(delegate.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: false) == false)
-        try await waitUntil("reopened") { window.isVisible }
-        #expect(window.contentView === content, "the same views")
-    }
-
-    private func mainWindow() async throws -> NSWindow {
-        var found: NSWindow?
-        try await waitUntil("main window") {
-            found = NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue == "main" }
-            return found != nil
-        }
-        return try #require(found)
-    }
 }
 
 // A client that is never asked for anything: the app stays on its start screen.

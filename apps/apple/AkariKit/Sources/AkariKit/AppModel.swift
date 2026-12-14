@@ -32,7 +32,7 @@ public final class AppModel {
     public private(set) var warning: Warning?
     /// Why the last log out didn't happen; the session stays open.
     public private(set) var logoutError: TokenStoreError?
-    /// Brings the main window forward, opening it again if it was closed; the host sets it.
+    /// Brings the main window forward; the host sets it.
     @ObservationIgnored public var bringForward: @MainActor () -> Void = {}
 
     @ObservationIgnored private let client: DiscordClient

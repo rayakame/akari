@@ -5,7 +5,7 @@ import Testing
 
 @testable import Akari
 
-// One window for all of them, and one of them renames it.
+// One window for all of them, the test host's: one of them renames it, one closes it.
 @MainActor @Suite(.serialized)
 struct WindowChromeTests {
     // The session draws the title itself, centered on the window; the window keeps its title
@@ -14,11 +14,8 @@ struct WindowChromeTests {
     func theTitleBarShowsTheSidebarColorAndNoNativeTitle() async throws {
         let window = try await mainWindow()
 
-        #expect(window.titlebarAppearsTransparent)
-        #expect(window.titleVisibility == .hidden)
+        expectChrome(of: window)
         #expect(window.title == "Akari")
-        #expect(window.styleMask.contains(.fullSizeContentView))
-        #expect(window.backgroundColor == Palette.frame)
     }
 
     @Test
@@ -50,6 +47,58 @@ struct WindowChromeTests {
         #expect(window.title == "testserver")
         let shown = nativeTitles(in: window).map { "\(type(of: $0)) at \($0.frame)" }
         #expect(shown.isEmpty, "the title bar draws the title in \(shown)")
+    }
+
+    // The official client's close on macOS (main 70527): the window stays, Akari hides; the
+    // close button and ⌘W both ask the window's delegate.
+    @Test
+    func closingTheWindowHidesAkariAndKeepsTheWindowAsItWas() async throws {
+        let window = try await mainWindow()
+        let close = try #require(window.delegate as? MainWindowClose)
+        let (hide, leave) = (close.hide, close.leaveFullScreen)
+        defer { (close.hide, close.leaveFullScreen) = (hide, leave) }
+        var hidden = 0
+        close.hide = { hidden += 1 }
+        let content = window.contentView
+
+        window.performClose(nil)
+        window.standardWindowButton(.closeButton)?.performClick(nil)
+
+        #expect(hidden == 2)
+        #expect(window.isVisible)
+        #expect(NSApp.windows.contains(window))
+        #expect(window.contentView === content, "the same views")
+        expectChrome(of: window)
+        #expect(nativeTitles(in: window).isEmpty)
+        #expect(!MainWindowClose.leaveFullScreen(window), "not in full screen")
+
+        // In full screen the close only leaves it.
+        var left: [NSWindow] = []
+        close.leaveFullScreen = { left.append($0); return true }
+        window.performClose(nil)
+        #expect(left == [window])
+        #expect(hidden == 2)
+    }
+
+    // SwiftUI's own delegate keeps hearing the window, once.
+    @Test
+    func theCloseSitsInFrontOfSwiftUIsDelegateOnce() async throws {
+        let window = try await mainWindow()
+        let close = try #require(window.delegate as? MainWindowClose)
+
+        MainWindowClose.install(on: window)
+
+        #expect(window.delegate === close)
+        #expect(close.responds(to: #selector(NSWindowDelegate.windowDidResize(_:))))
+        #expect(close.forwardingTarget(for: #selector(NSWindowDelegate.windowDidResize(_:))) is NSWindowController)
+        #expect(!close.responds(to: NSSelectorFromString("noSuchWindowMethod:")))
+    }
+
+    private func expectChrome(of window: NSWindow, sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(window.titlebarAppearsTransparent, sourceLocation: sourceLocation)
+        #expect(window.titleVisibility == .hidden, sourceLocation: sourceLocation)
+        #expect(window.styleMask.contains(.fullSizeContentView), sourceLocation: sourceLocation)
+        #expect(window.backgroundColor == Palette.frame, sourceLocation: sourceLocation)
     }
 
     // What AppKit draws in the title bar sits beside the content view, not in it.

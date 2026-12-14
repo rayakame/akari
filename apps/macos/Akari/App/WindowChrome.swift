@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-// A transparent native title bar keeps dragging, zooming and the traffic lights native.
+// A transparent native title bar keeps dragging, zooming and the traffic lights native; the
+// close button hides Akari as the official client's does.
 struct WindowChrome: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         ChromeView()
@@ -19,6 +20,7 @@ struct WindowChrome: NSViewRepresentable {
             window.backgroundColor = Palette.frame
             // The session centers its own over the whole window (TitleBar).
             window.titleVisibility = .hidden
+            MainWindowClose.install(on: window)
         }
     }
 }

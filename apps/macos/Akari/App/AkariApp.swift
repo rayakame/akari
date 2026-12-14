@@ -30,7 +30,7 @@ struct AkariApp: App {
     }
 }
 
-// SwiftUI keeps the closed window with its views; its own `openWindow` brings that one back.
+// The window's own `openWindow` brings it forward, also out of the Dock when minimized.
 private struct WindowOpener: View {
     let attach: (@escaping @MainActor () -> Void) -> Void
     @Environment(\.openWindow) private var openWindow

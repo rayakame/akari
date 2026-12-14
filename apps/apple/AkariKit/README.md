@@ -59,8 +59,8 @@ screen, so views render from them without calling into Rust.
   given (`SilentPresenter` and none by default, so nothing shows in tests); each session gets
   both. `start()` first removes the last launch's notifications, as the official client does; a
   log out, an expired session or `reconnect()` takes back what the session posted and clears the
-  Dock's badge, since the next session's core has no records of them. `bringForward` is the host's: it raises the main window, opening
-  it again if it was closed. `openNotification(_:)` is a notification's click: it calls
+  Dock's badge, since the next session's core has no records of them. `bringForward` is the
+  host's: it raises the main window. `openNotification(_:)` is a notification's click: it calls
   `bringForward` and opens the route's channel where it lives in the open account's session
   (`SessionModel.openNotified(_:)`; a voice or stage chat opens its server), keeps a click that
   comes while the last account is being restored until its session starts (a login screen drops

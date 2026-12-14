@@ -227,10 +227,13 @@ later.
 - Permission is asked once, the first time a session is online. macOS treats the Debug build
   (`app.akari.Akari.dev`) and the Release build (`app.akari.Akari`) as two apps: each asks once
   and has its own entry in System Settings › Notifications.
-- Closing the main window doesn't quit Akari: the session goes on, and the Dock icon or a
-  notification's click opens the same window again. SwiftUI keeps a closed `Window` scene with
-  its views and state, and `openWindow(id: "main")` from the window's own environment brings it
-  back, also from the delegate (`AppDelegate.attach`).
+- The main window never closes, as the official client's on macOS: its close button and ⌘W
+  leave full screen, else hide Akari as ⌘H does (`MainWindowClose`, which sits in front of
+  SwiftUI's window delegate and hands it everything else). ⌘Tab, the Dock icon or a
+  notification's click bring it back, and the session goes on meanwhile. A click or a Dock click
+  while the window is minimized shows it through `openWindow(id: "main")` from the window's own
+  environment (`AppDelegate.attach`); before the window's content is there, SwiftUI's own reopen
+  shows it.
 - Why nothing shows is logged under subsystem `app.akari`, category `notifications`:
 
 ```sh
@@ -319,10 +322,12 @@ and locally only when asked for:
 TEST_RUNNER_AKARI_SCREEN_TESTS=1 xcodebuild test -project apps/macos/Akari.xcodeproj -scheme Akari -destination 'platform=macOS'
 ```
 
-The tests never reach the system's notification centre: the host builds no app and never sets
-the centre's delegate (`LaunchTests`), the presenter's request is built and checked without the
-centre, and the Dock's badge goes to a stand-in tile. One test closes the host's window and
-reopens it through the Dock's reopen. A smoke test posts a real notification, with the avatar,
+Nothing in the tests posts a notification or asks for permission: the host builds no app and
+never sets the centre's delegate (`LaunchTests`), the presenter's request is built and checked
+without the centre, and the Dock's badge goes to a stand-in tile. `LaunchTests` and
+`NotificationDelegateTests` read `UNUserNotificationCenter.current()`, which posts and asks
+nothing. `WindowChromeTests`, which own the host's window, close it with the hide swapped for a
+stand-in: the window stays, as it was. A smoke test posts a real notification, with the avatar,
 and takes it back, only when asked and never on CI. On its first run it asks for the Debug
 build's permission and waits up to two minutes for the answer; the banner stays for 3 s:
 
