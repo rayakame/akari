@@ -9,7 +9,7 @@ nonisolated final class UserNotificationPresenter: NotificationPresenter {
         return Self.authorization(settings.authorizationStatus)
     }
 
-    // The badge too: System Settings' badge switch also governs the Dock's.
+    // The badge too, so System Settings has a badge switch for Akari.
     func requestAuthorization() async -> NotificationAuthorization {
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(
             options: [.alert, .sound, .badge])

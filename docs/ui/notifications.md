@@ -119,11 +119,11 @@ else "Uploaded {name}", else the title alone. Only "none" posts nothing.
 ## Permission
 
 - Asked once, the first time a session is online, never at launch, and only while macOS hasn't
-  asked yet: banners, sounds and the badge (System Settings' badge switch also governs the
-  Dock's).
+  asked yet: banners, sounds and the badge, so System Settings has Akari's badge switch.
 - Read again before every banner, so a change in System Settings counts at the next one. Denied:
-  nothing posts and one line is logged (subsystem `app.akari`, category `notifications`); the
-  Dock's badge still shows.
+  nothing posts and one line is logged (subsystem `app.akari`, category `notifications`). Akari
+  still sets the Dock's badge; whether it shows is macOS's own badge setting for Akari, which
+  hasn't been checked with notifications denied.
 - macOS's own settings for Akari (banner or alert, sounds, previews, Focus) apply on top.
 
 *Akari:* an explicit request; the client asks for provisional authorization, which delivers
@@ -147,8 +147,8 @@ settings for Akari turn the same things off.
   number when there is one, else "•" while a server shows unread and the unread badge is on,
   else nothing, as the client sets the Dock (module 253400).
 - Read at the start, after READY or the restored cache, and on `AppBadgeChanged`; set only when
-  the label changes. Logging out or an expired session clears it, as the client's unmount sets 0
-  (module 747310).
+  the label changes. Logging out, an expired session or Reconnect clears it, as the client's
+  unmount sets 0 (module 747310); the next session reads its own.
 - No bounce: the client bounces the Dock only for an incoming call (module 747310).
 
 ## The window

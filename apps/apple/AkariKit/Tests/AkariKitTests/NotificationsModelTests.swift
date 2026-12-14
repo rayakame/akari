@@ -418,7 +418,7 @@ final class NotificationsModelTests {
     }
 
     @Test
-    func aDeniedPermissionPostsNothingAndTheBadgeStillShows() async {
+    func aDeniedPermissionPostsNothingAndTheBadgeIsStillSet() async {
         presenter.answer.withLock { $0 = .denied }
         store.update { $0.connection = .offline }
         let tile = FakeDockTile()
