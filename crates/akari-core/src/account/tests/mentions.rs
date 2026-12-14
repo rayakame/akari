@@ -284,7 +284,12 @@ async fn the_hosts_preparer_sees_a_page_of_mentions_before_the_store_has_it() {
     online.account.load_mentions().await.unwrap();
 
     let seen = batches.seen();
-    assert!(seen.iter().any(|batch| batch.ids == [NEWEST]), "{seen:?}");
+    let page = seen.iter().find(|batch| batch.ids == [NEWEST]);
+    assert!(
+        page.is_some_and(|page| page.mentions_before.is_empty()),
+        "{seen:?}"
+    );
+    assert_eq!(online.listed(), [NEWEST]);
 }
 
 #[tokio::test]
