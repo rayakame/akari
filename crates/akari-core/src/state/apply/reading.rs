@@ -154,14 +154,9 @@ impl State {
         {
             return ReadMessage::default();
         }
-        if Some(message.author.id) == self.entities.me() {
-            // The official client judges the user's own poll's result as anyone's (module 448761).
-            if message.kind == MessageType::PollResult {
-                return ReadMessage {
-                    by_message: None,
-                    fresh: true,
-                };
-            }
+        // The official client judges the user's own poll's result as anyone's (module 448761).
+        if Some(message.author.id) == self.entities.me() && message.kind != MessageType::PollResult
+        {
             let by_message = self
                 .entities
                 .read_states
@@ -205,7 +200,7 @@ impl State {
             return;
         };
         if !self.entities.guilds.contains_key(&guild)
-            || message.author.id == me
+            || (message.author.id == me && message.kind != MessageType::PollResult)
             || !message.mentions.iter().any(|user| user.id == me)
             || self.entities.read_states.ignores(message.author.id)
             || !self

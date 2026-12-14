@@ -334,3 +334,23 @@ fn a_mute_ending_moves_the_app_badge_with_its_event() {
     assert_eq!(changes(&subscription), 1);
     assert_eq!(store.app_badge(), badge(0, true));
 }
+
+#[test]
+fn the_users_own_poll_result_counts_on_the_channel_and_app_badge() {
+    let mut state = ready_where(read_general);
+    let mut poll = mention(1, GENERAL);
+    poll["author"]["id"] = ME.to_string().into();
+    poll["type"] = 46.into();
+
+    apply(&mut state, "MESSAGE_CREATE", poll);
+    assert_eq!(state.channel_badge(Snowflake::new(GENERAL)).mentions, 1);
+    assert_eq!(app_badge(&state), (1, false));
+
+    let mut group_poll = dm_chat(2, GROUP);
+    group_poll["author"]["id"] = ME.to_string().into();
+    group_poll["type"] = 46.into();
+    apply(&mut state, "MESSAGE_CREATE", group_poll);
+    assert!(state.channel_badge(Snowflake::new(GROUP)).unread);
+    assert_eq!(state.channel_badge(Snowflake::new(GROUP)).mentions, 1);
+    assert_eq!(app_badge(&state), (2, false));
+}
