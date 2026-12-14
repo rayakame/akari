@@ -321,14 +321,7 @@ struct InboxFilterButton: View {
                     isOn: Binding(get: { item.checked }, set: { _ in inbox.setFilter(item.toggled) }))
             }
         } label: {
-            Image(systemName: "line.3.horizontal.decrease")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color(nsColor: Palette.textStrong))
-                .frame(width: InboxLayout.control, height: InboxLayout.control)
-                .background(
-                    Color(nsColor: hovered ? Palette.backgroundModStrong : Palette.backgroundModNormal),
-                    in: RoundedRectangle(cornerRadius: 8))
-                .contentShape(RoundedRectangle(cornerRadius: 8))
+            SecondaryIconFace(symbol: "line.3.horizontal.decrease", hovered: hovered)
         }
         // A borderless menu button tints its label in the system's color.
         .menuStyle(.button)

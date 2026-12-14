@@ -412,6 +412,27 @@ final class InboxPopoutTests {
         close(session)
     }
 
+    func drawn(_ view: some View, theme: NSAppearance.Name) throws -> Rendered {
+        try Rendered(
+            view.frame(width: 48, height: 48).background(Color(nsColor: Palette.surfaceHigh)).ignoresSafeArea(),
+            appearance: theme, size: NSSize(width: 48, height: 48))
+    }
+
+    // The official filter, Jump and ✓ are one small secondary button: the same box and ring.
+    @Test(arguments: [NSAppearance.Name.darkAqua, .aqua])
+    func theFilterButtonHasTheCardButtonsRing(theme: NSAppearance.Name) async throws {
+        let (session, inbox) = try await opened()
+
+        let filter = try drawn(InboxFilterButton(inbox: inbox), theme: theme)
+        let check = try drawn(CardIconButton(symbol: "checkmark", label: InboxModel.markRead) {}, theme: theme)
+
+        for (x, y) in [(8.25, 24.0), (24.0, 8.25), (39.75, 24.0), (24.0, 39.75), (12.0, 24.0)] as [(CGFloat, CGFloat)] {
+            #expect(same(filter.color(x, y), check.color(x, y)), "\(x), \(y)")
+        }
+        #expect(!same(filter.color(8.25, 24), filter.color(12, 24)), "the ring")
+        close(session)
+    }
+
     // In a server the menu also offers "Include all servers"; at home it doesn't.
     @Test
     func theFilterMenuOffersTheOfficialItemsAndKeepsTheChoice() async throws {

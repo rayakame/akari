@@ -508,7 +508,33 @@ private struct PinnedCardHover: View {
     }
 }
 
-// A card's small secondary button, 32 square, over the card's backing.
+/// Discord's small secondary icon button, 32 square: a card's Jump, ✓ and ✕, the inbox's filter.
+struct SecondaryIconFace: View {
+    let symbol: String
+    var busy = false
+    var hovered = false
+
+    var body: some View {
+        Group {
+            if busy {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(nsColor: Palette.textStrong))
+            }
+        }
+        .frame(width: PinsLayout.buttonHeight, height: PinsLayout.buttonHeight)
+        .background(
+            Color(nsColor: hovered && !busy ? Palette.backgroundModStrong : Palette.backgroundModNormal),
+            in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
 struct CardIconButton: View {
     let symbol: String
     let label: String
@@ -518,23 +544,7 @@ struct CardIconButton: View {
 
     var body: some View {
         Button(action: action) {
-            Group {
-                if busy {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: symbol)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color(nsColor: Palette.textStrong))
-                }
-            }
-            .frame(width: PinsLayout.buttonHeight, height: PinsLayout.buttonHeight)
-            .background(
-                Color(nsColor: hovered && !busy ? Palette.backgroundModStrong : Palette.backgroundModNormal),
-                in: RoundedRectangle(cornerRadius: 8))
-            .overlay {
-                RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 8))
+            SecondaryIconFace(symbol: symbol, busy: busy, hovered: hovered)
         }
         .buttonStyle(.plain)
         .disabled(busy)
