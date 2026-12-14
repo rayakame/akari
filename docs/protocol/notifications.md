@@ -95,8 +95,9 @@ else only where all messages notify (module 543465).
 
 *Akari:* the official client names the post by its owner from its user store and shows nothing
 without one (module 534765); Akari's store rarely has the owner, so a post that passes waits up
-to 30 s for its first message (the message with the post's ID), whose author names it. No first
-message in that time, no notification. A first message by a SPAMMER-flagged author shows none.
+to 30 s for its first message (the message with the post's ID), whose author names it, and is
+judged again then, so Do Not Disturb, quiet mode, focus or a mute that came meanwhile holds it
+back. No first message in that time, no notification. A first message by a SPAMMER-flagged author shows none.
 A new session forgets the waiting posts.
 
 The post's first message can also pass the message rule (the user joined the post). *Akari:*

@@ -122,6 +122,12 @@ impl State {
         let Some(waiting) = self.notifications.take_post(message.channel_id, now_millis) else {
             return;
         };
+        // Do Not Disturb, focus or a mute may have come during the wait.
+        let now = Timestamp::from_unix_millis(now_millis);
+        let still = self.entities.channels.get(&message.channel_id);
+        if !still.is_some_and(|post| self.post_notifies(post, now)) {
+            return;
+        }
         let users = &self.entities.users;
         let shown = Message::from_wire(message.clone(), &mut |user| known_user(user, users));
         let author = shown.author.clone();

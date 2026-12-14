@@ -201,6 +201,43 @@ fn a_new_post_follows_the_forums_choice_and_the_users_gates() {
     );
 }
 
+#[test]
+fn a_waiting_post_is_judged_again_when_its_first_message_comes() {
+    let after = |change: &dyn Fn(&mut State)| {
+        let mut state = forum_state(|_| {});
+        apply(&mut state, "THREAD_CREATE", new_post(MIRA));
+        change(&mut state);
+        notified(&mut state, "MESSAGE_CREATE", first_message())
+    };
+    let settings = |state: &mut State, fields: Vec<u8>| {
+        let update = json!({"settings": {"type": 1, "proto": proto(&[fields])}, "partial": true});
+        apply(state, "USER_SETTINGS_PROTO_UPDATE", update);
+    };
+
+    assert!(
+        after(&|state| settings(state, status_field("dnd", 0))).is_empty(),
+        "do not disturb"
+    );
+    assert!(
+        after(&|state| settings(state, quiet_field(true, 0))).is_empty(),
+        "quiet mode"
+    );
+    assert!(
+        after(&|state| state.set_open(&[Snowflake::new(FORUM)], &mut Vec::new())).is_empty(),
+        "the forum opened"
+    );
+    assert!(
+        after(&|state| {
+            let mut settings = ready_value()["user_guild_settings"]["entries"][0].clone();
+            settings["muted"] = true.into();
+            apply(state, "USER_GUILD_SETTINGS_UPDATE", settings);
+        })
+        .is_empty(),
+        "the guild muted"
+    );
+    assert_eq!(after(&|_| {}), [added(POST, POST)]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_post_whose_first_message_never_comes_shows_nothing() {
     let mut late = forum_state(|_| {});
