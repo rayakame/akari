@@ -136,7 +136,7 @@ final class InboxSessionTests {
         session.close()
     }
 
-    // The core never hears of a closed inbox's server: its next opening sets the filter.
+    // The core never hears of a closed inbox's server: the next inbox sets the filter.
 
     @Test
     func aClosedInboxLeavesTheFilterToItsNextOpening() async throws {
@@ -152,7 +152,7 @@ final class InboxSessionTests {
 
         #expect(
             inboxCalls == [
-                .setInboxOpen(true), .setMentionsFilter(MentionsFilter(everyone: true, roles: true, guildId: id(2))),
+                .setMentionsFilter(MentionsFilter(everyone: true, roles: true, guildId: id(2))), .setInboxOpen(true),
                 .loadMentions,
             ])
         session.close()

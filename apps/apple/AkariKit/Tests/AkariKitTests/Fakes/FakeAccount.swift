@@ -866,10 +866,14 @@ final class FakeAccount: Account, @unchecked Sendable {
         }
     }
 
+    // As the core: a server's filter takes out other places' rows at once.
     override func setMentionsFilter(filter: MentionsFilter) {
         log.append(.setMentionsFilter(filter))
         fakeStore.update { state in
             if state.mentions.filter != filter {
+                if let guild = filter.guildId, guild != state.mentions.filter.guildId {
+                    state.mentions.items.removeAll { state.channels[$0.channelId]?.guildId != guild }
+                }
                 state.mentions.filter = filter
                 state.mentions.state = .notLoaded
             }

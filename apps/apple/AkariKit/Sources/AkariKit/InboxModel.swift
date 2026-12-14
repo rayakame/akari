@@ -151,6 +151,10 @@ public final class InboxModel {
         filter = memory.inboxFilter
         offersServerFilter = guildId != nil
         reread()
+        // Before the first frame: in "this server" mode the last server's cards would show.
+        if tellFilter() {
+            reread()
+        }
     }
 
     /// The group's member count in the official words.
@@ -162,8 +166,8 @@ public final class InboxModel {
         }
     }
 
-    /// The popout shows: the core hears it, takes the device's filter and asks Discord for the
-    /// first page when its list needs one.
+    /// The popout shows: the core hears it and asks Discord for the first page when its list
+    /// needs one.
     public func open() async {
         guard !retired else {
             return

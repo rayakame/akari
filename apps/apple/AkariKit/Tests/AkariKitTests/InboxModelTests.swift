@@ -631,7 +631,7 @@ final class InboxModelTests {
         await next.open()
         #expect(
             other.fakeStore.log.actions == [
-                .setInboxOpen(true), .setMentionsFilter(MentionsFilter(everyone: false, roles: true, guildId: nil)),
+                .setMentionsFilter(MentionsFilter(everyone: false, roles: true, guildId: nil)), .setInboxOpen(true),
                 .loadMentions,
             ])
     }
@@ -685,7 +685,7 @@ final class InboxModelTests {
 
         #expect(
             inboxCalls == [
-                .setInboxOpen(true), .setMentionsFilter(MentionsFilter(everyone: true, roles: true, guildId: id(1))),
+                .setMentionsFilter(MentionsFilter(everyone: true, roles: true, guildId: id(1))), .setInboxOpen(true),
                 .loadMentions,
             ])
         inbox.close()
@@ -703,6 +703,26 @@ final class InboxModelTests {
         try await eventually { self.count(.loadMentions) == 2 }
         inbox.placeChanged(to: id(2))
         #expect(count(.setMentionsFilter(MentionsFilter(everyone: true, roles: true, guildId: id(2)))) == 1)
+        inbox.close()
+    }
+
+    // The core narrows its list before the popout's first frame, which shows none of its cards.
+    @Test
+    func openingInAnotherServerShowsNoneOfTheLastServersCards() async throws {
+        memory.inboxFilter = InboxFilter(allServers: false)
+        store.update {
+            $0.mentions = mentioned(
+                [self.mention(104), self.mention(103)],
+                filter: MentionsFilter(everyone: true, roles: true, guildId: id(1)))
+        }
+
+        let inbox = model(in: 2)
+
+        #expect(inbox.rows.isEmpty)
+        #expect(inbox.phase == .loading)
+        #expect(inboxCalls == [.setMentionsFilter(MentionsFilter(everyone: true, roles: true, guildId: id(2)))])
+        await inbox.open()
+        #expect(inboxCalls.dropFirst() == [.setInboxOpen(true), .loadMentions])
         inbox.close()
     }
 
