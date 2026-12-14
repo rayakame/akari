@@ -1,7 +1,8 @@
 # Notifications
 
 Which messages Akari tells the user about, in which words, and the number on the app's icon.
-The core decides all of it and keeps what it decided as records; a host only presents them.
+The core decides all of it and keeps what it decided as records; a host only presents them
+([ui/notifications.md](../ui/notifications.md)).
 The rules are the official desktop client's, read from its code (desktop 0.0.427, web build
 693686; every module below is that build's). None of it has been compared with real banners
 yet: it is **unverified** against traffic unless a line says otherwise.

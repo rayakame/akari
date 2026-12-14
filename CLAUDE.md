@@ -149,7 +149,13 @@ question, a forum card's and post bar's reactions, the emoji picker's sections, 
 selection and pick, a channel's pins for the popout (page by page, the empty state, a failed first
 load told apart, the ack, the header button's dot) and Pin and Unpin with the official questions
 and alerts), the message
-timeline, the reading signal (what tells the core which channel the user reads), and the
+timeline, the reading signal (what tells the core which channel the user reads, and whether the
+main window has focus), notifications on the system's centre behind a presenter protocol (each one
+the core keeps posted once, in its order, with the official client's words for the body and the
+author's round avatar, taken back when the core drops it or the account ends, none while desktop
+notifications are off or permission is denied, permission asked once a session is first online),
+the Dock's badge behind a tile protocol (the number, else a dot), a notification's click (the
+window forward and the channel opened, also for a click that launched Akari), and the
 image tier (`ImageCache`: the core's files decoded at the box's pixels off the main actor in
 two byte-bounded LRUs; `MotionPolicy`: whether an animation plays; `FramePlayer` and
 `AnimationClock`: Akari's own playback, a long GIF from four frames at a time; `ImageLog`: why
@@ -223,7 +229,11 @@ gallery cards with the NEW badge and "(N New)", older posts, the "N New Posts" p
 post count; a card opens its post beside the page (Shift+click alone), with the post's beginning
 (its name and tags) and the bar under its first message (Follow, Copy Link, "Start the
 conversation!"); the page's header row turns into the form for a new post (title, message, tags,
-slowmode, Post); a media channel opens the same page as a gallery of 16:9 tiles; it shows
+slowmode, Post); a media channel opens the same page as a gallery of 16:9 tiles; the core's
+notifications show as banners on `UNUserNotificationCenter` (also while Akari is in front, the
+avatar attached, the default sound, grouped by channel, the last launch's removed), the Dock icon
+has the app badge, a banner's click brings the window forward on its channel, and closing the
+window keeps Akari running (the Dock icon or a click opens the same window again); it shows
 the
 connection state and reconnects. akari-core also has the SQLite disk
 cache (`akari_core::cache`): one file per account with the last session's state and recent

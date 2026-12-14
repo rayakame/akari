@@ -55,6 +55,34 @@ screen, so views render from them without calling into Rust.
   screen and ends the session on Discord in the background (`endSession(token:)`), setting
   `warning = .logoutNotConfirmed` if Discord doesn't confirm. A new login can't lose its token
   to a late logout, since the Keychain item is gone before the login screen shows.
+  Notifications go to the `NotificationPresenter` and the app badge to the `DockTile` it is
+  given (`SilentPresenter` and none by default, so nothing shows in tests); each session gets
+  both. `start()` first removes the last launch's notifications, as the official client does; a
+  log out or an expired session takes back what the session posted and clears the Dock's badge,
+  and a reconnect keeps both. `bringForward` is the host's: it raises the main window, opening
+  it again if it was closed. `openNotification(_:)` is a notification's click: it calls
+  `bringForward` and opens the route's channel where it lives in the open account's session
+  (`SessionModel.openNotified(channel:)`; a voice or stage chat opens its server), keeps a
+  click that comes while the last account is being restored until its session starts, and
+  opens nothing for another account.
+- `NotificationsModel` (`session.notifications`) shows the core's notifications on the
+  presenter (`docs/ui/notifications.md`). For each channel a batch names
+  (`notificationChannels`) it reads `notificationIds(channelId:)`, takes back what it posted
+  that the core no longer keeps (the twenty newer, a channel opened, read or focused again) and
+  posts what is new, oldest first, each post waiting for the one before: the message ID as
+  identifier, the channel as thread, the core's title, `NotificationText`'s body (`nil` posts
+  nothing), the default sound unless the sounds preference is off, the route in `userInfo` and
+  the author's avatar as a circular 128-pixel PNG in a file of its own (`NotificationAvatar`),
+  waited for 5 s at most. One taken back while its avatar loads or while it posts never shows
+  or is removed again. With desktop notifications off it posts nothing, and those never show
+  later. `askPermissionOnce()`, the first time the session is online, asks only while the user
+  hasn't decided; `authorization` is read again before each post, and denied posts nothing,
+  with one log line (`app.akari`, `notifications`). `end()` takes back what the session posted.
+- `AppBadgeModel` (`session.appBadge`) puts `Store.appBadge()` on the `DockTile`:
+  `label(_:unreadBadge:)` is the number, else "•" while a server shows unread and the unread
+  badge preference is on, else `nil`. It reads the badge at the start, after READY or the
+  restored cache and on `appBadgeChanged`, sets the tile only when the label changes, and
+  `end()` clears it. Without a tile nothing is read.
 - `LoginModel` runs the QR code login beside the email/password form (MFA, SMS, new
   location); whichever finishes first logs in and cancels the other. A captcha shows as not
   supported yet.
@@ -88,7 +116,10 @@ screen, so views render from them without calling into Rust.
   `AccountMemory` keeps the last place and channel per account, and the session's
   first READY reopens them, as Discord does after a restart. `notice` is what a connection bar
   says (`ConnectionNotice`: connecting, reconnecting, offline after `suspend()`, or closed with
-  its error), with the delay before a bar shows it.
+  its error), with the delay before a bar shows it. `focused` is the main window key with the
+  app active (`setWindowKey`, `setAppActive`): the core hears it (`Account.setWindowFocused`)
+  once before connecting, so Identify carries it, and on every change after, never the same
+  value twice.
 - `ComposerModel` (`messages.composer`) holds the channel's draft, kept per channel for the
   session, its length as Discord counts it and the limit, whether the user may send there
   (`locked` for a locked thread, where only moderators can),
@@ -405,11 +436,13 @@ converges to the store without duplicates. `BadgeChanged` and `GuildBadgeChanged
 read only those badges (`channelBadges`, `guildBadges`), and the DM list its `unread` order.
 The batch also keeps, apart from its messages, the messages whose reactions changed
 (`reactionsChanged`, per channel), the messages replies answer that changed
-(`replyTargetsChanged`, per the target's channel) and the channels whose pins dot changed
-(`pinsUnreadChanged`). A message list reads again only the rows whose reply answers a changed
-message, the composer ends a pending reply whose message was deleted, and the New Thread form
-rereads its source's line; a list rereads the reactions of the rows a reaction change names,
-and its `ReactionsModel` and the reactions window follow it too. The session rereads the pins
+(`replyTargetsChanged`, per the target's channel), the channels whose pins dot changed
+(`pinsUnreadChanged`), the channels whose notifications were added or cleared
+(`notificationChannels`) and whether the app badge moved (`appBadgeChanged`). A message list
+reads again only the rows whose reply answers a changed message, the composer ends a pending
+reply whose message was deleted, and the New Thread form rereads its source's line; a list
+rereads the reactions of the rows a reaction change names, and its `ReactionsModel` and the
+reactions window follow it too. The session rereads the pins
 dot of the header's channel (`pinsUnread`) when the batch names it, a mute or a join, and the
 open popout's `PinsModel` rereads its list on `pinsChanged` (also its pinned replies' lines on
 `replyTargetsChanged`), asks for a list a new session left unloaded, and acks again on
@@ -460,6 +493,25 @@ Rules every Apple app shows the same way, so they live here rather than in the a
   follow one rule, the display name (the global name, else the username); `Initials` gives the letters a
   server or avatar without an image shows; `Channel.opensMessageList` says which channels
   have a message list.
+
+Notifications and the Dock go through two protocols, so tests and CI never reach the system:
+
+- `NotificationPresenter` is the system's notification centre as Akari uses it: the
+  authorization (`NotificationAuthorization`), the request for it, `post(_:)`,
+  `remove(identifiers:)` and `removeAll()`. A `PostedNotification` carries the identifier (the
+  message), the thread identifier (the channel), the title, the body, whether it sounds, the
+  avatar's file (the presenter's from then on) and its `NotificationRoute` (account, channel,
+  server, message), which travels in `userInfo`; `NotificationRoute(userInfo:)` is `nil` for a
+  notification that isn't Akari's. `SilentPresenter` posts nothing and is never allowed: the
+  default.
+- `DockTile` is the app icon's badge label (`NSApp.dockTile` on macOS).
+- `NotificationText.body(of:context:calendar:)` words a record's body as the official client
+  does: its words for forwards, stickers, polls, voice messages and uploads, a system message's
+  line as the message list words it (none, no banner), and the content's spans joined as the
+  client's unparse writes them (markdown as typed, names in isolates, each spoiler once).
+- `NotificationPreferences` are the client's device settings (desktop notifications, sounds,
+  the unread badge), all on by default, in `AccountMemory.notificationPreferences` for every
+  account on the device.
 
 `LoadLog` writes the `load` category's lines (`-AkariLog load` on macOS): one per page with
 where its time went (including `parse`, the runtime's markdown parse for the page), and one
@@ -520,7 +572,10 @@ plays them (`docs/ui/images.md`):
 
 `FFISmokeTests` use the real XCFramework without network. The view model tests use the fakes
 in `Tests/AkariKitTests/Fakes`: subclasses of the generated classes made with UniFFI's
-`init(noHandle:)`, which keep their state in memory and record every call and read. The
+`init(noHandle:)`, which keep their state in memory and record every call and read;
+`FakeClient.prepare` fills a new account's store before its session starts. `FakePresenter`
+is a notification centre that records each request, post and removal and answers the
+authorization a test picks, and can hold posts; `FakeDockTile` records every label. The
 Keychain tests use the login keychain with a new service name per run and delete their items.
 
 Settings in tests live in `MemoryDefaults`, never in a `UserDefaults` suite. Each suite a test

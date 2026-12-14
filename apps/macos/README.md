@@ -31,8 +31,9 @@ Jump and ✕; Pin and Unpin with their questions; `docs/ui/pins.md`), avatars an
 place (`docs/ui/images.md`), and a
 message's attachments with their covers and the age gate (`docs/ui/attachments.md`), and its
 embeds: cards, media alone, galleries, GIFVs and the video pill, with their covers
-(`EmbedView.swift`, `docs/ui/embeds.md`), and the media viewer (`Viewer/`, `docs/ui/viewer.md`).
-Voice, notifications and settings come later.
+(`EmbedView.swift`, `docs/ui/embeds.md`), the media viewer (`Viewer/`, `docs/ui/viewer.md`), and
+notifications with the Dock's badge (below, `docs/ui/notifications.md`). Voice and settings come
+later.
 
 ## Images
 
@@ -213,6 +214,29 @@ Voice, notifications and settings come later.
   deleted, the session stays open and an alert says why. If Discord doesn't confirm the
   logout, the login screen says the session may still be active.
 
+## Notifications and the Dock
+
+- `UserNotificationPresenter` (`App/UserNotifications.swift`) posts AkariKit's notifications on
+  `UNUserNotificationCenter`: the author's avatar as an attachment, the default sound or none,
+  the route in `userInfo`. `NotificationDelegate` shows them while Akari is in front too and
+  hands a click to `AppModel.openNotification`; `AppDelegate` sets it as the centre's delegate in
+  `applicationWillFinishLaunching`, so a click that launches Akari is heard. `AppDockTile` sets
+  the Dock icon's badge.
+- They need no entitlement or provisioning profile: App Sandbox allows local notifications. The
+  "communication notifications" that would show the sender's avatar as the icon would need both.
+- Permission is asked once, the first time a session is online. macOS treats the Debug build
+  (`app.akari.Akari.dev`) and the Release build (`app.akari.Akari`) as two apps: each asks once
+  and has its own entry in System Settings › Notifications.
+- Closing the main window doesn't quit Akari: the session goes on, and the Dock icon or a
+  notification's click opens the same window again. SwiftUI keeps a closed `Window` scene with
+  its views and state, and `openWindow(id: "main")` from the window's own environment brings it
+  back, also from the delegate (`AppDelegate.attach`).
+- Why nothing shows is logged under subsystem `app.akari`, category `notifications`:
+
+```sh
+log stream --predicate 'subsystem == "app.akari" AND category == "notifications"'
+```
+
 ## Building
 
 Building needs full Xcode (not just the Command Line Tools) and
@@ -293,6 +317,17 @@ and locally only when asked for:
 
 ```sh
 TEST_RUNNER_AKARI_SCREEN_TESTS=1 xcodebuild test -project apps/macos/Akari.xcodeproj -scheme Akari -destination 'platform=macOS'
+```
+
+The tests never reach the system's notification centre: the host builds no app and never sets
+the centre's delegate (`LaunchTests`), the presenter's request is built and checked without the
+centre, and the Dock's badge goes to a stand-in tile. One test closes the host's window and
+reopens it through the Dock's reopen. A smoke test posts a real notification, with the avatar,
+and takes it back, only when asked and never on CI. On its first run it asks for the Debug
+build's permission and waits up to two minutes for the answer; the banner stays for 3 s:
+
+```sh
+TEST_RUNNER_AKARI_NOTIFICATION_SMOKE=1 xcodebuild test -project apps/macos/Akari.xcodeproj -scheme Akari -destination 'platform=macOS' '-only-testing:AkariTests/UserNotificationPresenterTests/theSystemsCentreShowsAndRemovesANotification()'
 ```
 
 ## Logs and launch time
