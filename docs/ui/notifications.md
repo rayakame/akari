@@ -157,4 +157,5 @@ settings for Akari turn the same things off.
 As in the client on macOS (main 70527), the main window never closes. Its close button and ⌘W
 leave full screen when the window is in full screen, else hide Akari as ⌘H does. ⌘Tab, the Dock
 icon or a notification's click bring the window back as it was, and the session goes on
-meanwhile: notifications, the Dock's badge and the cache. ⌘Q quits.
+meanwhile: notifications, the Dock's badge and the cache. ⌘Q quits. While the window is
+minimized, ⌘P and ⌥⇧⌘N do nothing: the client's shortcuts reach only a window that shows.
