@@ -76,7 +76,7 @@ message"), `Sticker { name }` ("Sent a sticker: {name}"), `Poll { question }` ("
 {question}"), `PollResult { question }` ("The poll {question} has closed"), `System` (the line the
 message list shows for `message`), `Content { text }`, `Embed { text }` (as is), `VoiceMessage`
 ("Sent a voice message"), `Upload { file_name }` ("Uploaded {file_name}"), `Empty` (no body) and
-`ForumPost { post_name, author_name }` ("{post_name} – Posted by {author_name}", an en dash).
+`ForumPost { post_name, author_name }` ("{post_name} - Posted by {author_name}", the client's en-US string).
 
 `Content`'s `text` is a `RichText` of the content parsed by the notification rules
 (akari-markdown's `parse_notification`) on each read, its names resolved as a list's are. It is

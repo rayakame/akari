@@ -55,7 +55,7 @@ pub enum NotificationBody {
     Upload { file_name: String },
     /// No body.
     Empty,
-    /// "{post_name} – Posted by {author_name}", with an en dash.
+    /// "{post_name} - Posted by {author_name}", as the client's en-US string has it.
     ForumPost {
         post_name: String,
         author_name: String,

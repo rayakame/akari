@@ -206,7 +206,7 @@ fn body_text(
         NotificationBody::ForumPost {
             post_name,
             author_name,
-        } => format!("{post_name} \u{2013} Posted by {author_name}"),
+        } => format!("{post_name} - Posted by {author_name}"),
         _ => String::new(),
     }
 }
@@ -440,7 +440,7 @@ mod tests {
                 post_name: "Ideas".into(),
                 author_name: "mira".into()
             }),
-            "Ideas \u{2013} Posted by mira"
+            "Ideas - Posted by mira"
         );
     }
 

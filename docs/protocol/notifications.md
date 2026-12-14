@@ -145,7 +145,7 @@ always is.
 | A voice message | "Sent a voice message" (`slFYgi`) |
 | An attachment | "Uploaded {name}": the first attachment's title with its file's extension, else its file name (`51OkwL`, module 465856) |
 | Nothing | No body |
-| A new post | "{post} – Posted by {name}", an en dash, the author's server nickname from the message, else the username (`jPhTvT`, module 534765) |
+| A new post | "{post} - Posted by {name}" (en-US; en-GB has an en dash), the author's server nickname from the message, else the username (`jPhTvT`, module 534765) |
 
 ### The content
 

@@ -56,7 +56,7 @@ pub enum NotificationBody {
     Upload { file_name: Box<str> },
     /// Nothing to say: the notification has no body.
     Empty,
-    /// "{post_name} – Posted by {author_name}": a new post, its author by their nickname in the
+    /// "{post_name} - Posted by {author_name}": a new post, its author by their nickname in the
     /// guild, else their username.
     ForumPost {
         post_name: Box<str>,
