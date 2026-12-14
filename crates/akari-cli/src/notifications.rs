@@ -282,7 +282,7 @@ fn inline_text<'a>(content: &'a str, inline: &Inline, names: &impl Names) -> Cow
             let name = name.split([':', '>']).next().unwrap_or(name);
             Cow::Owned(format!("<id:{name}>"))
         }
-        // Text, line breaks, and code with its backticks.
+        // The client keeps the rest as typed, code with its backticks (module 451909).
         _ => Cow::Borrowed(source),
     }
 }
