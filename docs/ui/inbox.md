@@ -123,8 +123,9 @@ The filter button's menu has three checkable items:
   collapses; Akari leaves it out. A DM shows no activity: Akari has no presence yet.*
 - *Jump and ✓ are the SF Symbols `arrow.right.circle` and `checkmark` in the pins card's 32
   square buttons, 8 apart.*
-- *A first page that failed says "Akari couldn't load your mentions." with "Try Again" in the
-  empty state's place; the official client keeps its spinner. Where cards show (an earlier
+- *A page that failed with no card to show says "Akari couldn't load your mentions." with "Try
+  Again" in the empty state's place, which asks for that page again: the first, or the next one
+  once every card went; the official client keeps its spinner. Where cards show (an earlier
   session's, or a first page that failed after a wider filter), the sentence and "Try Again"
   stand under the last card. After a later page failed, "Load more messages" stays and asks
   again, and scrolling doesn't; nor does it after a page that brought no new card.*

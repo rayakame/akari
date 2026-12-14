@@ -205,6 +205,29 @@ final class InboxModelTests {
         inbox.close()
     }
 
+    // Every card ✓'d, then the next page failed: the core takes no first page again, only that one.
+    @Test
+    func tryAgainAfterALaterPageFailedAsksForThatPage() async throws {
+        store.update { $0.mentions = self.mentions([125, 124], more: true) }
+        let inbox = await opened()
+        inbox.remove(inbox.rows[0])
+        inbox.remove(inbox.rows[0])
+        try await eventually { inbox.removing.isEmpty }
+        #expect(inbox.phase == .list && inbox.offersMore, "Load more messages alone")
+        account.mentionLoadError.withLock { $0 = .Network(kind: .connect) }
+        await inbox.loadMore()
+        #expect(inbox.phase == .failed)
+
+        account.mentionLoadError.withLock { $0 = nil }
+        account.mentionsAfterMore.withLock { $0 = self.mentions([123]) }
+        await inbox.retry()
+
+        #expect(count(.loadMoreMentions) == 2)
+        #expect(inbox.phase == .list)
+        #expect(shown(inbox) == [123])
+        inbox.close()
+    }
+
     // A new session leaves the rows shown but not loaded: the core asks for the first page again.
     @Test
     func aListThatIsntLoadedAnyMoreIsAskedForAgain() async throws {

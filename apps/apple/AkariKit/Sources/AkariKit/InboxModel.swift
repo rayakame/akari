@@ -243,8 +243,13 @@ public final class InboxModel {
     }
 
     /// "Try Again": the failed state's, or the one under the rows, whose place the spinner takes.
+    /// While Discord has more, the next page: the core takes no first page after a later one failed.
     public func retry() async {
         guard !retired else {
+            return
+        }
+        if hasMore {
+            await loadMore()
             return
         }
         if offersRetry {
