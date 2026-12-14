@@ -723,6 +723,9 @@ impl Shared {
                 if let Echo::Own { superseded } = echo
                     && (superseded || self.shows(ack))
                 {
+                    if ack.ack_type == 0 {
+                        self.store.clear_notifications(ack.channel_id);
+                    }
                     tracing::debug!(
                         target: "akari_core::acks",
                         channel_id = ack.channel_id.get(),
@@ -732,6 +735,9 @@ impl Shared {
                     return;
                 }
             } else if self.acks.marking(ack.channel_id) {
+                if ack.ack_type == 0 {
+                    self.store.clear_notifications(ack.channel_id);
+                }
                 // The echo of an ack sent before the mark would show the channel read until
                 // the mark's own echo.
                 tracing::debug!(

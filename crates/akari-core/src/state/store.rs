@@ -783,6 +783,12 @@ impl Store {
         });
     }
 
+    pub(crate) fn clear_notifications(&self, channel: ChannelId) {
+        self.write("MESSAGE_ACK", |inner, events| {
+            inner.state.clear_notifications(channel, events);
+        });
+    }
+
     #[cfg(test)]
     pub(crate) fn window_focused(&self) -> bool {
         self.read(|inner| inner.state.focused())

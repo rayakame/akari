@@ -1,7 +1,9 @@
 use serde_json::{Value, json};
+use wiremock::matchers::{method, path_regex};
+use wiremock::{Mock, MockServer, Request as Received, Respond, ResponseTemplate};
 
-use super::{events_until, ready_payload, start};
-use crate::gateway::fake::FakeGateway;
+use super::{events_until, ready_payload, start, start_with};
+use crate::gateway::fake::{FakeGateway, WAIT};
 use crate::model::Snowflake;
 use crate::state::StoreEvent;
 
@@ -71,4 +73,95 @@ async fn a_resume_through_the_gateway_coalesces_the_replay() {
         account.store().notification_ids(Snowflake::new(GENERAL)),
         [Snowflake::new(NEW + 2)]
     );
+}
+
+#[tokio::test]
+async fn an_ack_while_marking_unread_still_clears_notifications() {
+    struct Hold {
+        arrived: std::sync::mpsc::Sender<()>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+    impl Respond for Hold {
+        fn respond(&self, _: &Received) -> ResponseTemplate {
+            let _ = self.arrived.send(());
+            let _ = self.release.lock().unwrap().recv_timeout(WAIT);
+            ResponseTemplate::new(200).set_body_json(json!({"token": null}))
+        }
+    }
+
+    let mut fake = FakeGateway::start().await;
+    let server = MockServer::start().await;
+    let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    Mock::given(method("POST"))
+        .and(path_regex(r"^/api/v9/channels/\d+/messages/\d+/ack$"))
+        .respond_with(Hold {
+            arrived: arrived_tx,
+            release: std::sync::Mutex::new(release_rx),
+        })
+        .mount(&server)
+        .await;
+
+    let account = start_with(&fake, &server);
+    let subscription = account.store().subscribe();
+    account.connect().unwrap();
+    let mut connection = fake.accept().await;
+    assert_eq!(connection.handshake(60_000).await["op"], 2);
+    let ready = ready_payload(1, &fake, |ready| {
+        ready["user_guild_settings"]["entries"][0]["channel_overrides"][1]["message_notifications"] =
+            3.into();
+    });
+    connection.send(ready).await;
+    events_until(&subscription, "Online").await;
+    account.set_window_focused(false);
+
+    // Put a message in the channel's window so mark_unread can mark it.
+    let general = Snowflake::new(GENERAL);
+    account.view_channel(general);
+    connection.send(mention(2, NEW + 1, GENERAL)).await;
+    events_until(&subscription, &added(GENERAL, NEW + 1)).await;
+
+    let marking = account.mark_unread(general, Snowflake::new(NEW + 1));
+    tokio::pin!(marking);
+    tokio::select! {
+        biased;
+        result = &mut marking => panic!("answered before release: {result:?}"),
+        res = tokio::task::spawn_blocking(move || arrived_rx.recv_timeout(WAIT).unwrap()) => {
+            res.unwrap();
+        }
+    }
+
+    // Another session acks the channel while mark_unread is still in flight.
+    connection
+        .send(json!({
+            "op": 0,
+            "s": 3,
+            "t": "MESSAGE_ACK",
+            "d": {
+                "channel_id": GENERAL.to_string(),
+                "message_id": (NEW + 1).to_string(),
+                "version": 1,
+                "ack_type": 0,
+                "manual": false
+            }
+        }))
+        .await;
+    // Sync the pump with a follow-up dispatch on another channel.
+    connection.send(mention(4, NEW + 2, VOICE)).await;
+    let events = events_until(&subscription, &added(VOICE, NEW + 2)).await;
+
+    assert!(
+        events.iter().any(|event| event
+            == &format!(
+                "{:?}",
+                StoreEvent::NotificationsCleared {
+                    channel_id: general
+                }
+            )),
+        "expected NotificationsCleared in {events:?}"
+    );
+    assert!(account.store().notification_ids(general).is_empty());
+
+    release_tx.send(()).unwrap();
+    marking.await.unwrap();
 }

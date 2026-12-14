@@ -38,6 +38,10 @@ impl State {
         self.notifications.ids(channel)
     }
 
+    pub(crate) fn clear_notifications(&mut self, channel: ChannelId, events: &mut Vec<StoreEvent>) {
+        self.notifications.clear(channel, events);
+    }
+
     // A live message new to the user; `concern` is the message's in its channel.
     pub(super) fn notify_message(
         &mut self,
