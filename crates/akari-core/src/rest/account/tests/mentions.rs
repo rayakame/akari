@@ -185,7 +185,14 @@ async fn removals_of_different_messages_go_out_one_at_a_time() {
         let rest = rest.clone();
         async move { rest.delete_mention(Snowflake::new(MESSAGE + 1)).await }
     });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let lane = RouteKey::new(Method::Delete, MENTION, 0);
+    while rest.limiter.on_lane(&lane) < 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the second removal never queued behind the first"
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
     let while_held = asked.load(Ordering::SeqCst);
     gate.add_permits(2);
     first.await.unwrap().unwrap();

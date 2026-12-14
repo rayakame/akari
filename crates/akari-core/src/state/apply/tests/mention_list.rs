@@ -1203,6 +1203,62 @@ fn closing_drops_a_later_page_on_its_way() {
     );
 }
 
+// Closing with 25 rows cuts nothing, so the page goes on until a live mention makes 26.
+#[test]
+fn a_live_mention_while_closed_drops_a_later_page_on_its_way() {
+    let mut state = ready_state();
+    open(&mut state, true);
+    load(
+        &mut state,
+        MentionsLoad::First,
+        &page_of(400_000_000_000_000_299, 25),
+    );
+    let ask = begin(&mut state, MentionsLoad::More).0.unwrap();
+    assert!(open(&mut state, false).is_empty());
+    assert_eq!(state.mentions().state, MentionsState::Loading);
+
+    create(&mut state, message(400_000_000_000_000_401, GENERAL));
+    let late = finish(&mut state, ask, &page_of(400_000_000_000_000_274, 25), 25);
+
+    assert!(late.is_empty(), "{late:?}");
+    assert_eq!(state.mentions().state, MentionsState::Loaded);
+    assert_eq!(listed(&state).len(), 25);
+    assert_eq!(listed(&state)[0], 400_000_000_000_000_401);
+}
+
+#[test]
+fn an_abandoned_later_page_leaves_the_list_as_it_was() {
+    let mut state = ready_state();
+    open(&mut state, true);
+    load(
+        &mut state,
+        MentionsLoad::First,
+        &page_of(400_000_000_000_000_299, 25),
+    );
+    let mut events = Vec::new();
+
+    let ask = begin(&mut state, MentionsLoad::More).0.unwrap();
+    state.abandon_mentions(ask, &mut events);
+    assert_eq!(state.mentions().state, MentionsState::Loaded);
+    let ask = begin(&mut state, MentionsLoad::More).0.unwrap();
+    state.fail_mentions(ask, &mut events);
+    let ask = begin(&mut state, MentionsLoad::More).0.unwrap();
+    state.abandon_mentions(ask, &mut events);
+
+    assert_eq!(state.mentions().state, MentionsState::Failed);
+    assert_eq!(
+        (listed(&state).len(), state.mentions().has_more),
+        (25, true)
+    );
+    assert_eq!(
+        begin(&mut state, MentionsLoad::More)
+            .0
+            .map(|ask| ask.before),
+        Some(Some(id(400_000_000_000_000_275))),
+        "asked again from the same row"
+    );
+}
+
 #[test]
 fn rows_of_channels_the_store_doesnt_have_are_left_out() {
     let mut state = ready_state();

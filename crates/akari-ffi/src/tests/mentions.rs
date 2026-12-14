@@ -124,7 +124,8 @@ async fn the_mentions_page_crosses_with_its_state_and_filter() {
         .await
         .unwrap()
         .iter()
-        .filter_map(|request| request.url.query().map(str::to_owned))
+        .filter(|request| request.url.path() == MENTIONS)
+        .map(|request| request.url.query().unwrap_or_default().to_owned())
         .collect();
     assert_eq!(
         asked,
@@ -145,7 +146,7 @@ async fn the_mentions_page_crosses_with_its_state_and_filter() {
 }
 
 #[tokio::test]
-async fn mentions_changed_carries_nothing() {
+async fn a_live_mention_crosses_as_mentions_changed_and_joins_the_page() {
     let mut inbox = inbox().await;
     inbox.answer(json!([])).await;
     inbox.account.load_mentions().await.unwrap();

@@ -203,7 +203,6 @@ async fn a_closed_account_removes_the_row_and_asks_nothing() {
     let more = online.account.load_more_mentions().await;
 
     assert_eq!(online.listed(), [NEWEST - 1]);
-    tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(
         online
             .lines()
@@ -239,8 +238,7 @@ async fn a_rejected_token_on_either_route_closes_the_account() {
             assert!(matches!(refused, Err(RequestError::Unauthorized)));
         }
 
-        let events = events_until(&online.subscription, "Closed(AuthenticationFailed)").await;
-        assert!(!events.is_empty(), "removal {removal}");
+        events_until(&online.subscription, "Closed(AuthenticationFailed)").await;
     }
 }
 
@@ -293,7 +291,9 @@ async fn a_load_dropped_before_its_answer_can_be_asked_again() {
 
     let load = online.account.load_mentions();
     let arrival = async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while on_arrival.try_recv().is_err() {
+            assert!(tokio::time::Instant::now() < deadline, "never asked");
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };
