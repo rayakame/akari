@@ -338,6 +338,31 @@ final class InboxModelTests {
         inbox.close()
     }
 
+    // Cancelling an in-flight later page after a filter change still runs the queued first page.
+    @Test
+    func cancellingALaterPageAfterAFilterChangeStillLoadsTheFirstPage() async throws {
+        store.update { $0.mentions = self.mentions([125, 124], more: true) }
+        let inbox = await opened()
+        account.holdMentionLoads.withLock { $0 = true }
+        let paging = Task { await inbox.loadMore() }
+        try await eventually { self.count(.loadMoreMentions) == 1 }
+
+        inbox.setFilter(InboxFilter(everyone: false))
+        await finished(inbox.pendingLoad)
+        #expect(count(.loadMentions) == 1, "waits for the later page to end")
+
+        account.holdMentionLoads.withLock { $0 = false }
+        account.mentionsAfterLoad.withLock { $0 = self.mentions([126]) }
+        paging.cancel()
+        account.mentionLoadReplies.send(())
+        await paging.value
+        await finished(inbox.pendingLoad)
+
+        #expect(count(.loadMentions) == 2)
+        #expect(shown(inbox) == [126])
+        inbox.close()
+    }
+
     // Akari: an earlier session's cards stay over the sentence and Try Again.
     @Test
     func aFailedFirstPageUnderCardsOffersTryAgainUnderThem() async throws {

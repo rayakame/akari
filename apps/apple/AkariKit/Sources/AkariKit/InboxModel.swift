@@ -243,7 +243,13 @@ public final class InboxModel {
         state = .loading
         loadingMore = true
         asking = true
-        defer { asking = false }
+        defer {
+            asking = false
+            if askAgain, !retired {
+                askAgain = false
+                loadLater()
+            }
+        }
         try? await account.loadMoreMentions()
         guard !retired, !Task.isCancelled else {
             return
@@ -366,7 +372,13 @@ public final class InboxModel {
             return
         }
         asking = true
-        defer { asking = false }
+        defer {
+            asking = false
+            if askAgain, !retired {
+                askAgain = false
+                loadLater()
+            }
+        }
         repeat {
             askAgain = false
             // Until the core's word comes, other batches would read the list not loaded.
