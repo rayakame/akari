@@ -218,8 +218,9 @@ later.
 
 - `UserNotificationPresenter` (`App/UserNotifications.swift`) posts AkariKit's notifications on
   `UNUserNotificationCenter`: the author's avatar as an attachment, the default sound or none,
-  the route in `userInfo`. `NotificationDelegate` shows them while Akari is in front too and
-  hands a click to `AppModel.openNotification`; `AppDelegate` sets it as the centre's delegate in
+  the route in `userInfo`; taking one back removes it whether it shows or is still being
+  added. `NotificationDelegate` shows them while Akari is in front too and hands a click to
+  `AppModel.openNotification`; `AppDelegate` sets it as the centre's delegate in
   `applicationWillFinishLaunching`, so a click that launches Akari is heard. `AppDockTile` sets
   the Dock icon's badge.
 - They need no entitlement or provisioning profile: App Sandbox allows local notifications. The
@@ -324,7 +325,8 @@ TEST_RUNNER_AKARI_SCREEN_TESTS=1 xcodebuild test -project apps/macos/Akari.xcode
 
 Nothing in the tests posts a notification or asks for permission: the host builds no app and
 never sets the centre's delegate (`LaunchTests`), the presenter's request is built and checked
-without the centre, and the Dock's badge goes to a stand-in tile. `LaunchTests` and
+without the centre and its calls go to a stand-in (`NotificationCentre`, `FakeCentre`), and the
+Dock's badge goes to a stand-in tile. `LaunchTests` and
 `NotificationDelegateTests` read `UNUserNotificationCenter.current()`, which posts and asks
 nothing. `WindowChromeTests`, which own the host's window, close it with the hide swapped for a
 stand-in: the window stays, as it was. A smoke test posts a real notification, with the avatar,

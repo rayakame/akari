@@ -6,7 +6,8 @@ import UserNotifications
 
 @testable import Akari
 
-// What Akari hands the system's centre (D177). Only the smoke test reaches the centre itself.
+// What Akari hands the system's centre (D177), on a stand-in; only the smoke test reaches the
+// centre itself.
 @MainActor
 struct UserNotificationPresenterTests {
     let route = NotificationRoute(
@@ -78,6 +79,57 @@ struct UserNotificationPresenterTests {
         #expect(UserNotificationPresenter.authorization(status) == authorization)
     }
 
+    @Test
+    func aPostHandsTheCentreItsRequest() async throws {
+        let centre = FakeCentre()
+
+        try await UserNotificationPresenter(centre: centre).post(notification())
+
+        #expect(centre.added.map(\.identifier) == ["500"])
+    }
+
+    // The avatar's file is the presenter's: a refused post doesn't leave it behind.
+    @Test
+    func aPostTheCentreRefusesDeletesTheAvatar() async throws {
+        let centre = FakeCentre()
+        centre.addError = CocoaError(.featureUnsupported)
+        let avatar = try avatarFile()
+        defer { try? FileManager.default.removeItem(at: avatar) }
+
+        await #expect(throws: CocoaError.self) {
+            try await UserNotificationPresenter(centre: centre).post(notification(avatar: avatar))
+        }
+
+        #expect(!FileManager.default.fileExists(atPath: avatar.path(percentEncoded: false)))
+    }
+
+    // A request the centre is still adding isn't delivered yet: taking back removes both.
+    @Test
+    func takingBackRemovesWhatShowsAndWhatIsStillBeingAdded() {
+        let centre = FakeCentre()
+        let presenter = UserNotificationPresenter(centre: centre)
+
+        presenter.remove(identifiers: ["500", "501"])
+        presenter.removeAll()
+
+        #expect(
+            centre.calls == [
+                "remove delivered 500 501", "remove pending 500 501", "remove all delivered",
+                "remove all pending",
+            ])
+    }
+
+    @Test
+    func permissionIsAskedForBannersSoundsAndTheBadge() async {
+        let centre = FakeCentre()
+        let presenter = UserNotificationPresenter(centre: centre)
+
+        #expect(await presenter.authorization() == .notDetermined)
+        centre.answer = .authorized
+        #expect(await presenter.requestAuthorization() == .authorized)
+        #expect(centre.calls == ["request alert sound badge"])
+    }
+
     // Never on CI: it asks for permission on its first run and shows a banner. Run it with
     // TEST_RUNNER_AKARI_NOTIFICATION_SMOKE=1.
     @Test(
@@ -143,5 +195,66 @@ struct UserNotificationPresenterTests {
             path: "akari-notification-\(UUID().uuidString).png")
         try png.write(to: url)
         return url
+    }
+}
+
+// The system's centre as a record of what the presenter asks of it.
+nonisolated final class FakeCentre: NotificationCentre, @unchecked Sendable {
+    private let state = NSLock()
+    private var log: [String] = []
+    private var requests: [UNNotificationRequest] = []
+    private var status = UNAuthorizationStatus.notDetermined
+    private var picked = UNAuthorizationStatus.denied
+    private var refusal: Error?
+
+    var calls: [String] { state.withLock { log } }
+    var added: [UNNotificationRequest] { state.withLock { requests } }
+    // What the user picks when asked.
+    var answer: UNAuthorizationStatus {
+        get { state.withLock { picked } }
+        set { state.withLock { picked = newValue } }
+    }
+    var addError: Error? {
+        get { state.withLock { refusal } }
+        set { state.withLock { refusal = newValue } }
+    }
+
+    func authorizationStatus() async -> UNAuthorizationStatus {
+        state.withLock { status }
+    }
+
+    func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool {
+        let asked = [(UNAuthorizationOptions.alert, "alert"), (.sound, "sound"), (.badge, "badge")]
+            .filter { options.contains($0.0) }.map(\.1)
+        return state.withLock {
+            log.append((["request"] + asked).joined(separator: " "))
+            status = picked
+            return picked == .authorized
+        }
+    }
+
+    func add(_ request: UNNotificationRequest) async throws {
+        try state.withLock {
+            if let refusal {
+                throw refusal
+            }
+            requests.append(request)
+        }
+    }
+
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
+        state.withLock { log.append((["remove delivered"] + identifiers).joined(separator: " ")) }
+    }
+
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
+        state.withLock { log.append((["remove pending"] + identifiers).joined(separator: " ")) }
+    }
+
+    func removeAllDeliveredNotifications() {
+        state.withLock { log.append("remove all delivered") }
+    }
+
+    func removeAllPendingNotificationRequests() {
+        state.withLock { log.append("remove all pending") }
     }
 }

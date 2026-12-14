@@ -2,36 +2,59 @@ import AkariKit
 import Foundation
 import UserNotifications
 
+/// The parts of the system's notification centre the presenter uses.
+nonisolated protocol NotificationCentre: Sendable {
+    func authorizationStatus() async -> UNAuthorizationStatus
+    func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool
+    func add(_ request: UNNotificationRequest) async throws
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String])
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String])
+    func removeAllDeliveredNotifications()
+    func removeAllPendingNotificationRequests()
+}
+
+extension UNUserNotificationCenter: NotificationCentre {
+    nonisolated func authorizationStatus() async -> UNAuthorizationStatus {
+        await notificationSettings().authorizationStatus
+    }
+}
+
 /// Akari's notifications on the system's notification centre.
 nonisolated final class UserNotificationPresenter: NotificationPresenter {
+    private let centre: NotificationCentre
+
+    init(centre: NotificationCentre = UNUserNotificationCenter.current()) {
+        self.centre = centre
+    }
+
     func authorization() async -> NotificationAuthorization {
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        return Self.authorization(settings.authorizationStatus)
+        Self.authorization(await centre.authorizationStatus())
     }
 
     // The badge too, so System Settings has a badge switch for Akari.
     func requestAuthorization() async -> NotificationAuthorization {
-        _ = try? await UNUserNotificationCenter.current().requestAuthorization(
-            options: [.alert, .sound, .badge])
+        _ = try? await centre.requestAuthorization(options: [.alert, .sound, .badge])
         return await authorization()
     }
 
     func post(_ notification: PostedNotification) async throws {
         do {
-            try await UNUserNotificationCenter.current().add(Self.request(for: notification))
+            try await centre.add(Self.request(for: notification))
         } catch {
             notification.avatar.map { try? FileManager.default.removeItem(at: $0) }
             throw error
         }
     }
 
+    // One the centre is still adding isn't delivered yet.
     func remove(identifiers: [String]) {
-        UNUserNotificationCenter.current().removeDeliveredNotifications(
-            withIdentifiers: identifiers)
+        centre.removeDeliveredNotifications(withIdentifiers: identifiers)
+        centre.removePendingNotificationRequests(withIdentifiers: identifiers)
     }
 
     func removeAll() {
-        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        centre.removeAllDeliveredNotifications()
+        centre.removeAllPendingNotificationRequests()
     }
 
     static func request(for notification: PostedNotification) -> UNNotificationRequest {
