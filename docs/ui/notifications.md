@@ -91,8 +91,10 @@ else "Uploaded {name}", else the title alone. Only "none" posts nothing.
 - A channel opened, read on any device or focused again: its banners leave.
 - At launch Akari removes every notification the last launch left, as the client does
   (module 119622).
-- *Akari:* logging out or an expired session takes back what the session posted; the client keeps
-  nothing to take back. A reconnect, a new session of the same account, leaves them.
+- *Akari:* logging out, an expired session or Reconnect (a new session after the connection
+  closed for good) takes back what the session posted. The client keeps nothing to take back at
+  log out, and its banners outlive a reconnect; Akari's next session has no records to take
+  them back by later.
 - *Akari:* a notification taken back while its avatar loads or while the system adds it never
   shows, or is removed again at once.
 

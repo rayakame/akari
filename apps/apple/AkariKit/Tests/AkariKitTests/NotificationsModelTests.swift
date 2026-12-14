@@ -13,6 +13,7 @@ final class NotificationsModelTests {
     let store = FakeStore()
     let account: FakeAccount
     let presenter = FakePresenter()
+    let client = FakeClient()
     let memory = AccountMemory(defaults: MemoryDefaults())
 
     init() {
@@ -444,6 +445,41 @@ final class NotificationsModelTests {
         #expect(presenter.shown.current.isEmpty)
     }
 
+    // The new session's core keeps no records of the old one's, so nothing would take them back.
+    @Test
+    func aReconnectTakesBackWhatTheOldSessionPosted() async throws {
+        let tile = FakeDockTile()
+        let (app, session, core) = try await restored(tile: tile)
+        await deliver([notification(500, in: 10), notification(600, in: 11)], to: session.notifications, in: core)
+        core.update { $0.appBadge = AppBadge(count: 2, dot: false) }
+        session.apply(EventBatch([.appBadgeChanged, .connection(state: .closed(error: .Stopped))]))
+
+        app.reconnect()
+
+        let next = try #require(app.screen.session)
+        #expect(next !== session)
+        #expect(presenter.removals.current.map(Set.init) == [["500", "600"]])
+        #expect(presenter.shown.current.isEmpty)
+        #expect(tile.labels == ["2", nil], "until the new session reads its own")
+        next.close()
+    }
+
+    @Test
+    func aReconnectThatCantOpenTheAccountLeavesNothingBehind() async throws {
+        let tile = FakeDockTile()
+        let (app, session, core) = try await restored(tile: tile)
+        await deliver([notification(500)], to: session.notifications, in: core)
+        core.update { $0.appBadge = AppBadge(count: 1, dot: false) }
+        session.apply(EventBatch([.appBadgeChanged, .connection(state: .closed(error: .Stopped))]))
+        client.accountError.withLock { $0 = .Stopped }
+
+        app.reconnect()
+
+        #expect(app.screen.login != nil)
+        #expect(presenter.shown.current.isEmpty)
+        #expect(tile.labels == ["1", nil])
+    }
+
     @Test
     func theSilentPresenterPostsNothingAndIsNeverAllowed() async throws {
         let silent = SilentPresenter()
@@ -463,11 +499,10 @@ final class NotificationsModelTests {
         #expect(!FileManager.default.fileExists(atPath: file.path), "nothing took its file")
     }
 
-    func restored() async throws -> (AppModel, SessionModel, FakeStore) {
-        let client = FakeClient()
+    func restored(tile: FakeDockTile? = nil) async throws -> (AppModel, SessionModel, FakeStore) {
         memory.lastAccount = id(1)
         client.tokens.withLock { $0[id(1)] = "stored.token" }
-        let app = AppModel(client: client, memory: memory, presenter: presenter)
+        let app = AppModel(client: client, memory: memory, presenter: presenter, dockTile: tile)
         await app.start()
         let session = try #require(app.screen.session)
         let core = try #require(client.accounts.current.first).fakeStore

@@ -58,8 +58,8 @@ screen, so views render from them without calling into Rust.
   Notifications go to the `NotificationPresenter` and the app badge to the `DockTile` it is
   given (`SilentPresenter` and none by default, so nothing shows in tests); each session gets
   both. `start()` first removes the last launch's notifications, as the official client does; a
-  log out or an expired session takes back what the session posted and clears the Dock's badge,
-  and a reconnect keeps both. `bringForward` is the host's: it raises the main window, opening
+  log out, an expired session or `reconnect()` takes back what the session posted and clears the
+  Dock's badge, since the next session's core has no records of them. `bringForward` is the host's: it raises the main window, opening
   it again if it was closed. `openNotification(_:)` is a notification's click: it calls
   `bringForward` and opens the route's channel where it lives in the open account's session
   (`SessionModel.openNotified(channel:)`; a voice or stage chat opens its server), keeps a

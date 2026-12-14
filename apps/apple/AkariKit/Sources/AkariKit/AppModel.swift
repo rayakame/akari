@@ -141,7 +141,7 @@ public final class AppModel {
             return
         }
         old.keepUnsentAsDrafts()
-        old.close()
+        end(old)
         if !open(old.userId, token, drafts: old.drafts, failure: .reconnectFailed) {
             self.token = nil
             keptDrafts = (old.userId, old.drafts)
@@ -274,8 +274,7 @@ public final class AppModel {
         }
     }
 
-    // The account's notifications and badge go with it; a reconnect keeps them for the same
-    // account.
+    // Its notifications and badge go with it: the next session's core has no records of them.
     private func end(_ session: SessionModel) {
         session.close()
         session.notifications.end()
