@@ -1,5 +1,6 @@
-# The client's notification rules (module 451909) on each input, unless noted: the paragraph's text
-# as the banner shows it, code by its source, a spoiler as one run.
+# The client's notification rules (module 451909) on each input, unless noted, as read from its
+# code; they weren't run, since the client's parser doesn't load offline. The paragraph's text as
+# the banner shows it, code by its source, a spoiler as one run.
 
 == bold
 input: "**bold**"

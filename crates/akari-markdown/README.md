@@ -46,14 +46,15 @@ Everything else stays text: styles, quotes, subtext, headings, lists, links, @ev
 @here, slash commands and backslash escapes. Text spans equal their source, and emoji are never
 jumbo. The client's text for each span (a name for a mention, `:name:` for an emoji, one
 "<spoiler>" per spoiler) is the host's to write; the FFI's README lists it.
-`tests/corpus-notification.txt` holds the client's results on the same inputs. Its notes mark
-where Akari parses as in a message instead: the client's shortcode match (`:[^\s:]+?:`), which
-swallows a colon before a token, isn't mirrored and known shortcodes stay text; an ID after
-another name than linked roles (`<id:home:3>`) stays text; IDs beyond `u64` stay text; a code
-block's CRLF keeps its carriage return; and the final line break, with the spaces before it,
-goes, as Discord trims it from content anyway, unless it is in a spoiler, which the client shows
-(`x||\n||` is text and a spoiler). The client turns CRLF into LF and tabs into four spaces and
-drops form feeds before it parses (module 478676); Akari parses the content as it is.
+`tests/corpus-notification.txt` holds the client's results on the same inputs, as read from its
+code (its parser doesn't load offline, so they weren't run). Its notes mark where Akari parses
+as in a message instead: the client's shortcode match (`:[^\s:]+?:`), which swallows a colon
+before a token, isn't mirrored and known shortcodes stay text; an ID after another name than
+linked roles (`<id:home:3>`) stays text; IDs beyond `u64` stay text; a code block's CRLF keeps
+its carriage return; and the final line break, with the spaces before it, goes, as Discord trims
+it from content anyway, unless it is in a spoiler, which the client shows (`x||\n||` is text
+and a spoiler). The client turns CRLF into LF and tabs into four spaces and drops form feeds
+before it parses (module 478676); Akari parses the content as it is.
 
 ## Which behavior counts
 
