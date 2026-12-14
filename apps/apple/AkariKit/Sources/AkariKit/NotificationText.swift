@@ -68,6 +68,8 @@ public enum NotificationText {
             return isolated(channel(name, kind: kind))
         case .channel(_, .noAccess, _):
             return isolated("No Access")
+        case .channel(_, .missing, .dm?):
+            return isolated("???")
         case .user, .role, .channel:
             return isolated(source)
         case .emoji(let name, _, _, _):

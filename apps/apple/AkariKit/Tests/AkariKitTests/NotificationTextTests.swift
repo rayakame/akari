@@ -85,6 +85,17 @@ struct NotificationTextTests {
         #expect(NotificationText.flatten(content, times: times) == "in !")
     }
 
+    // Module 451909 -> module 47167 renders a DM channel mention without a known recipient as "???".
+    @Test
+    func aDmMentionWithoutAKnownRecipientReadsQuestionMarks() {
+        let content = spanned([
+            .text("see "),
+            .span("<#8>", .channel(id: id(8), name: .missing, kind: .dm)),
+        ])
+
+        #expect(NotificationText.flatten(content, times: times) == "see \(i("???"))")
+    }
+
     @Test
     func bodiesUseTheClientsWords() {
         #expect(body(.forwarded) == "Forwarded a message")
