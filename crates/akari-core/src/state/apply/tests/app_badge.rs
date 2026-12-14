@@ -312,3 +312,25 @@ fn app_badge_changes_come_as_one_event_per_write() {
     assert_eq!(changes(&subscription), 1, "the cache's restore");
     assert_eq!(restored.app_badge(), badge(2, false));
 }
+
+#[test]
+fn a_mute_ending_moves_the_app_badge_with_its_event() {
+    let mut ready = ready_value();
+    ready["read_state"]["entries"][0]["mention_count"] = 0.into();
+    let entry = &mut ready["user_guild_settings"]["entries"][0];
+    entry["muted"] = true.into();
+    entry["mute_config"] =
+        json!({"end_time": "2030-03-17T17:46:40.000000+00:00", "selected_time_window": 3600});
+    let store = Store::new(DEFAULT_LIMITS);
+    store.apply(dispatch("READY", &ready));
+    assert_eq!(store.app_badge(), badge(0, false), "a muted guild");
+    let subscription = store.subscribe();
+
+    store.end_deadlines(
+        Timestamp::from_unix_millis(1_899_999_999_000),
+        Timestamp::from_unix_millis(1_900_000_000_000),
+    );
+
+    assert_eq!(changes(&subscription), 1);
+    assert_eq!(store.app_badge(), badge(0, true));
+}

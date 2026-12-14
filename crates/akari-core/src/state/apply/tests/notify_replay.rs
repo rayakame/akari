@@ -70,6 +70,24 @@ fn an_ack_an_opened_channel_or_dnd_during_the_replay_drops_its_notification() {
 }
 
 #[test]
+fn focus_regained_during_the_replay_drops_the_open_channels_notification() {
+    let mut state = notifying(|_| {});
+    let mut events = Vec::new();
+    state.set_open(&[Snowflake::new(GENERAL)], &mut events);
+    state.set_focused(false, &mut events);
+    state.connection_lost();
+    create(&mut state, mention(1, GENERAL));
+    create(&mut state, chat(1, GROUP));
+
+    state.set_focused(true, &mut events);
+    state.set_focused(false, &mut events);
+
+    assert!(events.is_empty(), "nothing was shown: {events:?}");
+    assert_eq!(resumed(&mut state), [added(GROUP, NEW + 1)]);
+    assert!(kept(&state, GENERAL).is_empty());
+}
+
+#[test]
 fn a_new_session_drops_the_replay() {
     let mut state = notifying(|_| {});
     state.connection_lost();
