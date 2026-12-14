@@ -17,7 +17,7 @@ enum InboxLayout {
     // As one of the official client's five tabs.
     static let tabWidth = ((width - 4 * 4) / 5).rounded(.down)
     static let headerHeight = inset + control + tabTop + tabHeight + 1
-    // Under the title bar's button.
+    // The official popouts' default spacing.
     static let gap: CGFloat = 8
     static let listTop: CGFloat = 16
     static let cardGap: CGFloat = 16
@@ -48,7 +48,6 @@ enum InboxLayout {
             height: height(content: content, window: area.height))
     }
 
-    // 70 % of the window, 80 % at 800 or less, 85 % at 700 or less.
     static func height(content: CGFloat, window: CGFloat) -> CGFloat {
         let share: CGFloat = window <= 700 ? 0.85 : window <= 800 ? 0.8 : 0.7
         return min(headerHeight + content, (window * share).rounded(.down))
@@ -128,7 +127,6 @@ struct InboxButtonBounds: PreferenceKey {
     }
 }
 
-/// The title bar's Inbox button, at its trailing edge as in the official client.
 struct InboxButton: View {
     static let symbol = "tray"
     static let size: CGFloat = 24
@@ -228,7 +226,6 @@ struct InboxPopoutView: View {
     }
 }
 
-/// "Inbox", the filter, and the Mentions tab, the inbox's only one.
 struct InboxHeader: View {
     let inbox: InboxModel
 
@@ -264,7 +261,6 @@ struct InboxHeader: View {
     }
 }
 
-// The selected tab: the brand's text over a 2 line.
 struct InboxTab: View {
     let title: String
 
@@ -286,7 +282,6 @@ struct InboxTab: View {
     }
 }
 
-/// The filter's menu: @everyone, roles, and, in a server, all servers.
 struct InboxFilterButton: View {
     struct Item: Equatable {
         let title: String
@@ -392,7 +387,6 @@ struct InboxList: View {
     }
 }
 
-/// A recent mention: its channel's header with Jump and ✓, then the message as the list draws it.
 struct InboxCard: View {
     let row: InboxModel.Row
     var cardWidth: CGFloat = InboxLayout.cardWidth
@@ -420,7 +414,6 @@ struct InboxCard: View {
     }
 }
 
-// The official client's channel header over a mention: a click on the channel jumps too.
 struct InboxChannelHeader: View {
     let header: InboxModel.Header
     let jump: () -> Void
@@ -484,7 +477,6 @@ struct InboxChannelHeader: View {
     }
 }
 
-// The official client's empty state; Akari's failed state with Try Again in its place.
 struct InboxEmptyState: View {
     let title: String
     var protip: String?

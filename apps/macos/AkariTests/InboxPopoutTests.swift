@@ -5,9 +5,8 @@ import Testing
 
 @testable import Akari
 
-// Discord's stylesheets (0.0.427): 560 wide under the title bar's button, as tall as what it shows
-// up to 70 % of the window (80 % at 800 or less, 85 % at 700 or less); boxes 16 apart with the
-// message 12 under the channel's header.
+// Discord's stylesheets (0.0.427): 560 wide, as tall as what it shows up to a share of the window;
+// boxes 16 apart with the message 12 under the channel's header.
 @MainActor
 @Suite(.releasesWhatItShows)
 struct InboxLayoutTests {

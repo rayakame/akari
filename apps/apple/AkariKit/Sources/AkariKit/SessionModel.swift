@@ -1082,7 +1082,7 @@ public final class SessionModel {
                 if !shift {
                     closeInbox()
                 }
-                // A voice or stage chat opens its server, as a notification's click does.
+                // Akari doesn't open a voice or stage chat yet: its server, as for a notification.
                 if let found = store.channel(id: channelId), !found.opensPage, let guild = found.guildId {
                     open(.guild(guild))
                 } else {

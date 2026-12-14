@@ -99,7 +99,7 @@ struct ConversationAvatar: View {
     }
 }
 
-/// A group's icon, or the group symbol on a disc without one.
+/// Without an icon, the group symbol on a disc: Discord's default is its own asset.
 struct GroupIcon: View {
     let icon: ImageKey?
     let size: CGFloat

@@ -85,8 +85,7 @@ struct MessagePreview: NSViewRepresentable {
         return CGSize(width: width, height: Self.height(of: message, reply: reply, width: width))
     }
 
-    /// `row` as a box draws it: a system message's line, else the message without the space a list
-    /// keeps before a group.
+    /// As `MessagePreviewView.show` draws `row`.
     static func height(of row: MessageListModel.Row, width: CGFloat, now: Date = Date()) -> CGFloat {
         if let notice = row.noticeParts {
             let time = MessageFormat.groupTime(
@@ -116,7 +115,6 @@ struct MessagePreview: NSViewRepresentable {
 // No list tracks its pointer, so it sets its own cursors.
 final class MessagePreviewView: NSView, CursorAuthority {
     let cell = MessageCell()
-    // A system message's line in the message's place, made when the first one shows.
     private var noticeCell: NoticeCell?
     let interactive: Bool
     private var tracking: NSTrackingArea?
@@ -158,7 +156,7 @@ final class MessagePreviewView: NSView, CursorAuthority {
         }
     }
 
-    /// `row` as a box draws it, `MessagePreview.height(of:width:)` high.
+    /// A system message as the list's line, else the message without the space before a group.
     func show(_ row: MessageListModel.Row, images: ImageCache?, now: Date) {
         guard let notice = row.noticeParts else {
             noticeCell?.isHidden = true

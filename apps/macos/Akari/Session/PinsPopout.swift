@@ -556,7 +556,6 @@ struct CardIconButton: View {
 }
 
 extension View {
-    /// A pinned message's or a recent mention's card: its surface, border and corners.
     func cardChrome() -> some View {
         background(Color(nsColor: Palette.surfaceHigher))
             .clipShape(RoundedRectangle(cornerRadius: PinsLayout.cardRadius))
