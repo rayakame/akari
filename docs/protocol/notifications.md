@@ -67,8 +67,8 @@ What passes then notifies:
   client opens the chat (module 534765), and only an ack from another session clears it.
 - **A thread:** only a joined one, never one whose member is muted. Its own level (the member's
   flags `ALL_MESSAGES` 2, `ONLY_MENTIONS` 4, `NO_MESSAGES` 8, read in that order as the client
-  does, module 607508) decides; without one it inherits "nothing" under a muted category of its
-  channel, else the badges' level. Inside a thread the guild's suppress settings don't apply:
+  does, module 607508) decides; without one it inherits "nothing" when its channel isn't in the
+  store or its channel's category is muted, else the badges' level. Inside a thread the guild's suppress settings don't apply:
   @everyone and roles count whatever the guild says (module 411238). A mention in a thread the
   user hasn't joined adds to the badge ([read-states.md](read-states.md#mentions)) and makes no
   notification.
@@ -79,9 +79,7 @@ activity invites, the premium referral line, checkpoint cards and the DM quirk t
 three characters of a message starting with `> -# *` (module 411238).
 
 *Akari:* a spam DM or group DM never notifies; the official client lets one through, since to it
-a DM that is spam isn't a message request (module 380335). *Akari:* a thread whose parent channel
-isn't in the store inherits the guild's level, where the client's inheritance finds nothing
-(**under review**).
+a DM that is spam isn't a message request (module 380335).
 
 ## New forum and media posts
 

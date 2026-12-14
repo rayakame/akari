@@ -239,7 +239,8 @@ impl State {
                     return false;
                 }
                 // Module 607508; a muted guild or channel stopped it above already.
-                let inherited = if concern.muted.grandparent {
+                let orphan = channel.parent_id.and_then(|id| channels.get(&id)).is_none();
+                let inherited = if orphan || concern.muted.grandparent {
                     NotificationLevel::Nothing
                 } else {
                     concern.level

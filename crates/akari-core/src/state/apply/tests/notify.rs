@@ -303,6 +303,18 @@ fn only_joined_threads_notify_by_their_own_flags_else_the_parents_level() {
         notifies(&mut parent_all, chat(1, THREAD)),
         "the parent's all"
     );
+
+    // Module 607508: without its parent a thread of no level of its own inherits nothing.
+    let mut orphaned = notifying(|ready| {
+        ready["user_guild_settings"]["entries"][0]["message_notifications"] = 0.into();
+    });
+    let mut orphan = thread_create_value();
+    orphan["id"] = ORPHAN.to_string().into();
+    orphan["parent_id"] = "300000000000000099".into();
+    orphan["member"]["flags"] = 1.into();
+    orphan.as_object_mut().unwrap().remove("newly_created");
+    apply(&mut orphaned, "THREAD_CREATE", orphan);
+    assert!(!notifies(&mut orphaned, mention(1, ORPHAN)), "no parent");
 }
 
 #[test]
