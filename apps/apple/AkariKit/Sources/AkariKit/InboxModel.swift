@@ -116,7 +116,7 @@ public final class InboxModel {
     private(set) var removing: Set<MessageId> = []
 
     /// "Load more messages" under the rows: while Discord has more and nothing loads, also after a
-    /// later page failed (*Akari:* the official client offers nothing then).
+    /// later page failed, which only the button asks again (*Akari:* the official scroll does too).
     public var offersMore: Bool {
         phase == .list && hasMore && !loadingMore
     }

@@ -201,7 +201,7 @@ final class InboxModelTests {
         inbox.close()
     }
 
-    // Akari: the official client offers nothing after a failed later page.
+    // Akari: the official client's scroll asks again after a failed later page.
     @Test
     func aFailedLaterPageKeepsTheRowsAndLeavesTheNextTryToTheButton() async throws {
         store.update { $0.mentions = self.mentions([125, 124], more: true) }
