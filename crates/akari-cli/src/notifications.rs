@@ -78,16 +78,16 @@ async fn watch(
 ) -> ExitCode {
     let mut stop = std::pin::pin!(stop);
     let store = session.account.store();
-    let mut print = |lines: Vec<String>| {
-        for line in lines {
-            let _ = writeln!(out, "{line}");
-        }
-    };
-    print(vec![
+    // Rust ignores SIGPIPE, so a reader that went (`| head`) shows only as a failed write.
+    let mut print = |lines: Vec<String>| lines.iter().try_for_each(|line| writeln!(out, "{line}"));
+    let first = print(vec![
         status_line(store.status(), store.quiet_mode()),
         dock_line(store.app_badge()),
         "-- notifications, Ctrl+C to stop --".to_owned(),
     ]);
+    if first.is_err() {
+        return ExitCode::SUCCESS;
+    }
     loop {
         let event = tokio::select! {
             () = &mut stop => return ExitCode::SUCCESS,
@@ -98,7 +98,11 @@ async fn watch(
                 eprintln!("{}", closed_message(error.as_deref()));
                 return ExitCode::FAILURE;
             }
-            Some(event) => print(event_lines(store, &event)),
+            Some(event) => {
+                if print(event_lines(store, &event)).is_err() {
+                    return ExitCode::SUCCESS;
+                }
+            }
             None => return ExitCode::SUCCESS,
         }
     }
@@ -764,6 +768,46 @@ mod tests {
             Ok(Err(code)) => assert_eq!(code, ExitCode::SUCCESS),
             Ok(Ok(_)) => panic!("a session opened"),
             Err(_) => panic!("Ctrl+C didn't end the wait for the session"),
+        }
+    }
+
+    // A pipe whose reader goes after `lines` lines, as `| head` does.
+    struct Pipe {
+        lines: usize,
+    }
+
+    impl io::Write for Pipe {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.lines == 0 {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            let ends = bytes.iter().filter(|&&byte| byte == b'\n').count();
+            self.lines = self.lines.saturating_sub(ends);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_closed_pipe_ends_the_watch() {
+        for lines in [0, 3] {
+            let (client, gate) = sending(vec![message(FIRST, GROUP, "hi")]).await;
+            let Ok(session) = session::open(&client, &Arc::new(OneAccount), false).await else {
+                panic!("the session didn't open");
+            };
+            gate.notify_one();
+
+            let ended = timeout(
+                Duration::from_secs(5),
+                watch(&session, std::future::pending(), &mut Pipe { lines }),
+            )
+            .await;
+
+            session.account.close();
+            assert_eq!(ended.ok(), Some(ExitCode::SUCCESS), "after {lines} lines");
         }
     }
 
