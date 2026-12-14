@@ -342,3 +342,43 @@ async fn closing_the_inbox_keeps_a_pages_worth() {
     assert_eq!(online.listed().len(), 25);
     assert!(online.account.store().mentions().has_more);
 }
+
+#[tokio::test]
+async fn closing_the_account_while_mentions_load_leaves_the_list_as_it_was() {
+    struct NotifyRateLimited {
+        arrived: Arc<tokio::sync::Notify>,
+    }
+
+    impl Respond for NotifyRateLimited {
+        fn respond(&self, _: &Received) -> ResponseTemplate {
+            self.arrived.notify_one();
+            ResponseTemplate::new(429).set_body_json(json!({
+                "message": "rate limited",
+                "retry_after": 0.5,
+                "global": false,
+            }))
+        }
+    }
+
+    let online = inbox().await;
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    Mock::given(method("GET"))
+        .and(path(MENTIONS))
+        .respond_with(NotifyRateLimited {
+            arrived: arrived.clone(),
+        })
+        .up_to_n_times(1)
+        .mount(&online.server)
+        .await;
+
+    let (result, ()) = tokio::join!(online.account.load_mentions(), async {
+        tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+            .await
+            .expect("rate-limited request never arrived");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        online.account.close();
+    });
+
+    assert!(matches!(result, Err(RequestError::Closed)), "{result:?}");
+    assert_eq!(online.state(), MentionsState::NotLoaded);
+}

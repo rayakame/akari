@@ -43,6 +43,9 @@ impl Shared {
                     outcome = err.kind(),
                     "mentions failed"
                 );
+                if matches!(err, RequestError::Closed) {
+                    return Err(err);
+                }
                 self.failed(&err);
                 pending.ask = None;
                 self.store.fail_mentions(ask);
