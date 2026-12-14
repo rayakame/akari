@@ -134,6 +134,8 @@ public final class InboxModel {
     @ObservationIgnored private var retired = false
     // The view reports the end on every update: after a page that moved no row, only the button asks.
     @ObservationIgnored private var endSpent = false
+    // The load a filter, a server or a batch asked for last; tests wait on it.
+    @ObservationIgnored private(set) var pendingLoad: Task<Void, Never>?
 
     // `guildId` is the open server's; `jump`'s last argument is Shift, which keeps the popout open.
     init(
@@ -197,7 +199,7 @@ public final class InboxModel {
             return
         }
         reread()
-        Task { [weak self] in await self?.load() }
+        loadLater()
     }
 
     /// A filter from the menu: kept on the device, and the core asks for its first page.
@@ -211,7 +213,7 @@ public final class InboxModel {
             return
         }
         reread()
-        Task { [weak self] in await self?.load() }
+        loadLater()
     }
 
     /// The list's end came near: the next page, while Discord has more and the last page came.
@@ -305,7 +307,7 @@ public final class InboxModel {
             reread()
         }
         if opened, state == .notLoaded {
-            Task { [weak self] in await self?.load() }
+            loadLater()
         }
     }
 
@@ -336,6 +338,10 @@ public final class InboxModel {
         account.setMentionsFilter(filter: wanted)
         listFilter = wanted
         return true
+    }
+
+    private func loadLater() {
+        pendingLoad = Task { [weak self] in await self?.load() }
     }
 
     // A call while a page loads asks once more after it: the core takes none then, and a new

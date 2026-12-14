@@ -253,6 +253,76 @@ final class InboxModelTests {
         inbox.close()
     }
 
+    // The core takes no page while one loads, and drops the one loading for the new filter's.
+    @Test
+    func aFilterChangeWhileTheFirstPageLoadsAsksForItsPageAfter() async throws {
+        account.holdMentionLoads.withLock { $0 = true }
+        let inbox = model()
+        let opening = Task { await inbox.open() }
+        try await eventually { self.count(.loadMentions) == 1 }
+
+        inbox.setFilter(InboxFilter(everyone: false))
+        await finished(inbox.pendingLoad)
+        #expect(count(.loadMentions) == 1, "none while the first loads")
+        account.holdMentionLoads.withLock { $0 = false }
+        account.mentionsAfterLoad.withLock { $0 = self.mentions([103]) }
+        account.mentionLoadReplies.send(())
+        await opening.value
+
+        #expect(
+            inboxCalls == [
+                .setInboxOpen(true), .loadMentions,
+                .setMentionsFilter(MentionsFilter(everyone: false, roles: true, guildId: nil)), .loadMentions,
+            ])
+        #expect(shown(inbox) == [103])
+        inbox.close()
+    }
+
+    @Test
+    func aNewSessionWhileALaterPageLoadsAsksForTheFirstPageAfter() async throws {
+        store.update { $0.mentions = self.mentions([125, 124], more: true) }
+        let inbox = await opened()
+        account.holdMentionLoads.withLock { $0 = true }
+        let paging = Task { await inbox.loadMore() }
+        try await eventually { self.count(.loadMoreMentions) == 1 }
+
+        store.update { $0.mentions = self.mentions([125, 124], more: true, state: .notLoaded) }
+        inbox.apply(EventBatch([.ready]))
+        await finished(inbox.pendingLoad)
+        #expect(count(.loadMentions) == 1, "none while the later page loads")
+        account.holdMentionLoads.withLock { $0 = false }
+        account.mentionsAfterLoad.withLock { $0 = self.mentions([126, 125]) }
+        account.mentionLoadReplies.send(())
+        await paging.value
+
+        #expect(count(.loadMentions) == 2)
+        #expect(shown(inbox) == [126, 125])
+        inbox.close()
+    }
+
+    // Akari: an earlier session's cards stay over the sentence and Try Again.
+    @Test
+    func aFailedFirstPageUnderCardsOffersTryAgainUnderThem() async throws {
+        store.update { $0.mentions = self.mentions([103], state: .notLoaded) }
+        account.mentionLoadError.withLock { $0 = .Network(kind: .connect) }
+        let inbox = await opened()
+        #expect(inbox.phase == .list && inbox.offersRetry && !inbox.offersMore && !inbox.loadingMore)
+
+        account.mentionLoadError.withLock { $0 = nil }
+        account.holdMentionLoads.withLock { $0 = true }
+        account.mentionsAfterLoad.withLock { $0 = self.mentions([104, 103]) }
+        let retrying = Task { await inbox.retry() }
+        try await eventually { self.count(.loadMentions) == 2 }
+        #expect(inbox.loadingMore && !inbox.offersRetry, "the spinner in their place")
+        account.holdMentionLoads.withLock { $0 = false }
+        account.mentionLoadReplies.send(())
+        await retrying.value
+
+        #expect(shown(inbox) == [104, 103])
+        #expect(!inbox.offersRetry && !inbox.loadingMore)
+        inbox.close()
+    }
+
     @Test
     func mentionsChangedRereadsTheList() async throws {
         store.update { $0.mentions = self.mentions([103]) }
@@ -382,6 +452,47 @@ final class InboxModelTests {
         inbox.close()
     }
 
+    @Test
+    func aRenamedPersonRenamesTheirConversationsHeader() async throws {
+        store.update { $0.mentions = self.mentions([101], in: 20) }
+        let inbox = await opened()
+        #expect(inbox.rows.first?.header.name == "Ray")
+
+        store.update { $0.users[id(2)] = user(2, name: "Raymond") }
+        inbox.apply(EventBatch([.userUpdated(userId: id(2))]))
+
+        #expect(inbox.rows.first?.header.name == "Raymond")
+        inbox.close()
+    }
+
+    // The user's own record carries whether they may see NSFW content, which the age gate reads.
+    @Test
+    func theUsersOwnUpdateRereadsTheCards() async throws {
+        var gated = mention(103)
+        gated.attachments = [picture(of: 103)]
+        store.update { state in
+            state.mentions = mentioned([gated])
+            state.ageGates[id(11)] = .ask(server: false)
+        }
+        let inbox = await opened()
+        #expect(inbox.rows.first?.hidesAccessories == true)
+
+        store.update { $0.ageGates[id(11)] = .open }
+        inbox.apply(EventBatch([.currentUserUpdated]))
+
+        #expect(inbox.rows.first?.hidesAccessories == false)
+        inbox.close()
+    }
+
+    @Test
+    func aRowWhoseChannelTheStoreLacksHasNoCard() async throws {
+        store.update { $0.mentions = mentioned([self.mention(104), self.mention(103, in: 99), self.mention(102)]) }
+        let inbox = await opened()
+
+        #expect(shown(inbox) == [104, 102])
+        inbox.close()
+    }
+
     // The official client draws such a row's text alone: nothing under it until the user agrees.
     @Test
     func aRowBehindTheAgeGateShowsItsTextAlone() async throws {
@@ -505,6 +616,38 @@ final class InboxModelTests {
                 .setInboxOpen(true), .setMentionsFilter(MentionsFilter(everyone: false, roles: true, guildId: nil)),
                 .loadMentions,
             ])
+    }
+
+    // The popout tells the core its filter as it shows.
+    @Test
+    func aFilterBeforeOpeningWaitsForIt() async throws {
+        let inbox = model()
+
+        inbox.setFilter(InboxFilter(everyone: false))
+        #expect(inboxCalls.isEmpty)
+        #expect(inbox.pendingLoad == nil)
+        #expect(memory.inboxFilter == InboxFilter(everyone: false))
+        await inbox.open()
+
+        #expect(
+            inboxCalls == [
+                .setInboxOpen(true), .setMentionsFilter(MentionsFilter(everyone: false, roles: true, guildId: nil)),
+                .loadMentions,
+            ])
+        inbox.close()
+    }
+
+    // At home "this server" is all servers, which the core already has.
+    @Test
+    func aFilterTheCoreHasAsksNothing() async throws {
+        let inbox = await opened(in: nil)
+
+        inbox.setFilter(InboxFilter(allServers: false))
+
+        #expect(inbox.filter == InboxFilter())
+        #expect(inbox.pendingLoad == nil)
+        #expect(inboxCalls == [.setInboxOpen(true), .loadMentions])
+        inbox.close()
     }
 
     @Test
