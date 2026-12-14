@@ -304,6 +304,26 @@ fn a_row_only_the_list_has_is_reacted_to_and_acted_on() {
 }
 
 #[test]
+fn a_reply_to_a_row_only_the_list_has_is_held() {
+    let mut state = inbox();
+    create(&mut state, message(400_000_000_000_000_101, GENERAL));
+    let (channel, row) = (id(GENERAL), id(400_000_000_000_000_101));
+    let now = state.now_millis();
+    assert!(state.message(channel, row).is_none());
+    assert!(state.message_actions(channel, row, now).reply);
+
+    let held = state.hold_reply(channel, row, now, &mut Vec::new());
+
+    assert!(held);
+    assert_eq!(state.held_reply(channel), Some(row));
+    assert!(target_loaded(&state, GENERAL, 400_000_000_000_000_101));
+    assert!(
+        state.answered(channel, row, now).is_some(),
+        "a reply to it sends"
+    );
+}
+
+#[test]
 fn the_check_and_recent_mention_delete_remove_a_row_at_once() {
     let mut state = inbox();
     create(&mut state, message(400_000_000_000_000_101, GENERAL));
