@@ -1075,11 +1075,19 @@ public final class SessionModel {
         threadBrowser = nil
         inbox = InboxModel(
             guildId: placeGuild, store: store, account: account, memory: memory,
-            jump: { [weak self] message, channel, shift in
-                if !shift {
-                    self?.closeInbox()
+            jump: { [weak self] message, channelId, shift in
+                guard let self else {
+                    return
                 }
-                self?.jump(to: message, in: channel)
+                if !shift {
+                    closeInbox()
+                }
+                // A voice or stage chat opens its server, as a notification's click does.
+                if let found = store.channel(id: channelId), !found.opensPage, let guild = found.guildId {
+                    open(.guild(guild))
+                } else {
+                    jump(to: message, in: channelId)
+                }
             })
     }
 

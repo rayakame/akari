@@ -78,6 +78,23 @@ final class InboxSessionTests {
         session.close()
     }
 
+    // Akari doesn't open a voice or stage channel's chat yet: as a notification's click, its server.
+    @Test(arguments: [ChannelType.guildVoice, .guildStageVoice])
+    func jumpToAVoiceChatsMentionOpensItsServer(kind: ChannelType) async throws {
+        store.update { state in
+            state.channels[id(13)] = channel(13, kind: kind, name: "Lounge")
+            state.mentions = mentioned([self.mention(103, in: 13)])
+        }
+        let session = session(at: .guild(id(2)), channel: 41)
+        let inbox = try await opened(session)
+
+        inbox.jump(to: try #require(inbox.rows.first), shift: false)
+
+        #expect(session.place == .guild(id(1)))
+        #expect(session.inbox == nil)
+        session.close()
+    }
+
     @Test
     func goingHomeInThisServerModeFallsBackToAllServers() async throws {
         memory.inboxFilter = InboxFilter(allServers: false)

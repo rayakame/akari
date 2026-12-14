@@ -123,6 +123,8 @@ The filter button's menu has three checkable items:
   collapses; Akari leaves it out. A DM shows no activity: Akari has no presence yet.*
 - *Jump and ✓ are the SF Symbols `arrow.right.circle` and `checkmark` in the pins card's 32
   square buttons, 8 apart.*
+- *Jump on a mention in a voice or stage channel's chat opens its server, as a notification's
+  click does: Akari doesn't open those chats yet. The official client opens the chat.*
 - *A page that failed with no card to show says "Akari couldn't load your mentions." with "Try
   Again" in the empty state's place, which asks for that page again: the first, or the next one
   once every card went; the official client keeps its spinner. Where cards show (an earlier
