@@ -613,6 +613,49 @@ final class InboxWindowsTests {
     }
 }
 
+// The channel's header over a card, drawn alone on the card's surface.
+@MainActor
+struct InboxChannelHeaderTests {
+    func drawn(_ header: InboxModel.Header, theme: NSAppearance.Name = .darkAqua) throws -> Rendered {
+        let size = NSSize(width: InboxLayout.cardWidth, height: 60)
+        return try Rendered(
+            InboxChannelHeader(header: header, jump: {}, check: {})
+                .frame(width: size.width, height: size.height, alignment: .top)
+                .background(Color(nsColor: Palette.surfaceHigher))
+                .ignoresSafeArea(),
+            appearance: theme, size: size)
+    }
+
+    // Where the row through the icon's middle leaves the card's color, up to the name.
+    func iconSpan(_ image: Rendered) -> (from: CGFloat, to: CGFloat)? {
+        let y = Int((InboxLayout.channelTop + InboxLayout.channelRow / 2) * image.scale)
+        let card = image.pixel(0, y)
+        let inked = (0..<Int(52 * image.scale)).filter { !same(image.pixel($0, y), card) }
+        guard let first = inked.first, let last = inked.last else {
+            return nil
+        }
+        return (CGFloat(first) / image.scale, CGFloat(last + 1) / image.scale)
+    }
+
+    // GuildIcon's small size; avatars and a group's icon are 32.
+    @Test
+    func aServersIconIs30AndAnAvatar32() throws {
+        let server = InboxModel.Header(
+            channelId: ChannelId(rawValue: 11), guildId: GuildId(rawValue: 1), kind: .guildText, name: "general",
+            place: "Akari Lab", icon: .server(name: "Akari Lab", icon: nil))
+        let person = InboxModel.Header(
+            channelId: ChannelId(rawValue: 20), guildId: nil, kind: .dm, name: "Ray", place: nil,
+            icon: .avatar(.defaultAvatar(index: 1)))
+
+        let tile = try #require(iconSpan(try drawn(server)))
+        let disc = try #require(iconSpan(try drawn(person)))
+
+        #expect(tile.from == InboxLayout.channelLeading && tile.to == InboxLayout.channelLeading + 30, "\(tile)")
+        #expect(disc.from >= InboxLayout.channelLeading && disc.to <= InboxLayout.channelLeading + 32, "\(disc)")
+        #expect(disc.to - disc.from > 30, "\(disc)")
+    }
+}
+
 // The title bar's button: muted at rest, lit under the pointer with its box, active while the
 // popout is open, without its tooltip then and selected for VoiceOver.
 @MainActor

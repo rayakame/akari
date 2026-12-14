@@ -86,12 +86,12 @@ The filter button's menu has three checkable items:
   card (`surfaceHigher`, a 1 `borderSubtle` border, radius 8) has its channel's header, then the
   message 12 under it and 12 above the card's bottom, as the list draws it, without the avatar's
   animation; the official client draws it compact where the user chose the compact layout.
-- **The channel's header:** the server's icon (a DM: the person's avatar; a group: its icon),
-  the channel's symbol and name (16 semibold on a 20 line, `textDefault`; a DM or a group without
-  the symbol), and under it at 12 on a 16 line: "Server › category" for a channel in a category,
-  the server's name for one without, "Server › parent" for a thread or a post, "N Members" for a
-  group ("1 Member", "No Members"), and the person's activity for a DM. A click on the header
-  jumps as Jump does.
+- **The channel's header:** the server's icon at 30 with the server's name as its tooltip (a DM:
+  the person's avatar; a group: its icon; both at 32), the channel's symbol and name (16
+  semibold on a 20 line, `textDefault`; a DM or a group without the symbol), and under it at 12
+  on a 16 line: "Server › category" for a channel in a category, the server's name for one
+  without, "Server › parent" for a thread or a post, "N Members" for a group ("1 Member", "No
+  Members"), and the person's activity for a DM. A click on the header jumps as Jump does.
 - **Jump and ✓** stand at the header's right, always shown: small secondary icon buttons,
   "Jump to Message" and "Mark As Read" (their tooltips and VoiceOver names).
 - **Jump** goes to the message in its channel, opening the channel where it lives and loading
@@ -117,8 +117,9 @@ The filter button's menu has three checkable items:
 *Akari:*
 
 - *The header's stylesheet isn't in the copy: it is 12 under the card's top, 16 from its left
-  and 12 from its right, a 36 row with the icon at 32 (a server's with corners of 8, an avatar
-  round), 8 apart; the name's symbol is the channel list's SF Symbol at 11. The official header
+  and 12 from its right, a 36 row with the icon and the name 8 apart; a server's icon has
+  corners of 8 (the icon's own stylesheet rounds it fully, which the header's may change), an
+  avatar is round; the name's symbol is the channel list's SF Symbol at 11. The official header
   also has a chevron, from the Unreads tab's collapsing sections, which the Mentions tab never
   collapses; Akari leaves it out. A DM shows no activity: Akari has no presence yet.*
 - *Jump and ✓ are the SF Symbols `arrow.right.circle` and `checkmark` in the pins card's 32

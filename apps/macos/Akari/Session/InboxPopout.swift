@@ -27,6 +27,8 @@ enum InboxLayout {
     static let channelTrailing: CGFloat = 12
     static let channelRow: CGFloat = 36
     static let channelIcon: CGFloat = 32
+    // GuildIcon's small size, from its own stylesheet.
+    static let serverIcon: CGFloat = 30
     static let channelGap: CGFloat = 8
     static let buttonsGap: CGFloat = 8
     static let messageMargin: CGFloat = 12
@@ -472,7 +474,8 @@ struct InboxChannelHeader: View {
     @ViewBuilder private var icon: some View {
         switch header.icon {
         case .server(let name, let key):
-            ServerPicture(name: name, icon: key, size: InboxLayout.channelIcon, cornerRadius: 8)
+            ServerPicture(name: name, icon: key, size: InboxLayout.serverIcon, cornerRadius: 8)
+                .help(name)
         case .avatar(let key):
             UserAvatar(key: key, size: InboxLayout.channelIcon)
         }
