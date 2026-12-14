@@ -242,7 +242,8 @@ impl State {
             || concern.allows_no_messages()
             || concern.ignored_author
             || (self.focused && self.open.contains(&judged))
-            || message.kind == MessageType::Changelog;
+            || message.kind == MessageType::Changelog
+            || (!message.kind.is_user_message() && !self.has_system_text(channel, message));
         if held_back {
             return false;
         }
@@ -276,6 +277,41 @@ impl State {
             Place::Dm { .. } | Place::GroupDm { .. } | Place::Channel { .. } => {
                 concern.allows_all_messages() || concern.mentions.any(concern.suppress)
             }
+        }
+    }
+
+    // Module 411238 throws and posts nothing when SystemMessageUtils.stringify (module 779014)
+    // has no text for a system message.
+    fn has_system_text(&self, channel: &Channel, message: &model::Message) -> bool {
+        match message.kind {
+            MessageType::RecipientAdd | MessageType::RecipientRemove => {
+                !message.mentions.is_empty()
+            }
+            MessageType::Call => message.call.as_ref().is_some_and(|call| {
+                self.entities
+                    .me()
+                    .is_none_or(|me| !call.participants.contains(&me))
+            }),
+            MessageType::PurchaseNotification => message
+                .purchase_notification
+                .as_ref()
+                .and_then(|purchase| purchase.guild_product_purchase.as_ref())
+                .is_some(),
+            MessageType::GuildIncidentAlertModeEnabled
+            | MessageType::GuildIncidentAlertModeDisabled => channel
+                .guild_id
+                .is_some_and(|guild| self.entities.guilds.contains_key(&guild)),
+            MessageType::AutoModerationAction
+                if message
+                    .embeds
+                    .iter()
+                    .any(|embed| embed.kind.as_deref() == Some("auto_moderation_notification")) =>
+            {
+                channel
+                    .guild_id
+                    .is_some_and(|guild| self.entities.guilds.contains_key(&guild))
+            }
+            _ => true,
         }
     }
 

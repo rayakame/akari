@@ -271,3 +271,34 @@ fn bodies_follow_the_clients_order() {
     );
     assert_eq!(body(emptied), NotificationBody::Empty);
 }
+
+#[test]
+fn system_messages_without_banner_text_keep_no_notification_and_evict_none() {
+    use super::notify::{NEW, chat, kept, notified, notifying};
+
+    let mut state = notifying(|_| {});
+    assert_eq!(
+        notified(&mut state, "MESSAGE_CREATE", chat(1, GROUP)).len(),
+        1
+    );
+
+    for offset in 2..=22 {
+        let mut call = chat(offset, GROUP);
+        call["type"] = 3.into();
+        call["call"] = json!({"participants": [MIRA.to_string(), ME.to_string()]});
+        assert!(
+            notified(&mut state, "MESSAGE_CREATE", call).is_empty(),
+            "a call the user is in has no banner text"
+        );
+    }
+
+    let mut empty_add = chat(23, GROUP);
+    empty_add["type"] = 1.into();
+    assert!(notified(&mut state, "MESSAGE_CREATE", empty_add).is_empty());
+
+    let mut empty_purchase = chat(24, GROUP);
+    empty_purchase["type"] = 44.into();
+    assert!(notified(&mut state, "MESSAGE_CREATE", empty_purchase).is_empty());
+
+    assert_eq!(kept(&state, GROUP), [NEW + 1]);
+}
