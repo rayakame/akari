@@ -24,6 +24,7 @@ use crate::subscription::{StoreEvent, StoreSubscription};
 const MENTION: MessageId = MessageId::new(1_580_000_000_000_000_001);
 const LATER: MessageId = MessageId::new(1_580_000_000_000_000_002);
 const MIRA: UserId = UserId::new(100_000_000_000_000_002);
+const KAI: UserId = UserId::new(100_000_000_000_000_077);
 
 struct Online {
     account: Arc<Account>,
@@ -162,10 +163,20 @@ fn span_kinds(formatted: &FormattedText) -> Vec<(SpanKind, Option<u16>)> {
 #[tokio::test]
 async fn a_notification_crosses_as_a_record_read_by_its_ids() {
     let mut online = online_with(None, |_| {}).await;
-    let content = "**hey** <@100000000000000002>, `<@1>` in <#300000000000000002> ||now|| \
-        <t:1700000000:R> <:wave:5>";
+    // Offsets past an emoji outside the BMP differ in bytes and in UTF-16; Kai is named only by
+    // the message.
+    let content = "\u{1f389} **hey** <@100000000000000077>, `<@1>` in <#300000000000000002> \
+        ||now|| <t:1700000000:R> <:wave:5>";
+    let mut created = mention(MENTION, content);
+    created["d"]["mentions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": KAI.get().to_string(), "username": "kai", "global_name": "Kai",
+            "avatar": null, "discriminator": "0",
+        }));
 
-    send(&mut online.ws, mention(MENTION, content)).await;
+    send(&mut online.ws, created).await;
     events_until(&online.subscription, |event| *event == added(MENTION)).await;
     let store = online.account.store();
     let record = store.notification(GENERAL, MENTION).unwrap();
@@ -199,19 +210,19 @@ async fn a_notification_crosses_as_a_record_read_by_its_ids() {
     assert_eq!(
         span_kinds(&text.formatted),
         [
-            text_at(0, 8),
+            text_at(0, 11),
             (
                 SpanKind::User {
-                    id: MIRA,
+                    id: KAI,
                     name: MentionName::Known {
-                        name: "Mira".to_owned()
+                        name: "Kai".to_owned()
                     }
                 },
                 None
             ),
-            text_at(29, 31),
-            (SpanKind::Code { start: 32, end: 36 }, None),
-            text_at(37, 41),
+            text_at(32, 34),
+            (SpanKind::Code { start: 35, end: 39 }, None),
+            text_at(40, 44),
             (
                 SpanKind::Channel {
                     id: GENERAL,
@@ -222,9 +233,9 @@ async fn a_notification_crosses_as_a_record_read_by_its_ids() {
                 },
                 None
             ),
-            text_at(62, 63),
-            (SpanKind::Text { start: 65, end: 68 }, Some(0)),
-            text_at(70, 71),
+            text_at(65, 66),
+            (SpanKind::Text { start: 68, end: 71 }, Some(0)),
+            text_at(73, 74),
             (
                 SpanKind::Timestamp {
                     seconds: 1_700_000_000,
@@ -232,7 +243,7 @@ async fn a_notification_crosses_as_a_record_read_by_its_ids() {
                 },
                 None
             ),
-            text_at(87, 88),
+            text_at(90, 91),
             (
                 SpanKind::Emoji {
                     name: "wave".to_owned(),
@@ -250,7 +261,7 @@ async fn a_notification_crosses_as_a_record_read_by_its_ids() {
     let code = text.formatted.blocks[0].spans[3].clone();
     assert_eq!(
         (code.start, code.end),
-        (31, 37),
+        (34, 40),
         "the source keeps its backticks"
     );
     assert_eq!(store.notification_ids(GENERAL), [MENTION]);
