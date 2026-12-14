@@ -249,4 +249,33 @@ final class InboxSessionTests {
         try await eventually { self.count(.loadMentions) == 2 }
         session.close()
     }
+
+    @Test
+    func closingTheConnectionOrOpeningAThreadFormClosesTheInboxAndTellsTheCore() async throws {
+        store.update { state in
+            state.threadCreations[id(11)] = ThreadCreation(public: true, private: true)
+        }
+        let first = session()
+        _ = try await opened(first)
+        first.openThreadForm(in: id(11), location: .threadBrowserToolbar)
+        #expect(first.inbox == nil)
+        #expect(inboxCalls.last == .setInboxOpen(false))
+
+        _ = try await opened(first)
+        first.openNotified(NotificationRoute(account: id(1), channel: id(12), guild: id(1), message: id(500)))
+        #expect(first.inbox == nil)
+        #expect(inboxCalls.last == .setInboxOpen(false))
+
+        _ = try await opened(first)
+        first.apply(EventBatch([.connection(state: .closed(error: .Stopped))]))
+        #expect(first.inbox == nil)
+        #expect(inboxCalls.last == .setInboxOpen(false))
+        first.close()
+
+        let second = session()
+        _ = try await opened(second)
+        second.close()
+        #expect(second.inbox == nil)
+        #expect(inboxCalls.last == .setInboxOpen(false))
+    }
 }

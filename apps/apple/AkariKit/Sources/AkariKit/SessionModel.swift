@@ -510,6 +510,7 @@ public final class SessionModel {
         }
         pendingNotification = nil
         spotToRestore = nil
+        closeInbox()
         if let found = store.channel(id: route.channel), !found.opensPage, let guild = found.guildId {
             open(.guild(guild))
         } else {
@@ -732,6 +733,7 @@ public final class SessionModel {
         clickedThread = nil
         threadBrowser = nil
         closePins()
+        closeInbox()
         if messages?.channelId != parent {
             go(to: parent)
         }
@@ -1535,7 +1537,7 @@ public final class SessionModel {
         ended = true
         reactors = nil
         pins?.retire()
-        inbox?.retire()
+        closeInbox()
         updateReading()
         tellOpenChannels()
         account.close()
@@ -2158,7 +2160,7 @@ public final class SessionModel {
         ended = true
         reactors = nil
         pins?.retire()
-        inbox?.retire()
+        closeInbox()
         connection = .closed(error: error)
         updateReading()
         onClosed(error)
