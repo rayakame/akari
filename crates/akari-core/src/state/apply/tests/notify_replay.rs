@@ -105,3 +105,24 @@ fn a_new_session_drops_the_replay() {
         "live again"
     );
 }
+
+#[test]
+fn a_deleted_or_answered_message_during_the_replay_doesnt_notify() {
+    let mut state = notifying(|_| {});
+    state.connection_lost();
+    create(&mut state, mention(1, GENERAL));
+    create(&mut state, mention(1, VOICE));
+
+    apply(
+        &mut state,
+        "MESSAGE_DELETE",
+        json!({"id": (NEW + 1).to_string(), "channel_id": GENERAL.to_string()}),
+    );
+    let mut reply = chat(2, VOICE);
+    reply["author"]["id"] = ME.to_string().into();
+    create(&mut state, reply);
+
+    assert!(resumed(&mut state).is_empty());
+    assert!(kept(&state, GENERAL).is_empty());
+    assert!(kept(&state, VOICE).is_empty());
+}

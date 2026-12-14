@@ -194,6 +194,16 @@ impl Notifications {
         }
     }
 
+    pub(crate) fn forget_replayed(&mut self, channel: ChannelId, ids: &[MessageId]) {
+        if let Some(replay) = &mut self.replay
+            && replay
+                .get(&channel)
+                .is_some_and(|held| ids.contains(&held.record.message_id))
+        {
+            replay.remove(&channel);
+        }
+    }
+
     pub(crate) fn get(
         &self,
         channel: ChannelId,

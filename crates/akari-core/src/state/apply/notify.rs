@@ -73,6 +73,15 @@ impl State {
         let now = Timestamp::from_unix_millis(self.now_millis());
         for replayed in self.notifications.end_replay() {
             let source = &replayed.source;
+            if self
+                .entities
+                .read_states
+                .get(source.channel_id)
+                .and_then(|state| state.acked)
+                .is_some_and(|acked| acked >= source.id)
+            {
+                continue;
+            }
             let channel = self.entities.channels.get(&source.channel_id);
             let still = match replayed.record.kind {
                 NotificationKind::Message => {
