@@ -6,7 +6,7 @@ use crate::gateway::MessageUpdate;
 use crate::model::{ChannelId, GuildId, MessageId, MessageType, UserId};
 use crate::state::edits::Admitted;
 use crate::state::events::StoreEvent;
-use crate::state::reactions::{ReactionChange, react};
+use crate::state::reactions::{ReactionChange, ReactionEmoji, react};
 use crate::state::types::{Message, User};
 
 // The official client's page, and what the list keeps while the inbox is closed.
@@ -271,9 +271,9 @@ impl Windows {
         oldest: Option<MessageId>,
         users: &HashMap<UserId, Arc<User>>,
         events: &mut Vec<StoreEvent>,
-    ) -> HashSet<(ChannelId, MessageId)> {
+    ) -> Vec<(ChannelId, MessageId, Option<ReactionEmoji>)> {
         if !self.mentions.asked(&ask) {
-            return HashSet::new();
+            return Vec::new();
         }
         let mut seen = HashSet::new();
         let mut touched = HashSet::new();
@@ -301,6 +301,10 @@ impl Windows {
             rows.push(message);
         }
         let took = take_current_reactions(&self.mentions, &self.windows, &mut rows);
+        let mut took_reactions: Vec<(ChannelId, MessageId, Option<ReactionEmoji>)> = took
+            .iter()
+            .map(|&(channel, id)| (channel, id, None))
+            .collect();
         let mut interned = |user| intern(user, users, &[]);
         for (channel, missed) in std::mem::take(&mut self.mentions.missed) {
             let row = |rows: &[Arc<Message>], id: MessageId| {
@@ -329,6 +333,9 @@ impl Windows {
                     }
                     if let Some(index) = row(&rows, id) {
                         react(&mut rows[index], std::slice::from_ref(&change));
+                        if let Some(scope) = change.own_scope() {
+                            took_reactions.push((channel, id, scope.cloned()));
+                        }
                     }
                 }
             }
@@ -372,7 +379,7 @@ impl Windows {
         touched.extend(list.trim().into_iter().flatten());
         events.push(StoreEvent::MentionsChanged);
         self.loosen_many(touched.into_iter().collect());
-        took
+        took_reactions
     }
 
     pub(crate) fn fail_mentions(&mut self, ask: MentionsAsk, events: &mut Vec<StoreEvent>) {

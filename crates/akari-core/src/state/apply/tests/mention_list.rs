@@ -1903,3 +1903,68 @@ fn a_later_page_stays_ordered_around_an_older_live_mention_and_trims_cleanly() {
         Some(400_000_000_000_000_270)
     );
 }
+
+#[test]
+fn a_reaction_removed_while_mentions_load_doesnt_stop_the_users_wish() {
+    use crate::state::ReactionEmoji;
+    use crate::state::apply::reactions::{OwnChange, ReactionAsk};
+
+    let mut state = ready_state();
+    let mut reacted = message(400_000_000_000_000_101, GENERAL);
+    reacted["reactions"] = json!([{
+        "emoji": {"id": null, "name": "👍"}, "count": 1, "me": true, "me_burst": false,
+        "burst_count": 0, "count_details": {"normal": 1, "burst": 0},
+    }]);
+    load(
+        &mut state,
+        MentionsLoad::First,
+        std::slice::from_ref(&reacted),
+    );
+    // Reconnect marks the list stale so a fresh First page can be asked while the row stays.
+    apply(&mut state, "READY", ready_value());
+    let ask = begin(&mut state, MentionsLoad::First).0.unwrap();
+
+    // While the page loads, another client or moderator clears reactions, then the user clicks 👍.
+    apply(
+        &mut state,
+        "MESSAGE_REACTION_REMOVE_ALL",
+        json!({
+            "channel_id": GENERAL.to_string(),
+            "message_id": "400000000000000101",
+        }),
+    );
+    let emoji = ReactionEmoji::unicode("👍");
+    let mut events = Vec::new();
+    let wish = state
+        .want_reaction(
+            id(GENERAL),
+            id(400_000_000_000_000_101),
+            &emoji,
+            OwnChange::React,
+            0,
+            &mut events,
+        )
+        .unwrap();
+    assert_eq!(
+        state.ask_reaction(wish.channel, wish.message, &wish.emoji),
+        Some(ReactionAsk {
+            add: true,
+            burst: false,
+        })
+    );
+
+    // The page predates REMOVE_ALL and still lists me: true.
+    finish(&mut state, ask, &[reacted], 1);
+    assert_eq!(state.mentions().items[0].reactions().len(), 1);
+
+    // If Discord refuses the PUT, the pill must roll back to empty rather than keep the stale wire copy.
+    assert!(
+        state.reaction_answered(wish.channel, wish.message, &wish.emoji, false),
+        "refused PUT must report refusal after stale mentions page"
+    );
+    state.settle_reaction(wish.channel, wish.message, &wish.emoji, &mut events);
+    assert!(
+        state.mentions().items[0].reactions().is_empty(),
+        "stale mentions page must not overwrite OwnReaction.discord when live removal was replayed"
+    );
+}

@@ -183,8 +183,8 @@ impl State {
         for (channel, wire) in wire {
             let took: Vec<_> = took
                 .iter()
-                .filter(|(took_channel, _)| *took_channel == channel)
-                .map(|&(_, id)| (id, None))
+                .filter(|(took_channel, _, _)| *took_channel == channel)
+                .map(|(_, id, scope)| (*id, scope.clone()))
                 .collect();
             self.reconcile_reacting_after_mentions(channel, &wire, &took, events);
         }
