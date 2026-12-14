@@ -435,6 +435,24 @@ final class InboxPopoutTests {
         close(session)
     }
 
+    // Opening a full page doesn't ask for page 2 before scrolling, while removing cards until the
+    // document shrinks into range does.
+    @Test
+    func aFullFirstPageDoesntAskForMoreBeforeScrollingUntilRemovalsShrinkIt() async throws {
+        fake.mentions = 25
+        fake.mentionsMore = true
+        let (session, inbox) = try await opened()
+        let view = host(inbox)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!calls.contains("more"), "a full first page doesn't ask for more before scrolling")
+
+        for row in inbox.rows.prefix(23) {
+            inbox.remove(row)
+        }
+        try await waitUntil("shrinking into range loads more") { calls.contains("more") }
+        close(session)
+    }
+
     @Test
     func theNextPagesSpinnerShowsUnderTheCards() async throws {
         fake.mentionsMore = true
