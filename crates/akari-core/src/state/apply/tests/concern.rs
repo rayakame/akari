@@ -516,3 +516,30 @@ fn every_message_counts_only_where_all_messages_notify_unmuted_outside_voice_cha
         "a muted category"
     );
 }
+
+#[test]
+fn everyone_in_a_muted_group_dm_counts_unless_suppressed() {
+    let mut everyone = dm_message(400_000_000_000_000_129, GROUP);
+    everyone["mentions"] = json!([]);
+    everyone["mention_everyone"] = true.into();
+
+    let allowed = ready_where(|ready| {
+        ready["user_guild_settings"]["entries"][1]["channel_overrides"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"channel_id": GROUP.to_string(), "muted": true}));
+    });
+    assert_eq!(
+        concern(&allowed, everyone.clone()).counts(false),
+        Some(Counted::Mention)
+    );
+
+    let suppressed = ready_where(|ready| {
+        ready["user_guild_settings"]["entries"][1]["suppress_everyone"] = true.into();
+        ready["user_guild_settings"]["entries"][1]["channel_overrides"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"channel_id": GROUP.to_string(), "muted": true}));
+    });
+    assert_eq!(concern(&suppressed, everyone).counts(false), None);
+}

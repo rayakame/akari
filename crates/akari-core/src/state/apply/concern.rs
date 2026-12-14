@@ -109,7 +109,7 @@ impl Concern {
         let muted_here = self.muted.channel || self.muted.thread;
         let (joined, voice) = match self.place {
             Place::Dm { .. } | Place::GroupDm { .. } => {
-                return (!self.removal && (self.mentions.direct || !muted_here))
+                return (!self.removal && (self.mentions.any(self.suppress) || !muted_here))
                     .then_some(Counted::Mention);
             }
             Place::Thread { joined, .. } => (joined, false),
