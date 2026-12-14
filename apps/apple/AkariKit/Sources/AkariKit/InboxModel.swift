@@ -134,6 +134,10 @@ public final class InboxModel {
     @ObservationIgnored private var asking = false
     @ObservationIgnored private var askAgain = false
     @ObservationIgnored private var retired = false
+    // What `rows` currently reads from the store: unrelated batches skip `reread()`.
+    @ObservationIgnored private var watchedUsers: Set<UserId> = []
+    @ObservationIgnored private var watchedChannels: Set<ChannelId> = []
+    @ObservationIgnored private var watchedGuilds: Set<GuildId?> = []
     // The view reports the end on every update: after a page that moved no row, only the button asks.
     @ObservationIgnored private var endSpent = false
     // The load a filter, a server or a batch asked for last; tests wait on it.
@@ -318,13 +322,14 @@ public final class InboxModel {
     }
 
     private func headersChanged(_ batch: EventBatch) -> Bool {
-        if batch.currentUserChanged || !batch.usersChanged.isEmpty {
+        if batch.currentUserChanged || !batch.usersChanged.isDisjoint(with: watchedUsers) {
             return true
         }
-        let guilds = Set(rows.map(\.header.guildId))
-        return guilds.contains { guild in
-            batch.channelsChanged[guild] != nil
-                || guild.map { batch.guildsChanged.contains($0) || batch.membersChanged.contains($0) } == true
+        if batch.channelsChanged.values.contains(where: { !$0.isDisjoint(with: watchedChannels) }) {
+            return true
+        }
+        return watchedGuilds.contains { guild in
+            guild.map { batch.guildsChanged.contains($0) || batch.membersChanged.contains($0) } == true
         }
     }
 
@@ -383,11 +388,14 @@ public final class InboxModel {
         let replies = ReplyLine.batch(for: items, in: store)
         var headers = Headers(store: store)
         var rows: [Row] = []
+        var watchedUsers: Set<UserId> = []
+        var watchedChannels: Set<ChannelId> = []
+        var watchedGuilds: Set<GuildId?> = []
         for (index, message) in items.enumerated() {
             guard let channel = headers.channel(message.channelId) else {
                 continue
             }
-            let hides = if case .ask = store.ageGate(channelId: message.channelId) { true } else { false }
+            let hides = channel.hidesAccessories
             var shown = message
             if hides {
                 shown.attachments = []
@@ -400,12 +408,53 @@ public final class InboxModel {
             let context = Message.NoticeContext.reading(
                 shown, by: userId, in: channel.place, guild: channel.header.guildId, store: store,
                 name: \.displayName)
+            let reply = replies[index]
+            watchedGuilds.insert(channel.header.guildId)
+            watchedChannels.insert(message.channelId)
+            if let parent = channel.parentId {
+                watchedChannels.insert(parent)
+            }
+            if let ref = message.reference?.channelId {
+                watchedChannels.insert(ref)
+            }
+            if let alert = context.alertChannelId {
+                watchedChannels.insert(alert)
+            }
+            watchedUsers.formUnion(channel.recipientIds)
+            watchedUsers.insert(message.author.id)
+            for mentioned in message.mentions {
+                watchedUsers.insert(mentioned.id)
+            }
+            if let actor = message.actor {
+                watchedUsers.insert(actor.id)
+            }
+            if let participants = message.call?.participants {
+                watchedUsers.formUnion(participants)
+            }
+            if let reply {
+                watchedChannels.insert(reply.channelId)
+                if let author = reply.author {
+                    watchedUsers.insert(author.id)
+                }
+            }
+            for block in shown.formatted.blocks {
+                for span in block.spans {
+                    switch span.kind {
+                    case .user(let id, _): watchedUsers.insert(id)
+                    case .channel(let id, _, _): watchedChannels.insert(id)
+                    default: break
+                    }
+                }
+            }
             rows.append(
                 Row(
                     row: MessageListModel.Row(
-                        id: message.id, message: shown, noticeContext: context, reply: replies[index]),
+                        id: message.id, message: shown, noticeContext: context, reply: reply),
                     header: channel.header, hidesAccessories: hides))
         }
+        self.watchedUsers = watchedUsers
+        self.watchedChannels = watchedChannels
+        self.watchedGuilds = watchedGuilds
         if rows != self.rows {
             if rows.map(\.id) != self.rows.map(\.id) {
                 endSpent = false
@@ -443,6 +492,9 @@ public final class InboxModel {
         struct Made {
             let header: Header
             let place: Message.NoticeContext.Place
+            let hidesAccessories: Bool
+            let parentId: ChannelId?
+            let recipientIds: [UserId]
         }
 
         let store: Store
@@ -456,7 +508,13 @@ public final class InboxModel {
             if let known = made[id] {
                 return known
             }
-            let found = store.channel(id: id).map { Made(header: make($0), place: .init($0, in: store)) }
+            let found = store.channel(id: id).map { channel in
+                let hides = if case .ask = store.ageGate(channelId: channel.id) { true } else { false }
+                return Made(
+                    header: make(channel), place: .init(channel, in: store),
+                    hidesAccessories: hides, parentId: channel.parentId,
+                    recipientIds: channel.recipientIds)
+            }
             made[id] = found
             return found
         }
