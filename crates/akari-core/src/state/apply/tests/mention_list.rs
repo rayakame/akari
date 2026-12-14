@@ -1968,3 +1968,24 @@ fn a_reaction_removed_while_mentions_load_doesnt_stop_the_users_wish() {
         "stale mentions page must not overwrite OwnReaction.discord when live removal was replayed"
     );
 }
+
+#[test]
+fn a_guild_outage_keeps_a_listed_replys_preview_when_the_guild_returns() {
+    const G3_CHAN: u64 = 300_000_000_000_000_031;
+    let mut state = inbox();
+    apply(&mut state, "GUILD_CREATE", guild_create(G3));
+    create(
+        &mut state,
+        reply(400_000_000_000_000_299, G3_CHAN, 400_000_000_000_000_050),
+    );
+    assert!(target_loaded(&state, G3_CHAN, 400_000_000_000_000_050));
+
+    apply(
+        &mut state,
+        "GUILD_DELETE",
+        json!({"id": G3.to_string(), "unavailable": true}),
+    );
+    apply(&mut state, "GUILD_CREATE", guild_create(G3));
+
+    assert!(target_loaded(&state, G3_CHAN, 400_000_000_000_000_050));
+}

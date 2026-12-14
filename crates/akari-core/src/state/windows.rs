@@ -2269,7 +2269,7 @@ impl Windows {
         self.drop_starter(channel);
         self.drop_pins(channel);
         self.holds.remove(&channel);
-        self.targets.drop_channel(channel);
+        self.prune_targets(channel);
         cross.sort_unstable();
         cross.dedup();
         for target_channel in cross {
