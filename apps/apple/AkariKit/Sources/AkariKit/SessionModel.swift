@@ -693,7 +693,7 @@ public final class SessionModel {
     /// the channel, else the channel opens where it lives and jumps once its list is open.
     public func jump(to message: MessageId, in channel: ChannelId) {
         if let list = [messages, split].compactMap({ $0 }).first(where: { $0.channelId == channel }) {
-            if list.jumpOnOpen != nil {
+            if list.jumpOnOpen != nil || store.ageGate(channelId: channel) != .open {
                 list.jumpOnOpen = message
             } else {
                 jumping = Task { await list.jump(to: message) }

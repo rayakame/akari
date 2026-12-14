@@ -278,4 +278,26 @@ final class InboxSessionTests {
         #expect(second.inbox == nil)
         #expect(inboxCalls.last == .setInboxOpen(false))
     }
+
+    @Test
+    func jumpingToAnAlreadySelectedAgeGatedChannelWaitsForTheAgreement() async throws {
+        store.update { state in
+            state.ageGates[id(11)] = .ask(server: false)
+            state.mentions = mentioned([self.mention(500, in: 11)])
+        }
+        let session = session()
+        #expect(session.messages?.channelId == id(11))
+        let inbox = try await opened(session)
+
+        inbox.jump(to: try #require(inbox.rows.first), shift: false)
+        await finished(session.jumping)
+
+        #expect(session.jumping == nil)
+        #expect(session.messages?.jumpOnOpen == id(500))
+        #expect(
+            !store.log.calls.contains { call in
+                if case .load(id(11), .around) = call { true } else { false }
+            })
+        session.close()
+    }
 }
