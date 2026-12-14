@@ -5,7 +5,7 @@ import AppKit
 final class AppDockTile: DockTile {
     private let tile: NSDockTile
 
-    init(_ tile: NSDockTile = NSApp.dockTile) {
+    init(_ tile: NSDockTile = NSApplication.shared.dockTile) {
         self.tile = tile
     }
 
