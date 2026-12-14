@@ -760,24 +760,13 @@ fn a_channel_deleted_a_server_left_or_an_author_blocked_while_a_page_loads_reach
 
     assert_eq!(
         listed(&state),
-        [400_000_000_000_000_296, 400_000_000_000_000_294],
-        "an author blocked before the page stays, as in the client"
+        [400_000_000_000_000_296],
+        "an author blocked before the page too"
     );
     assert_eq!(
         state.windows.mention_messages().count(),
-        2,
+        1,
         "left out, not hidden"
-    );
-    let removed = apply(
-        &mut state,
-        "RELATIONSHIP_REMOVE",
-        json!({"id": MIRA.to_string(), "type": 1}),
-    );
-    assert!(told(&removed), "{removed:?}");
-    assert_eq!(
-        listed(&state),
-        [400_000_000_000_000_296],
-        "until the next relationship dispatch"
     );
 }
 
@@ -828,6 +817,39 @@ fn the_next_page_goes_on_from_the_oldest_message_discord_listed() {
         Some(Some(400_000_000_000_000_275)),
         "not the oldest row, which would ask for Kai's again"
     );
+}
+
+// READY names BLOCKED as blocked and IGNORED as ignored.
+#[test]
+fn a_page_leaves_out_authors_blocked_or_ignored_before_it_and_still_pages_on() {
+    let mut state = ready_state();
+    open(&mut state, true);
+    let mut ran = message(400_000_000_000_000_297, GENERAL);
+    ran["interaction_metadata"] =
+        json!({"id": "1", "type": 2, "user": {"id": BLOCKED.to_string(), "username": "b"}});
+    let mut first = vec![
+        message(400_000_000_000_000_299, GENERAL),
+        mira(400_000_000_000_000_298, GENERAL, by(IGNORED)),
+        ran,
+    ];
+    first.extend((0..22).map(|n| mira(400_000_000_000_000_296 - n, GENERAL, by(BLOCKED))));
+
+    load(&mut state, MentionsLoad::First, &first);
+
+    assert_eq!(listed(&state), [400_000_000_000_000_299]);
+    assert!(state.mentions().has_more);
+    let ask = begin(&mut state, MentionsLoad::More).0.unwrap();
+    assert_eq!(ask.before, Some(id(400_000_000_000_000_275)));
+    let blocked: Vec<Value> = (0..25)
+        .map(|n| mira(400_000_000_000_000_274 - n, GENERAL, by(BLOCKED)))
+        .collect();
+    finish(&mut state, ask, &blocked, 25);
+    assert_eq!(listed(&state), [400_000_000_000_000_299]);
+    assert!(
+        state.mentions().has_more,
+        "a full page of them still says more"
+    );
+    assert_eq!(next_before(&mut state), Some(Some(400_000_000_000_000_250)));
 }
 
 #[test]
@@ -1122,19 +1144,11 @@ fn an_answer_to_an_older_ask_is_dropped() {
     assert_eq!(events.iter().map(describe).collect::<Vec<_>>(), [changed()]);
 }
 
-// A page row by an ignored user mentioning @everyone, then five live mentions: direct, @everyone,
-// a role's, another server's and a group's.
+// Five live mentions: direct, @everyone, a role's, another server's and a group's.
 fn five_listed() -> State {
     let mut state = ready_state();
     apply(&mut state, "GUILD_CREATE", guild_create(G3));
-    load(
-        &mut state,
-        MentionsLoad::First,
-        &[mira(400_000_000_000_000_100, GENERAL, |message| {
-            message["author"]["id"] = IGNORED.to_string().into();
-            message["mention_everyone"] = true.into();
-        })],
-    );
+    load(&mut state, MentionsLoad::First, &[]);
     create(&mut state, message(400_000_000_000_000_101, GENERAL));
     create(&mut state, mira(400_000_000_000_000_102, GENERAL, everyone));
     create(&mut state, mira(400_000_000_000_000_103, THREAD, role));
@@ -1161,7 +1175,7 @@ fn narrowing_the_filter_refilters_and_widening_keeps_the_rows_until_the_next_pag
             400_000_000_000_000_102,
             400_000_000_000_000_101
         ],
-        "a role's goes, @everyone stays, and so does nothing an ignored user sent"
+        "a role's goes, @everyone stays"
     );
     assert_eq!(state.mentions().state, MentionsState::NotLoaded);
     filter(&mut state, MentionsFilter::new(false, false, None));

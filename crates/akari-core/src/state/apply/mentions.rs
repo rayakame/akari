@@ -144,10 +144,11 @@ impl State {
             return;
         }
         let oldest = messages.iter().map(|message| message.id).min();
-        let windows = &self.windows;
+        let (windows, read_states) = (&self.windows, &self.entities.read_states);
         messages.retain(|message| {
             !windows.mentions_gone_from(message.channel_id)
-                && !senders(message).any(|user| windows.mentions_ignore(user))
+                && !senders(message)
+                    .any(|user| read_states.ignores(user) || windows.mentions_ignore(user))
         });
         // As a history page does: a message that started a thread brings it.
         self.put_threads_of(&messages, events);

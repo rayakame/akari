@@ -351,8 +351,9 @@ keeps `recentMentionFilterSettings` in its local storage, and sets it with
 - **While a page loads**, the edits, reactions, deletes and ✓ heard meanwhile reach its rows, a
   channel deleted, a server left and an author blocked or ignored meanwhile keep theirs out of
   it, and live mentions newer than a first page stay above it. Past 65,536 such changes the page
-  fails rather than hold them all. A page's rows by an author blocked before it stay until the
-  next relationship dispatch, as in the client.
+  fails rather than hold them all. A page also leaves out the messages of authors blocked or
+  ignored before it, and they still count toward a full page (*Akari:* the client keeps them
+  until the next relationship dispatch).
 - The list isn't cached, as the client's isn't. *Akari:* no new first page when a row's
   attachment link is about to expire, as the client asks on opening; Akari renews signed links
   itself ([cdn.md](cdn.md)).
