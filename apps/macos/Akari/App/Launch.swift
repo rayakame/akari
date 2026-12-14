@@ -56,7 +56,10 @@ enum Launch {
                 cacheDirectory: cache?.path(percentEncoded: false),
                 imageDirectory: images?.path(percentEncoded: false))
             LaunchLog.mark("client created")
-            return .running(AppModel(client: client))
+            return .running(
+                AppModel(
+                    client: client, presenter: UserNotificationPresenter(),
+                    dockTile: AppDockTile()))
         } catch {
             return .failed(error.localizedDescription)
         }
