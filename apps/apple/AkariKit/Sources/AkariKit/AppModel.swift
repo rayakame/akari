@@ -201,7 +201,7 @@ public final class AppModel {
         guard case .session(let session) = screen, session.userId == route.account else {
             return
         }
-        session.openNotified(channel: route.channel)
+        session.openNotified(route)
     }
 
     public func dismissWarning() {
@@ -213,6 +213,7 @@ public final class AppModel {
     }
 
     private func showLogin(_ notice: LoginNotice?) {
+        clickedWhileStarting = nil
         screen = .login(
             LoginModel(client: client, notice: notice) { [weak self] success in
                 await self?.loggedIn(success)
@@ -255,7 +256,7 @@ public final class AppModel {
         let clicked = clickedWhileStarting
         clickedWhileStarting = nil
         if let clicked, clicked.account == userId {
-            session.openNotified(channel: clicked.channel)
+            session.openNotified(clicked)
         }
         return true
     }

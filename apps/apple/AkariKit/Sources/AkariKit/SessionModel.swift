@@ -482,11 +482,15 @@ public final class SessionModel {
 
     // A channel without a page, a voice or stage chat, opens its server: Akari doesn't open
     // those chats yet.
-    func openNotified(channel: ChannelId) {
-        if let found = store.channel(id: channel), !found.opensPage, let guild = found.guildId {
+    func openNotified(_ route: NotificationRoute) {
+        let found = store.channel(id: route.channel)
+        // The cache fills the store after a launch's click: the restore or READY places it.
+        if found == nil, !sawReady {
+            spotToRestore = .init(place: route.guild.map { .guild($0) } ?? .home, channel: route.channel)
+        } else if let found, !found.opensPage, let guild = found.guildId {
             open(.guild(guild))
         } else {
-            go(to: channel)
+            go(to: route.channel)
         }
     }
 

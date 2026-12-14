@@ -120,6 +120,110 @@ final class NotificationClickTests {
         next.close()
     }
 
+    // The cache fills the store after the session starts: the click is where it opens, not the
+    // last place, and its channel isn't asked for as a thread.
+    @Test
+    func aClickThatLaunchesAkariOpensItsChannelOnceTheCacheIsRestored() async throws {
+        let (app, session) = try await launched(clicking: route(10, guild: 1), lastSpot: .init(place: .guild(id(2)), channel: id(20)))
+        let account = try #require(client.accounts.current.first)
+        #expect(session.place == .home, "the store is still empty")
+
+        account.fakeStore.update { state in
+            state.currentUser = user(42)
+            state.add(guild(1), guild(2))
+            state.list([channel(10), channel(11)], in: 1)
+            state.list([channel(20, guild: 2)], in: 2)
+        }
+        session.apply(EventBatch([.restored]))
+
+        #expect(session.place == .guild(id(1)))
+        #expect(session.messages?.channelId == id(10))
+        #expect(!account.log.calls.contains { if case .fetchThread = $0 { true } else { false } })
+        #expect(app.screen.session === session)
+        session.close()
+    }
+
+    // Without a cache READY places the session: a DM's click opens it at home.
+    @Test
+    func aClickThatLaunchesAkariWithoutACacheOpensItsChannelAtReady() async throws {
+        let (_, session) = try await launched(clicking: route(30, guild: nil), lastSpot: .init(place: .guild(id(2)), channel: id(20)))
+        let account = try #require(client.accounts.current.first)
+
+        account.fakeStore.update { state in
+            state.connection = .online
+            state.currentUser = user(42)
+            state.add(guild(2))
+            state.list([channel(20, guild: 2)], in: 2)
+            state.channels[id(30)] = dm(30, with: 7)
+            state.privateChannels = [id(30)]
+        }
+        session.apply(EventBatch([.ready]))
+
+        #expect(session.place == .home)
+        #expect(session.messages?.channelId == id(30))
+        #expect(!account.log.calls.contains { if case .fetchThread = $0 { true } else { false } })
+        session.close()
+    }
+
+    // A live session's store has every channel but threads it hasn't synced: those are fetched.
+    @Test
+    func aClickAfterReadyFetchesAThreadTheStoreDoesntHave() async throws {
+        let (app, session, account) = try await restored()
+        account.fetchedThreads.withLock { $0[id(40)] = thread(40, in: 10) }
+
+        app.openNotification(route(40, guild: 1))
+
+        try await eventually { session.messages?.channelId == id(40) }
+        #expect(account.log.calls.contains(.fetchThread(id(40), id(40))))
+        session.close()
+    }
+
+    // A click kept while starting is for that start only.
+    @Test
+    func aClickKeptWhileStartingIsDroppedWhenTheLoginScreenShows() async throws {
+        memory.lastAccount = id(42)
+        client.holdTokenLoads.withLock { $0 = true }
+        let app = AppModel(client: client, memory: memory)
+
+        async let started: Void = app.start()
+        await client.tokenLoads.pulled(1)
+        app.openNotification(route(10, guild: 1))
+        client.tokenLoads.send(())
+        await started
+        let login = try #require(app.screen.login)
+        storesKnowTheChannel()
+        let password = FakePasswordLogin()
+        client.passwordLogins.withLock { $0 = [password] }
+        login.login = "me@example.com"
+        login.password = "hunter2"
+        password.reply(.done(success: success(42)))
+
+        await login.submit()
+
+        let session = try #require(app.screen.session)
+        #expect(session.place == .home)
+        #expect(session.messages == nil)
+        session.close()
+    }
+
+    // The app's start with a click while the token loads, the store empty until a test fills it.
+    func launched(clicking route: NotificationRoute, lastSpot: AccountMemory.Spot) async throws
+        -> (AppModel, SessionModel)
+    {
+        memory.lastAccount = id(42)
+        memory.remember(lastSpot, of: id(42))
+        client.tokens.withLock { $0[id(42)] = "stored.token" }
+        client.holdTokenLoads.withLock { $0 = true }
+        let app = AppModel(client: client, memory: memory)
+
+        async let started: Void = app.start()
+        await client.tokenLoads.pulled(1)
+        app.openNotification(route)
+        client.tokenLoads.send(())
+        await started
+        return (app, try #require(app.screen.session))
+    }
+
     @Test
     func aClickWhileAkariStartsForAnotherAccountOpensNothing() async throws {
         memory.lastAccount = id(42)

@@ -62,9 +62,11 @@ screen, so views render from them without calling into Rust.
   Dock's badge, since the next session's core has no records of them. `bringForward` is the host's: it raises the main window, opening
   it again if it was closed. `openNotification(_:)` is a notification's click: it calls
   `bringForward` and opens the route's channel where it lives in the open account's session
-  (`SessionModel.openNotified(channel:)`; a voice or stage chat opens its server), keeps a
-  click that comes while the last account is being restored until its session starts, and
-  opens nothing for another account.
+  (`SessionModel.openNotified(_:)`; a voice or stage chat opens its server), keeps a click that
+  comes while the last account is being restored until its session starts (a login screen drops
+  it), and opens nothing for another account. A click whose channel the store doesn't have
+  before READY, as at a launch before the cache is read, is the place the restored cache or
+  READY opens, by the route's server.
 - `NotificationsModel` (`session.notifications`) shows the core's notifications on the
   presenter (`docs/ui/notifications.md`). For each channel a batch names
   (`notificationChannels`) it reads `notificationIds(channelId:)`, takes back what it posted
