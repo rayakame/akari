@@ -2010,3 +2010,78 @@ fn a_new_session_keeps_an_unjoined_archived_thread_that_has_a_mention_row() {
     assert!(state.channel(id(ARCHIVED)).is_some());
     assert_eq!(listed(&state), [400_000_000_000_000_299]);
 }
+
+#[test]
+fn a_guild_returning_through_the_store_or_a_private_thread_join_reveals_its_mentions() {
+    const G3_CHAN: u64 = 300_000_000_000_000_031;
+    const PRIVATE: u64 = 300_000_000_000_000_098;
+    let mut state = inbox();
+    apply(&mut state, "GUILD_CREATE", guild_create(G3));
+    create(&mut state, message(400_000_000_000_000_103, G3_CHAN));
+    state.note_mentions(&mut Vec::new());
+
+    // 1. Outage, then available GUILD_CREATE through `Store`'s `add_guild` path.
+    let down = written(
+        &mut state,
+        "GUILD_DELETE",
+        json!({"id": G3.to_string(), "unavailable": true}),
+    );
+    assert!(told(&down), "{down:?}");
+    assert!(listed(&state).is_empty());
+
+    let DispatchEvent::GuildCreate(created) = dispatch("GUILD_CREATE", &guild_create(G3)) else {
+        panic!("not a GUILD_CREATE");
+    };
+    let GatewayGuild::Available(guild) = *created else {
+        panic!("unavailable");
+    };
+    let mut events = Vec::new();
+    state.add_guild(
+        Entities::from_guild(*guild, state.entities.me()),
+        &mut events,
+    );
+    state.note_mentions(&mut events);
+    let back: Vec<String> = events.iter().map(describe).collect();
+    assert!(
+        told(&back),
+        "add_guild must refresh mention visibility: {back:?}"
+    );
+    assert_eq!(listed(&state), [400_000_000_000_000_103]);
+
+    // 2. Unjoined private thread (without MANAGE_THREADS) joined via THREAD_MEMBER_UPDATE.
+    let mut state = ready_where(|ready| {
+        not_the_owner(ready);
+        ready["merged_members"][0][0]["roles"] = json!([]);
+    });
+    let mut private = thread_object(PRIVATE);
+    private["type"] = 12.into();
+    private.as_object_mut().unwrap().remove("member");
+    apply(&mut state, "THREAD_CREATE", private);
+    load(
+        &mut state,
+        MentionsLoad::First,
+        &[message(400_000_000_000_000_204, PRIVATE)],
+    );
+    state.note_mentions(&mut Vec::new());
+    assert!(
+        listed(&state).is_empty(),
+        "unjoined private thread is hidden"
+    );
+
+    let join = written(
+        &mut state,
+        "THREAD_MEMBER_UPDATE",
+        json!({
+            "id": PRIVATE.to_string(),
+            "guild_id": G1.to_string(),
+            "user_id": ME.to_string(),
+            "flags": 0,
+            "join_timestamp": "2026-01-01T00:00:00.000000+00:00",
+        }),
+    );
+    assert!(
+        told(&join),
+        "joining a private thread must refresh mention visibility: {join:?}"
+    );
+    assert_eq!(listed(&state), [400_000_000_000_000_204]);
+}

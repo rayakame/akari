@@ -1518,6 +1518,7 @@ impl State {
         }
         let next = Arc::new(next);
         self.dirty.channel(thread);
+        self.mentions_dirty = true;
         self.entities.channels.insert(thread, next.clone());
         events.push(StoreEvent::ChannelUpdated(next));
     }
@@ -1583,6 +1584,7 @@ impl State {
 
     // The store merges an available GUILD_CREATE here without `apply`.
     pub(crate) fn add_guild(&mut self, next: Entities, events: &mut Vec<StoreEvent>) {
+        self.mentions_dirty = true;
         let behind = self.lists_behind();
         self.tracking_server_list(events, |state, events| state.merge_guild(next, events));
         self.tell_lists_behind(behind, events);

@@ -108,12 +108,15 @@ impl State {
     }
 
     fn has_mention_timeout(&self) -> bool {
-        self.windows.mention_messages().next().is_some()
-            && self
-                .entities
-                .members
-                .values()
-                .any(|member| member.communication_disabled_until.is_some())
+        self.windows.mention_messages().any(|row| {
+            self.entities
+                .channels
+                .get(&row.channel_id)
+                .filter(|channel| channel.kind == ChannelType::PrivateThread)
+                .and_then(|channel| channel.guild_id)
+                .and_then(|guild| self.entities.members.get(&guild))
+                .is_some_and(|member| member.communication_disabled_until.is_some())
+        })
     }
 
     // Module 713024 draws no row for a channel it doesn't know, nor where module 874850's `$v`
