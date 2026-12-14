@@ -187,6 +187,19 @@ struct AppDelegateTests {
         #expect(shown == 1)
     }
 
+    @Test
+    func bringingTheMainWindowForwardUnhidesBeforeOpeningAndActivating() {
+        var steps: [String] = []
+
+        AppDelegate.bringMainWindowForward(
+            unhide: { steps.append("unhide") },
+            openWindow: { steps.append("open") },
+            activate: { steps.append("activate") }
+        )
+
+        #expect(steps == ["unhide", "open", "activate"])
+    }
+
 }
 
 // Restores account 42 with the given account.

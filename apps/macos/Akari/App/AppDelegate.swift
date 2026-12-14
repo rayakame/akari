@@ -42,6 +42,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         notifications.open = { app.openNotification($0) }
     }
 
+    @MainActor static func bringMainWindowForward(
+        unhide: () -> Void = { NSApp.unhide(nil) },
+        openWindow: () -> Void,
+        activate: () -> Void = { NSApp.activate() }
+    ) {
+        unhide()
+        openWindow()
+        activate()
+    }
+
     // The window only hides (MainWindowClose); the session outlives it anyway.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
