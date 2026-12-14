@@ -26,6 +26,8 @@ pub(crate) struct Concern {
     pub(crate) unpicked: bool,
     /// A group's RECIPIENT_REMOVE line.
     pub(crate) removal: bool,
+    /// A thread whose parent channel isn't in the store.
+    pub(crate) orphan: bool,
 }
 
 /// The mention tests before any suppression (module 451919).
@@ -116,11 +118,19 @@ impl Concern {
             Place::Voice { .. } => (true, true),
             Place::Channel { .. } => (true, false),
         };
-        let every = every_message
-            && !voice
-            && !muted_here
-            && !self.muted.guild
-            && self.level == NotificationLevel::AllMessages;
+        let all_messages = match self.place {
+            Place::Thread {
+                own: Some(level), ..
+            } => level == NotificationLevel::AllMessages,
+            Place::Thread { own: None, .. } => {
+                !self.orphan
+                    && !self.muted.parent
+                    && !self.muted.grandparent
+                    && self.level == NotificationLevel::AllMessages
+            }
+            _ => self.level == NotificationLevel::AllMessages,
+        };
+        let every = every_message && !voice && !muted_here && !self.muted.guild && all_messages;
         if !self.visible {
             None
         } else if self.mentions.direct || (joined && self.mentions.any(self.suppress)) {
@@ -244,6 +254,11 @@ impl State {
                 .is_some_and(|guild| opt_in_enabled(entities, guild))
                 && !opted_in(entities, channel),
             removal: message.kind == MessageType::RecipientRemove,
+            orphan: thread.is_some()
+                && channel
+                    .parent_id
+                    .and_then(|parent| entities.channels.get(&parent))
+                    .is_none(),
         })
     }
 }

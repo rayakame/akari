@@ -543,3 +543,48 @@ fn everyone_in_a_muted_group_dm_counts_unless_suppressed() {
     });
     assert_eq!(concern(&suppressed, everyone).counts(false), None);
 }
+
+#[test]
+fn every_message_in_a_thread_follows_its_own_level_and_its_parents_mutes() {
+    let counts = |edit: fn(&mut Value)| {
+        let state = ready_where(|ready| {
+            let entry = &mut ready["user_guild_settings"]["entries"][0];
+            entry["message_notifications"] = 0.into();
+            entry["channel_overrides"][1]["message_notifications"] = 0.into();
+            ready["guilds"][0]["threads"][0]["member"]["flags"] = 1.into();
+            edit(ready);
+        });
+        concern(&state, plain(400_000_000_000_000_130, THREAD)).counts(true)
+            == Some(Counted::EveryMessage)
+    };
+
+    assert!(counts(|_| {}), "inherits parent's all messages");
+    assert!(
+        !counts(|ready| {
+            ready["guilds"][0]["threads"][0]["member"]["flags"] = (1 | 4).into();
+        }),
+        "own ONLY_MENTIONS beats parent's all messages"
+    );
+    assert!(
+        counts(|ready| {
+            ready["user_guild_settings"]["entries"][0]["channel_overrides"][1]["message_notifications"] =
+                1.into();
+            ready["guilds"][0]["threads"][0]["member"]["flags"] = (1 | 2).into();
+        }),
+        "own ALL_MESSAGES beats parent's only mentions"
+    );
+    assert!(
+        !counts(|ready| {
+            ready["user_guild_settings"]["entries"][0]["channel_overrides"][1]["mute_config"] =
+                Value::Null;
+        }),
+        "inheriting stops under a muted parent channel"
+    );
+    assert!(
+        !counts(|ready| {
+            ready["user_guild_settings"]["entries"][0]["channel_overrides"][0]["muted"] =
+                true.into();
+        }),
+        "inheriting stops under a muted category"
+    );
+}
