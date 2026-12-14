@@ -492,7 +492,7 @@ struct InboxEmptyState: View {
                 .foregroundStyle(Color(nsColor: Palette.textMuted))
                 .frame(width: InboxLayout.emptyIcon, height: InboxLayout.emptyIcon)
                 .padding(InboxLayout.emptyIconPadding)
-                .background(Color(nsColor: Palette.chat), in: Circle())
+                .background(Color(nsColor: Palette.panel), in: Circle())
                 .padding(.bottom, 16)
                 .accessibilityHidden(true)
             Text(title)

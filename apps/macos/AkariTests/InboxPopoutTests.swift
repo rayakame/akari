@@ -339,6 +339,29 @@ final class InboxPopoutTests {
         #expect(inked > 20, "\(inked) pixels in text-strong")
     }
 
+    // The @'s circle in background-base-low; in light it is the chat's color too.
+    @Test
+    func theEmptyStatesCircleIsInBackgroundBaseLow() throws {
+        let size = NSSize(width: InboxLayout.width, height: InboxLayout.emptyHeight)
+        let image = try Rendered(
+            InboxEmptyState(title: InboxModel.emptyTitle)
+                .frame(width: size.width, height: size.height)
+                .background(Color(nsColor: Palette.surfaceHigh))
+                .ignoresSafeArea(),
+            size: size)
+        let low = try #require(try Rendered.token(Palette.panel))
+
+        var filled = 0
+        for x in 0..<image.rep.pixelsWide {
+            for y in 0..<image.rep.pixelsHigh where same(image.pixel(x, y), low) {
+                filled += 1
+            }
+        }
+
+        let circle = CGFloat.pi * pow(InboxLayout.emptyIcon / 2 + InboxLayout.emptyIconPadding, 2)
+        #expect(CGFloat(filled) > circle * pow(image.scale, 2) * 0.6, "\(filled) pixels")
+    }
+
     // Akari: the official client keeps its spinner.
     @Test
     func aFailedFirstPageOffersToTryAgain() async throws {
