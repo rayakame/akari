@@ -480,6 +480,16 @@ public final class SessionModel {
         }
     }
 
+    // A channel without a page, a voice or stage chat, opens its server: Akari doesn't open
+    // those chats yet.
+    func openNotified(channel: ChannelId) {
+        if let found = store.channel(id: channel), !found.opensPage, let guild = found.guildId {
+            open(.guild(guild))
+        } else {
+            go(to: channel)
+        }
+    }
+
     // A link's channel the store doesn't have (an unsynced thread, one the user can't see) opens
     // once Discord gave it: the age gate needs its parent, and Discord may refuse it. Nothing
     // opens when the user went elsewhere meanwhile.

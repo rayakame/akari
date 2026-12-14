@@ -32,6 +32,8 @@ public final class AppModel {
     public private(set) var warning: Warning?
     /// Why the last log out didn't happen; the session stays open.
     public private(set) var logoutError: TokenStoreError?
+    /// Brings the main window forward, opening it again if it was closed; the host sets it.
+    @ObservationIgnored public var bringForward: @MainActor () -> Void = {}
 
     @ObservationIgnored private let client: DiscordClient
     @ObservationIgnored private let memory: AccountMemory
@@ -183,6 +185,16 @@ public final class AppModel {
             client.warmUp()
             session.resume()
         }
+    }
+
+    /// A notification's click: the window comes forward and, for the open account's
+    /// notification, its channel opens, not the message, as in the official client.
+    public func openNotification(_ route: NotificationRoute) {
+        bringForward()
+        guard case .session(let session) = screen, session.userId == route.account else {
+            return
+        }
+        session.openNotified(channel: route.channel)
     }
 
     public func dismissWarning() {
