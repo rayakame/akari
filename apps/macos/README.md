@@ -185,10 +185,11 @@ later.
   numbers. `InboxPopoutView` is `InboxHeader` ("Inbox", `InboxFilterButton`'s menu of checkable
   items from `InboxFilterButton.items(_:)`, the one `InboxTab`) over the spinner, the list, the
   empty state or Akari's failed state (`InboxEmptyState`). An `InboxCard` reuses the pins card's
-  chrome and `PinnedPreview` under `InboxChannelHeader` (the server's icon or the avatar, the
-  channel's symbol and name, its place, a click that jumps, then Jump and ✓ as `CardIconButton`s,
-  the pins card's 32 square buttons); Shift at the click is read through `clickModifiers`, and the
-  list pages as the pins popout's. `InboxRenders` draws the popout at 2x with
+  chrome and `PinnedPreview` (a system message as the list's line, through
+  `MessagePreviewView.show`) under `InboxChannelHeader` (the server's icon at 30, the avatar or
+  the DM list's `GroupIcon`, the channel's symbol and name, its place, a click that jumps, then
+  Jump and ✓ as `CardIconButton`s); the filter and the cards' buttons share `SecondaryIconFace`,
+  Shift at the click is read through `clickModifiers`, and the list pages as the pins popout's. `InboxRenders` draws the popout at 2x with
   `TEST_RUNNER_AKARI_RENDERS=1`.
 - **Times** (today's time, "Yesterday at", day dividers) follow midnight, time zone and locale
   changes.
