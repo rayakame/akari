@@ -36,6 +36,7 @@ public final class AppModel {
     @ObservationIgnored private let client: DiscordClient
     @ObservationIgnored private let memory: AccountMemory
     @ObservationIgnored private let presenter: NotificationPresenter
+    @ObservationIgnored private let dockTile: DockTile?
     @ObservationIgnored private var started = false
     // The open session's token, so a reconnect needs no Keychain read and a log out can end
     // the session on Discord after the Keychain item is gone.
@@ -46,14 +47,16 @@ public final class AppModel {
     @ObservationIgnored private var keptDrafts: (userId: UserId, drafts: Drafts)?
     @ObservationIgnored var endingSession: Task<Void, Never>?
 
-    /// Notifications go to `presenter`; nothing posts with the default.
+    /// Notifications go to `presenter` and the app badge to `dockTile`; with the defaults
+    /// nothing shows.
     public init(
         client: DiscordClient, memory: AccountMemory = AccountMemory(),
-        presenter: NotificationPresenter = SilentPresenter()
+        presenter: NotificationPresenter = SilentPresenter(), dockTile: DockTile? = nil
     ) {
         self.client = client
         self.memory = memory
         self.presenter = presenter
+        self.dockTile = dockTile
     }
 
     /// Removes the last launch's notifications, then restores the last account or shows the
@@ -224,7 +227,7 @@ public final class AppModel {
         keptDrafts = nil
         let session = SessionModel(
             userId: userId, account: account, memory: memory, drafts: drafts ?? kept ?? Drafts(),
-            presenter: presenter
+            presenter: presenter, dockTile: dockTile
         ) { [weak self] error in
             self?.closed(userId, error)
         }
@@ -247,10 +250,12 @@ public final class AppModel {
         }
     }
 
-    // The account's notifications go with it; a reconnect keeps them for the same account.
+    // The account's notifications and badge go with it; a reconnect keeps them for the same
+    // account.
     private func end(_ session: SessionModel) {
         session.close()
         session.notifications.end()
+        session.appBadge.end()
     }
 
     private func forget(_ userId: UserId) {

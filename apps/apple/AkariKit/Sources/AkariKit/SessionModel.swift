@@ -53,6 +53,7 @@ public final class SessionModel {
     public let directMessages: DirectMessageListModel
     /// The core's notifications on the system's centre.
     public let notifications: NotificationsModel
+    let appBadge: AppBadgeModel
     /// Collapsed categories, Akari's own: Discord's clients don't sync them.
     public let collapsed: CollapsedCategories
     public private(set) var place: Place = .home
@@ -264,20 +265,21 @@ public final class SessionModel {
 
     /// `onClosed` runs once when the session ends without `close()`; `AuthenticationFailed`
     /// means the user has to log in again. The first READY reopens the place and channel
-    /// `memory` holds for the account. Notifications go to `presenter`.
+    /// `memory` holds for the account. Notifications go to `presenter`, the app badge to
+    /// `dockTile`.
     public convenience init(
         userId: UserId, account: Account, memory: AccountMemory = AccountMemory(),
-        presenter: NotificationPresenter = SilentPresenter(),
+        presenter: NotificationPresenter = SilentPresenter(), dockTile: DockTile? = nil,
         onClosed: @escaping @MainActor (GatewayError?) -> Void
     ) {
         self.init(
             userId: userId, account: account, memory: memory, drafts: Drafts(),
-            presenter: presenter, onClosed: onClosed)
+            presenter: presenter, dockTile: dockTile, onClosed: onClosed)
     }
 
     init(
         userId: UserId, account: Account, memory: AccountMemory, drafts: Drafts,
-        presenter: NotificationPresenter = SilentPresenter(),
+        presenter: NotificationPresenter = SilentPresenter(), dockTile: DockTile? = nil,
         onClosed: @escaping @MainActor (GatewayError?) -> Void
     ) {
         self.userId = userId
@@ -296,6 +298,8 @@ public final class SessionModel {
             accountId: userId, store: store, presenter: presenter,
             preferences: { memory.notificationPreferences },
             avatar: { key in await NotificationAvatar.file(for: key, in: images) })
+        appBadge = AppBadgeModel(
+            store: store, tile: dockTile, preferences: { memory.notificationPreferences })
         collapsed = memory.collapsedCategories()
         drafts.refusalWaits = { [weak self] channel in
             for list in [self?.messages, self?.split].compactMap({ $0 }) where list.channelId == channel {
@@ -322,6 +326,7 @@ public final class SessionModel {
         readMotion()
         servers.reload()
         directMessages.reload()
+        appBadge.reload()
         // Restored before this subscription, so no event will say so.
         if currentUser != nil {
             restoreFromCache()
@@ -1512,6 +1517,7 @@ public final class SessionModel {
         servers.apply(batch)
         directMessages.apply(batch)
         notifications.apply(batch)
+        appBadge.apply(batch)
         channels?.apply(batch)
         if batch.ready {
             forgetSplitsOfLeftServers(removed: batch.removedChannels)

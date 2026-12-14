@@ -383,12 +383,20 @@ final class NotificationsModelTests {
     func aDeniedPermissionPostsNothingAndTheBadgeStillShows() async {
         presenter.answer.withLock { $0 = .denied }
         store.update { $0.connection = .offline }
-        let session = makeSession()
+        let tile = FakeDockTile()
+        let session = SessionModel(
+            userId: id(1), account: account, memory: memory, presenter: presenter, dockTile: tile
+        ) { _ in }
+        session.start()
         session.apply(EventBatch([.connection(state: .online)]))
         await finished(session.notifications.asking)
 
-        await deliver([notification(500)], to: session)
+        store.update { $0.appBadge = AppBadge(count: 1, dot: false) }
+        store.update { $0.notify(notification(500)) }
+        session.apply(EventBatch([.notificationAdded(channelId: id(10), messageId: id(500)), .appBadgeChanged]))
+        await finished(session.notifications.posting)
         #expect(presenter.posts.current.isEmpty)
+        #expect(tile.badgeLabel == "1")
 
         // Allowed in System Settings meanwhile: the next one shows.
         presenter.status.withLock { $0 = .authorized }
