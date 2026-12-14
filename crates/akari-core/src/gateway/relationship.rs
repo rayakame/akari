@@ -18,10 +18,13 @@ pub struct Relationship {
     pub is_spam_request: bool,
 }
 
-/// RELATIONSHIP_UPDATE: a relationship changed apart from its type.
+/// RELATIONSHIP_UPDATE: a relationship changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct RelationshipUpdate {
     pub id: UserId,
+    /// `None` when absent; when present, replaces the relationship's type (module 994500).
+    #[serde(default, rename = "type")]
+    pub kind: Option<RelationshipType>,
     /// `None` when absent, which the official client reads as not ignored.
     pub user_ignored: Option<bool>,
     /// `None` when absent, which the official client reads as not spam.
@@ -32,4 +35,7 @@ pub struct RelationshipUpdate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct RelationshipRemove {
     pub id: UserId,
+    /// Kept when the user remains ignored after the relationship ends (module 994500).
+    #[serde(default)]
+    pub user_ignored: bool,
 }

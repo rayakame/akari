@@ -1865,6 +1865,7 @@ fn relationship_events_decode() {
         updated,
         RelationshipUpdate {
             id: Snowflake::new(100_000_000_000_000_003),
+            kind: Some(RelationshipType::Friend),
             user_ignored: Some(false),
             is_spam_request: None,
         }
@@ -1880,6 +1881,7 @@ fn relationship_events_decode() {
         removed,
         RelationshipRemove {
             id: Snowflake::new(100_000_000_000_000_004),
+            user_ignored: false,
         }
     );
 }

@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use super::types::Channel;
-use crate::gateway::{MessageAck, ReadStateEntry, Relationship, RelationshipUpdate, Versioned};
+use crate::gateway::{
+    MessageAck, ReadStateEntry, Relationship, RelationshipRemove, RelationshipUpdate, Versioned,
+};
 use crate::model::{ChannelId, MessageId, RelationshipType, Snowflake, Timestamp, UserId};
 
 const CHANNEL: u8 = 0;
@@ -192,6 +194,23 @@ impl ReadStates {
 
     pub(crate) fn update_relationship(&mut self, update: RelationshipUpdate) {
         // The official client reads an update as the whole relationship (module 35425).
+        if let Some(kind) = update.kind {
+            set(
+                &mut self.blocked,
+                update.id,
+                kind == RelationshipType::Blocked,
+            );
+            set(
+                &mut self.friends,
+                update.id,
+                kind == RelationshipType::Friend,
+            );
+            set(
+                &mut self.incoming,
+                update.id,
+                kind == RelationshipType::IncomingRequest,
+            );
+        }
         set(
             &mut self.ignored,
             update.id,
@@ -201,9 +220,10 @@ impl ReadStates {
         set(&mut self.spam_requests, update.id, spam);
     }
 
-    pub(crate) fn unrelate(&mut self, user: UserId) {
+    pub(crate) fn unrelate(&mut self, removed: RelationshipRemove) {
+        let user = removed.id;
         self.blocked.remove(&user);
-        self.ignored.remove(&user);
+        set(&mut self.ignored, user, removed.user_ignored);
         self.friends.remove(&user);
         self.incoming.remove(&user);
         self.spam_requests.remove(&user);

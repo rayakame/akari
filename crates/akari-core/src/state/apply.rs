@@ -1054,12 +1054,16 @@ impl State {
                 self.friendship_changed(user, was, events);
             }
             E::RelationshipUpdate(update) => {
+                let user = update.id;
+                let was = self.entities.read_states.is_friend(user);
                 self.entities.read_states.update_relationship(update);
+                self.friendship_changed(user, was, events);
             }
             E::RelationshipRemove(removed) => {
-                let was = self.entities.read_states.is_friend(removed.id);
-                self.entities.read_states.unrelate(removed.id);
-                self.friendship_changed(removed.id, was, events);
+                let user = removed.id;
+                let was = self.entities.read_states.is_friend(user);
+                self.entities.read_states.unrelate(removed);
+                self.friendship_changed(user, was, events);
             }
             E::ThreadMemberUpdate(update) => self.thread_member_update(*update, events),
             E::ThreadMembersUpdate(update) => self.thread_members_update(*update, events),

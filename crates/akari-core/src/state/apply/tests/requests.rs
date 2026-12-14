@@ -100,3 +100,27 @@ fn an_update_without_the_ignored_flag_ends_the_ignore() {
 
     assert_eq!(pending(&state), 1);
 }
+
+#[test]
+fn removing_a_relationship_with_user_ignored_keeps_the_user_ignored() {
+    let mut state = super::notify::notifying(|ready| {
+        let mut ignored = relationship(IGNORED, 3);
+        ignored["user_ignored"] = true.into();
+        ready["relationships"].as_array_mut().unwrap().push(ignored);
+    });
+    assert_eq!(pending(&state), 0);
+
+    apply(
+        &mut state,
+        "RELATIONSHIP_REMOVE",
+        json!({"id": IGNORED.to_string(), "type": 3, "user_ignored": true}),
+    );
+
+    let mut ping = super::notify::mention(1, GENERAL);
+    ping["author"]["id"] = IGNORED.to_string().into();
+    assert!(
+        super::notify::notified(&mut state, "MESSAGE_CREATE", ping).is_empty(),
+        "still ignored after RELATIONSHIP_REMOVE with user_ignored: true"
+    );
+    assert!(state.entities.read_states.ignores(Snowflake::new(IGNORED)));
+}
