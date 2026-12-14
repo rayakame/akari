@@ -47,7 +47,8 @@ public final class SessionModel {
     /// Whether animations play: the display settings, read again when they change, and the
     /// system's Reduce Motion (`setReduceMotion`).
     public private(set) var motion = MotionPolicy.default
-    /// The window is key and the app active: what every animation needs besides its own rule.
+    /// The window is key and the app active: what every animation needs besides its own rule,
+    /// and the focus the core hears (`setWindowFocused`).
     public private(set) var focused = false
     public let servers: ServerListModel
     public let directMessages: DirectMessageListModel
@@ -242,6 +243,7 @@ public final class SessionModel {
     @ObservationIgnored private var ended = false
     @ObservationIgnored private var appActive = false
     @ObservationIgnored private var windowKey = false
+    @ObservationIgnored private var toldFocus: Bool?
     @ObservationIgnored private var windowVisible = false
     // The official client acks after a break only once the user clicks or types (D88).
     @ObservationIgnored private var engaged = false
@@ -331,6 +333,8 @@ public final class SessionModel {
         if currentUser != nil {
             restoreFromCache()
         }
+        // Before Identify, which tells Discord whether the window has focus.
+        tellFocus()
         do {
             try account.connect()
         } catch {
@@ -1373,6 +1377,16 @@ public final class SessionModel {
         if next != focused {
             focused = next
         }
+        tellFocus()
+    }
+
+    // The core hears the window's focus from the start on: what notifies, and what Discord hears.
+    private func tellFocus() {
+        guard subscription != nil, !accountClosed, toldFocus != focused else {
+            return
+        }
+        toldFocus = focused
+        account.setWindowFocused(focused: focused)
     }
 
     public func setWindowVisible(_ visible: Bool) {
