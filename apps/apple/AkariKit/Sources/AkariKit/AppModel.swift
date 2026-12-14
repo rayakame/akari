@@ -252,12 +252,12 @@ public final class AppModel {
             self?.closed(userId, error)
         }
         screen = .session(session)
-        session.start()
         let clicked = clickedWhileStarting
         clickedWhileStarting = nil
         if let clicked, clicked.account == userId {
             session.openNotified(clicked)
         }
+        session.start()
         return true
     }
 

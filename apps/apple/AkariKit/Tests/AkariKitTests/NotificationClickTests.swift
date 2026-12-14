@@ -178,6 +178,38 @@ final class NotificationClickTests {
         session.close()
     }
 
+    // A launch click on a new forum post or unsynced thread waits past the cache without opening
+    // the old place, then fetches and opens it at READY.
+    @Test
+    func aLaunchClickOnANewForumPostWaitsPastTheCacheAndFetchesItAtReady() async throws {
+        let (_, session) = try await launched(
+            clicking: route(40, guild: 1), lastSpot: .init(place: .guild(id(2)), channel: id(20)))
+        let account = try #require(client.accounts.current.first)
+        #expect(session.place == .home)
+        #expect(session.messages == nil, "the old place isn't opened for a launch click")
+
+        account.fakeStore.update { state in
+            state.currentUser = user(42)
+            state.add(guild(1), guild(2))
+            state.list([channel(10)], in: 1)
+            state.list([channel(20, guild: 2)], in: 2)
+        }
+        session.apply(EventBatch([.restored]))
+
+        #expect(session.place == .home)
+        #expect(session.messages == nil, "waits past the cache for an uncached post")
+        #expect(!account.log.calls.contains { if case .fetchThread = $0 { true } else { false } })
+
+        account.fetchedThreads.withLock { $0[id(40)] = thread(40, in: 10) }
+        account.fakeStore.update { $0.connection = .online }
+        session.apply(EventBatch([.ready]))
+
+        try await eventually { session.messages?.channelId == id(40) }
+        #expect(session.place == .guild(id(1)))
+        #expect(account.log.calls.contains(.fetchThread(id(40), id(40))))
+        session.close()
+    }
+
     // A click kept while starting is for that start only.
     @Test
     func aClickKeptWhileStartingIsDroppedWhenTheLoginScreenShows() async throws {

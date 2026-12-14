@@ -240,6 +240,8 @@ public final class SessionModel {
     @ObservationIgnored private(set) var escaping: Task<Void, Never>?
     @ObservationIgnored private(set) var jumping: Task<Void, Never>?
     @ObservationIgnored private var spotToRestore: AccountMemory.Spot?
+    // A launch or pre-READY click whose channel isn't in the store yet; READY fetches it if needed.
+    @ObservationIgnored private var pendingNotification: NotificationRoute?
     @ObservationIgnored private var ended = false
     @ObservationIgnored private var appActive = false
     @ObservationIgnored private var windowKey = false
@@ -332,6 +334,8 @@ public final class SessionModel {
         // Restored before this subscription, so no event will say so.
         if currentUser != nil {
             restoreFromCache()
+        } else if let pending = pendingNotification, store.channel(id: pending.channel) != nil {
+            openNotified(pending)
         }
         // Before Identify, which tells Discord whether the window has focus.
         tellFocus()
@@ -483,11 +487,15 @@ public final class SessionModel {
     // A channel without a page, a voice or stage chat, opens its server: Akari doesn't open
     // those chats yet.
     func openNotified(_ route: NotificationRoute) {
-        let found = store.channel(id: route.channel)
-        // The cache fills the store after a launch's click: the restore or READY places it.
-        if found == nil, !sawReady {
-            spotToRestore = .init(place: route.guild.map { .guild($0) } ?? .home, channel: route.channel)
-        } else if let found, !found.opensPage, let guild = found.guildId {
+        // Before start or before the cache/READY knows the channel: wait without loading the old place.
+        if subscription == nil || (store.channel(id: route.channel) == nil && !sawReady) {
+            spotToRestore = nil
+            pendingNotification = route
+            return
+        }
+        pendingNotification = nil
+        spotToRestore = nil
+        if let found = store.channel(id: route.channel), !found.opensPage, let guild = found.guildId {
             open(.guild(guild))
         } else {
             go(to: route.channel)
@@ -1291,7 +1299,11 @@ public final class SessionModel {
         defer { updateReading() }
         guard place != self.place else {
             // The session starts at home, so choosing home before READY cancels a server restore.
-            if case .guild = spotToRestore?.place {
+            if pendingNotification != nil {
+                pendingNotification = nil
+                closePage()
+                rememberSpot()
+            } else if case .guild = spotToRestore?.place {
                 spotToRestore = nil
                 closePage()
                 rememberSpot()
@@ -1299,6 +1311,7 @@ public final class SessionModel {
             return
         }
         // Where the user went before the first READY wins over where they were last time.
+        pendingNotification = nil
         spotToRestore = nil
         self.place = place
         defer { rememberSpot() }
@@ -1603,9 +1616,14 @@ public final class SessionModel {
         if batch.ready {
             LaunchLog.mark("READY in the app")
         }
-        if batch.ready, let spot = spotToRestore {
-            spotToRestore = nil
-            restore(spot)
+        if batch.ready {
+            if let pending = pendingNotification {
+                pendingNotification = nil
+                openNotified(pending)
+            } else if let spot = spotToRestore {
+                spotToRestore = nil
+                restore(spot)
+            }
         }
         syncSplit(onItsOwn: onItsOwn)
         if let thread = split?.channelId,
@@ -1802,6 +1820,12 @@ public final class SessionModel {
     // Once per session: the cache's state shows the last place before READY.
     private func restoreFromCache() {
         LaunchLog.mark("cache restored")
+        if let pending = pendingNotification {
+            if store.channel(id: pending.channel) != nil {
+                openNotified(pending)
+            }
+            return
+        }
         // A place the cache doesn't have, e.g. a guild unavailable at the last write, is READY's.
         guard let spot = spotToRestore, isCached(spot) else {
             return
@@ -1890,6 +1914,7 @@ public final class SessionModel {
     private func show(channel id: ChannelId) {
         navigations += 1
         defer { navigated() }
+        pendingNotification = nil
         spotToRestore = nil
         goingTo = nil
         switch place {
