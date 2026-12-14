@@ -391,6 +391,8 @@ public final class InboxModel {
                 shown.attachments = []
                 shown.thumbnail = nil
                 shown.embeds = []
+                // *Akari:* a link its embed stood for shows; the official client shows nothing.
+                shown.hidesContent = false
                 shown.stickers = []
             }
             let context = Message.NoticeContext.reading(

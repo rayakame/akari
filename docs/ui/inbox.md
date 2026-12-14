@@ -131,6 +131,8 @@ The filter button's menu has three checkable items:
   session's, or a first page that failed after a wider filter), the sentence and "Try Again"
   stand under the last card. After a later page failed, "Load more messages" stays and asks
   again, and scrolling doesn't; nor does it after a page that brought no new card.*
+- *Behind the age gate, a mention whose text is one link that its embed showed alone shows the
+  link; the official client shows nothing under the header.*
 - *The cards take no pointer but their header and buttons: links, spoilers, images and reactions
   open from the list, after Jump, as in the pins popout. The official cards are as interactive as
   the list's and show the reactions.*

@@ -564,6 +564,32 @@ final class InboxModelTests {
         inbox.close()
     }
 
+    // Akari: the official client shows nothing of a link whose embed stood for its text.
+    @Test
+    func behindTheAgeGateALinkWhoseEmbedHidItShowsItsText() async throws {
+        var gated = mention(103)
+        gated.content = "https://example.com/a.gif"
+        gated.hidesContent = true
+        gated.embeds = [
+            Embed(
+                index: 0, kind: .gifv, inline: false, color: nil, url: nil, provider: nil, author: nil,
+                title: nil, description: nil, fields: [], media: [], video: nil, thumbnail: nil,
+                footer: nil, tall: false, cover: nil)
+        ]
+        store.update { state in
+            state.mentions = mentioned([gated])
+            state.ageGates[id(11)] = .ask(server: false)
+        }
+        let inbox = await opened()
+        #expect(inbox.rows.first?.row.message.hidesContent == false)
+
+        store.update { $0.ageGates[id(11)] = .open }
+        inbox.apply(EventBatch([.ageGateChanged(guildId: id(1))]))
+
+        #expect(inbox.rows.first?.row.message.hidesContent == true, "under its embed again")
+        inbox.close()
+    }
+
     // MARK: Jump and the check
 
     @Test
