@@ -49,11 +49,10 @@ popout is open, as the pins button.*
 
 ## The popout
 
-- **Frame:** 560 wide (the stylesheet allows 480 to 750), hanging under the button with its
-  right edge on the button's; as tall as what it shows, at most 70 % of the window, 80 % in a
-  window 800 high or less and 85 % in one 700 high or less. `surfaceHigh`, radius 8, a 1
-  `shadowBorder` ring and the panel's shadow. *Akari: its top 8 under the button; the official
-  popout's spacing wasn't read.*
+- **Frame:** 560 wide (the stylesheet allows 480 to 750), hanging 8 under the button (the
+  popouts' default spacing) with its right edge on the button's; as tall as what it shows, at
+  most 70 % of the window, 80 % in a window 800 high or less and 85 % in one 700 high or less.
+  `surfaceHigh`, radius 8, a 1 `shadowBorder` ring and the panel's shadow.
 - **Header:** 16 above and on the sides: the inbox icon at 20 in `icon-strong`, 8, "Inbox" at 20
   on a 24 line, semibold, in `interactive-text-active`, and at the right the filter button, a
   small secondary icon button with "Filter" as its tooltip. The official header also has "View
@@ -143,8 +142,11 @@ The filter button's menu has three checkable items:
 - *Behind the age gate, a mention whose text is one link that its embed showed alone shows the
   link; the official client shows nothing under the header.*
 - *The cards take no pointer but their header and buttons: links, spoilers, images and reactions
-  open from the list, after Jump, as in the pins popout. The official cards are as interactive as
-  the list's and show the reactions.*
+  open from the list, after Jump, as in the pins popout. The cards show no reactions. The
+  official cards are as interactive as the list's and show the reactions.*
+- *The next page also loads when the list's end is within 250 without a scroll, as when a short
+  list ends in view; the official client asks only as the list scrolls.*
+- *The empty state has no stars beside the @'s circle: they are Discord's illustration.*
 - *The cards a new session or a wider filter left stay until the next first page replaces them;
   the official client empties the list. Closing keeps the newest 25.*
 - *No new first page when a card's attachment link is about to expire, as the official client
