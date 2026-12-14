@@ -200,12 +200,12 @@ impl Store {
         message_id: MessageId,
     ) -> Option<NotificationRecord> {
         let record = self.core.notification(channel_id, message_id)?;
-        let names = Names::new(&self.core, record.channel_id);
+        let names = Names::in_guild(&self.core, record.channel_id, record.guild_id, false);
         let message = self.message(&record.message, &names, &mut 0);
         Some(NotificationRecord::new(&record, message, || {
             let source = &record.message;
             let document = akari_markdown::parse_notification(&source.content);
-            let names = Names::for_notification(&self.core, record.channel_id);
+            let names = Names::for_notification(&self.core, record.channel_id, record.guild_id);
             RichText {
                 formatted: FormattedText::new(
                     &document,

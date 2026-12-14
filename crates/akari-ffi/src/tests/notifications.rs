@@ -461,3 +461,56 @@ async fn set_window_focused_reaches_the_rule_and_the_headers() {
     .await;
     online.account.close();
 }
+
+#[tokio::test]
+async fn a_deleted_channels_notification_still_names_its_roles() {
+    let mut online = online_with(None, |_| {}).await;
+    send(
+        &mut online.ws,
+        mention(MENTION, "hi <@&500000000000000002>"),
+    )
+    .await;
+    events_until(&online.subscription, |event| *event == added(MENTION)).await;
+
+    send(
+        &mut online.ws,
+        json!({
+            "op": 0,
+            "s": 3,
+            "t": "CHANNEL_DELETE",
+            "d": {"id": GENERAL.get().to_string(), "guild_id": GUILD.get().to_string(), "type": 0}
+        }),
+    )
+    .await;
+    events_until(&online.subscription, |event| {
+        matches!(
+            event,
+            StoreEvent::ChannelRemoved { channel_id, .. } if *channel_id == GENERAL
+        )
+    })
+    .await;
+
+    let record = online
+        .account
+        .store()
+        .notification(GENERAL, MENTION)
+        .unwrap();
+    let NotificationBody::Content { text } = record.body else {
+        panic!("expected content body: {:?}", record.body);
+    };
+    let role_names = |formatted: &FormattedText| -> Vec<MentionName> {
+        span_kinds(formatted)
+            .into_iter()
+            .filter_map(|(kind, _)| match kind {
+                SpanKind::Role { name, .. } => Some(name),
+                _ => None,
+            })
+            .collect()
+    };
+    let expected = vec![MentionName::Known {
+        name: "Moderators".to_owned(),
+    }];
+    assert_eq!(role_names(&text.formatted), expected);
+    assert_eq!(role_names(&record.message.formatted), expected);
+    online.account.close();
+}

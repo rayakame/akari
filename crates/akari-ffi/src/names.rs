@@ -30,21 +30,34 @@ fn known(name: &str) -> MentionName {
 
 impl<'a> Names<'a> {
     pub(crate) fn new(store: &'a state::Store, channel: ChannelId) -> Self {
-        let guild_id = store.channel(channel).and_then(|channel| channel.guild_id);
+        Self::in_guild(store, channel, None, false)
+    }
+
+    pub(crate) fn in_guild(
+        store: &'a state::Store,
+        channel: ChannelId,
+        guild_id: Option<GuildId>,
+        notification: bool,
+    ) -> Self {
+        let guild_id = store
+            .channel(channel)
+            .and_then(|channel| channel.guild_id)
+            .or(guild_id);
         Self {
             store: Some(store),
             current: store.current_user(),
             guild_id,
             guild: guild_id.and_then(|guild| store.guild(guild)),
-            notification: false,
+            notification,
         }
     }
 
-    pub(crate) fn for_notification(store: &'a state::Store, channel: ChannelId) -> Self {
-        Self {
-            notification: true,
-            ..Self::new(store, channel)
-        }
+    pub(crate) fn for_notification(
+        store: &'a state::Store,
+        channel: ChannelId,
+        guild_id: Option<GuildId>,
+    ) -> Self {
+        Self::in_guild(store, channel, guild_id, true)
     }
 
     pub(crate) fn none() -> Self {
