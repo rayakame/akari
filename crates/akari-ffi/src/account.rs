@@ -780,7 +780,8 @@ impl Account {
             .map_err(Into::into)
     }
 
-    /// Asks for the next page while `MentionsPage.has_more` says so, also after a failed one.
+    /// Asks for the next page while the inbox is open (`set_inbox_open(true)`) and
+    /// `MentionsPage.has_more` says so, also after a failed one; returns at once otherwise.
     pub async fn load_more_mentions(&self) -> Result<(), RequestError> {
         let core = self.core.clone();
         run(self.runtime, async move { core.load_more_mentions().await })

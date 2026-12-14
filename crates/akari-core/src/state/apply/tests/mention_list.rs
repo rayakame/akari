@@ -806,6 +806,7 @@ fn a_failed_first_page_is_told_apart_from_an_empty_list() {
     );
 
     let mut later = ready_state();
+    open(&mut later, true);
     load(
         &mut later,
         MentionsLoad::First,
@@ -950,6 +951,7 @@ fn a_joined_thread_a_page_brings_shows_its_badge() {
 #[test]
 fn a_new_filter_starts_the_pages_over() {
     let mut state = ready_state();
+    open(&mut state, true);
     load(
         &mut state,
         MentionsLoad::First,
@@ -998,6 +1000,7 @@ fn a_new_session_keeps_the_rows_and_reads_not_loaded() {
 #[test]
 fn the_next_page_after_a_new_session_starts_over() {
     let mut state = ready_state();
+    open(&mut state, true);
     load(
         &mut state,
         MentionsLoad::First,
@@ -1039,14 +1042,14 @@ fn closing_the_inbox_trims_to_25_and_says_more() {
     assert_eq!(listed(&state)[0], 400_000_000_000_000_404);
     assert!(open(&mut state, false).is_empty(), "nothing to cut");
 
-    let (ask, _) = begin(&mut state, MentionsLoad::More);
-    finish(
-        &mut state,
-        ask.unwrap(),
-        &page_of(400_000_000_000_000_250, 25),
-        25,
+    let (ask, asked) = begin(&mut state, MentionsLoad::More);
+    assert!(
+        ask.is_none() && asked.is_empty(),
+        "closing would cut a later page away, so none is asked for while closed"
     );
-    assert_eq!(listed(&state).len(), 25, "a page while closed too");
+    assert!(state.mentions().has_more);
+    open(&mut state, true);
+    assert!(begin(&mut state, MentionsLoad::More).0.is_some());
 }
 
 #[test]
@@ -1068,6 +1071,7 @@ fn closing_drops_a_later_page_on_its_way() {
     assert!(late.is_empty(), "{late:?}");
     assert_eq!(state.mentions().state, MentionsState::Loaded);
     assert_eq!(listed(&state).len(), 25);
+    open(&mut state, true);
     assert_eq!(
         begin(&mut state, MentionsLoad::More)
             .0
@@ -1080,6 +1084,7 @@ fn closing_drops_a_later_page_on_its_way() {
 #[test]
 fn rows_of_channels_the_store_doesnt_have_are_left_out() {
     let mut state = ready_state();
+    open(&mut state, true);
     let mut page = page_of(400_000_000_000_000_299, 24);
     page.push(message(400_000_000_000_000_275, 300_000_000_000_000_099));
 
@@ -1435,6 +1440,7 @@ fn rows_a_first_page_replaces_let_their_replies_messages_go() {
 #[test]
 fn a_later_page_fills_the_message_a_listed_reply_names() {
     let mut state = ready_state();
+    open(&mut state, true);
     let mut unnamed = reply(400_000_000_000_000_299, GENERAL, 400_000_000_000_000_050);
     unnamed
         .as_object_mut()

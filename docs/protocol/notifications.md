@@ -289,8 +289,9 @@ keeps `recentMentionFilterSettings` in its local storage, and sets it with
   never asks for the same rows again.
 - **Pages:** `Account::load_mentions` asks for the first page when the list reads `NotLoaded` or
   its first page failed, and returns at once otherwise; the first page replaces the list.
-  `load_more_mentions` asks for the next one while `has_more` says so, also after a failed one,
-  and appends it, each message once. A failed first page reads `Failed` without rows, which
+  `load_more_mentions` asks for the next one while the inbox is open and `has_more` says so,
+  also after a failed one, and appends it, each message once; while closed it asks nothing,
+  since closing keeps 25 rows. A failed first page reads `Failed` without rows, which
   isn't an empty list; a failed later page keeps the rows and `has_more`.
 - **The ✓:** `DELETE /users/@me/mentions/{message}` (`Account::remove_mention`). The row goes at
   once and nothing comes back on a refusal, as in the client; the call returns Discord's answer.

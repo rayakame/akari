@@ -90,6 +90,8 @@ async fn the_request_names_its_filter() {
     online.account.load_mentions().await.unwrap();
     online.account.load_mentions().await.unwrap();
     online.account.load_more_mentions().await.unwrap();
+    online.account.set_inbox_open(true);
+    online.account.load_more_mentions().await.unwrap();
     let this_server = MentionsFilter::new(false, false, Some(Snowflake::new(GUILD)));
     online.account.set_mentions_filter(this_server);
     assert_eq!(online.state(), MentionsState::NotLoaded);
@@ -105,7 +107,7 @@ async fn the_request_names_its_filter() {
             ),
             format!("GET {MENTIONS}?limit=25&guild_id={GUILD}&roles=false&everyone=false"),
         ],
-        "a loaded list asks nothing on a first page"
+        "a loaded list asks nothing on a first page, nor a closed inbox for a later one"
     );
     assert_eq!(online.state(), MentionsState::Loaded);
     assert_eq!(online.account.store().mentions().filter, this_server);

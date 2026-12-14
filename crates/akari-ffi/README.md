@@ -577,8 +577,10 @@ than a page, or a new session began
 - `Account.load_mentions()` asks for the first page (25) when the list reads `NotLoaded` or its
   first page failed, and returns at once otherwise: call it whenever the inbox shows the list
   `NotLoaded`, on opening and after `MentionsChanged`. `load_more_mentions()` asks for the next
-  page while `has_more`, also after a failed one; a host asks near the list's end and from its
-  button. Both throw a `RequestError` and leave the list `Failed`.
+  page while the inbox is open and `has_more`, also after a failed one, and returns at once
+  while it is closed, which would cut the page away; a host calls `set_inbox_open(true)` first,
+  then asks near the list's end and from its button. Both throw a `RequestError` and leave the
+  list `Failed`.
 - `remove_mention(message_id)` is the ✓: the row goes as soon as the call runs, and the call
   returns Discord's answer; a refusal brings nothing back, and the request goes on if the host
   stops waiting.

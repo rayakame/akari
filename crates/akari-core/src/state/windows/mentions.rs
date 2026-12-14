@@ -132,7 +132,8 @@ impl MentionsList {
             // After a later page failed, `More` asks again.
             (MentionsLoad::First, MentionsState::Failed) => !self.fresh,
             (MentionsLoad::First, _) => false,
-            (MentionsLoad::More, _) => self.more,
+            // Closed, the list would cut the page away and still say more.
+            (MentionsLoad::More, _) => self.more && self.open,
         }
     }
 
