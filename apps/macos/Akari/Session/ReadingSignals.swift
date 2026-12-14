@@ -20,6 +20,8 @@ final class ReadingSignals: NSObject {
     private let monitors: Bool
     // False while fast user switching shows another user's session.
     private var sessionActive = true
+    // Set on `didResignKey` while active and visible until the incoming key window settles.
+    private var resigningKey = false
     nonisolated(unsafe) private var monitor: Any?
 
     init(
@@ -110,6 +112,7 @@ final class ReadingSignals: NSObject {
     }
 
     @objc private func changed() {
+        resigningKey = false
         guard let window else {
             return
         }
@@ -123,7 +126,26 @@ final class ReadingSignals: NSObject {
     }
 
     @objc private func keyChanged(_ notification: Notification) {
-        if let window, (notification.object as? NSWindow)?.isFamily(of: window) == true {
+        guard let window else {
+            return
+        }
+        let family = (notification.object as? NSWindow)?.isFamily(of: window) == true
+        if notification.name == NSWindow.didResignKeyNotification {
+            guard family else {
+                return
+            }
+            if !isActive() || !isVisible(window) {
+                changed()
+            } else {
+                resigningKey = true
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.resigningKey else {
+                        return
+                    }
+                    self.changed()
+                }
+            }
+        } else if family || resigningKey {
             changed()
         }
     }

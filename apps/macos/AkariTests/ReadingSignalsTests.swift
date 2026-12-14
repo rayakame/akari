@@ -309,4 +309,49 @@ struct ReadingBesideTheBrowserTests {
 
         #expect(tests.session.reading == [channel])
     }
+
+    final class SheetWindow: OutOfSightWindow {
+        weak var owner: NSWindow?
+        override var sheetParent: NSWindow? { owner }
+    }
+
+    @Test
+    func sheetsAndAttachedPanelTransitionsKeepFocusAndReading() throws {
+        let tests = ReadingSignalsTests()
+        let (window, shield, panel) = windows()
+        let sheet = TestWindow.hide(
+            SheetWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 100, height: 80), styleMask: [.borderless],
+                backing: .buffered, defer: false))
+        sheet.owner = window
+        defer {
+            sheet.close()
+            panel.close()
+            shield.close()
+            window.close()
+        }
+
+        #expect(sheet.isFamily(of: window))
+
+        let center = NotificationCenter()
+        final class KeyState {
+            var key = true
+        }
+        let state = KeyState()
+        let signals = ReadingSignals(
+            session: tests.session, window: window, center: center, workspace: NotificationCenter(),
+            isActive: { true }, isKey: { _ in state.key }, isVisible: { _ in true })
+        _ = signals
+        let channel = try #require(tests.session.messages?.channelId)
+        #expect(tests.session.reading == [channel])
+
+        // AppKit resigns the outgoing window while NSApp.keyWindow is transiently nil before making
+        // the attached panel key in the same turn.
+        state.key = false
+        center.post(name: NSWindow.didResignKeyNotification, object: window)
+        state.key = true
+        center.post(name: NSWindow.didBecomeKeyNotification, object: panel)
+
+        #expect(tests.session.reading == [channel])
+    }
 }
