@@ -79,7 +79,7 @@ screen, so views render from them without calling into Rust.
   waited for 5 s at most. One taken back while its avatar loads or while it posts never shows
   or is removed again. With desktop notifications off it posts nothing, and those never show
   later. `askPermissionOnce()`, the first time the session is online, asks only while the user
-  hasn't decided; `authorization` is read again before each post, and denied posts nothing,
+  hasn't decided, and what comes while it asks waits for the answer; `authorization` is read again before each post, and denied posts nothing,
   with one log line (`app.akari`, `notifications`). `end()` takes back what the session posted,
   and the model posts nothing after it, also from the rest of the batch that ended the session.
 - `AppBadgeModel` (`session.appBadge`) puts `Store.appBadge()` on the `DockTile`:

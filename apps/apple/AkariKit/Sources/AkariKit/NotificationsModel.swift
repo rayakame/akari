@@ -161,6 +161,8 @@ public final class NotificationsModel {
         _ notification: PostedNotification, author: ImageKey, channel: ChannelId,
         message: MessageId
     ) async -> PostedNotification? {
+        // The centre refuses what comes while the prompt is up: it waits for the answer.
+        await asking?.value
         let status = await presenter.authorization()
         if status != authorization {
             authorization = status

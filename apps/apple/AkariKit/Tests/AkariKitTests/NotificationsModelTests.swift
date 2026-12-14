@@ -403,6 +403,46 @@ final class NotificationsModelTests {
         session.close()
     }
 
+    // The centre refuses a post while the prompt is up: it waits for the user's answer.
+    @Test
+    func aNotificationThatComesWhileThePromptIsUpPostsOnceTheUserAllows() async {
+        presenter.holdRequests.withLock { $0 = true }
+        let model = makeModel { _ in nil }
+        model.askPermissionOnce()
+        await presenter.requestReplies.pulled(1)
+        store.update { $0.notify(notification(500)) }
+
+        model.apply(EventBatch([Self.added(notification(500))]))
+        #expect(await !finishes(model.posting, within: .milliseconds(200)), "held")
+        presenter.requestReplies.send(())
+        await finished(model.posting)
+
+        #expect(postedIds == ["500"])
+        #expect(presenter.statusAtPosts.current == [.authorized])
+    }
+
+    // Whether `task` ends within `limit`; it keeps running either way.
+    func finishes(_ task: Task<Void, Never>?, within limit: Duration) async -> Bool {
+        let done = Signal()
+        Task {
+            await task?.value
+            done.fire()
+        }
+        return await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                await done.wait()
+                return true
+            }
+            group.addTask {
+                try? await Task.sleep(for: limit)
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+    }
+
     @Test
     func permissionAlreadyDecidedIsNotAskedAgain() async {
         presenter.status.withLock { $0 = .denied }

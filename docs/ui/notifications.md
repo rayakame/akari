@@ -119,7 +119,8 @@ else "Uploaded {name}", else the title alone. Only "none" posts nothing.
 ## Permission
 
 - Asked once, the first time a session is online, never at launch, and only while macOS hasn't
-  asked yet: banners, sounds and the badge, so System Settings has Akari's badge switch.
+  asked yet: banners, sounds and the badge, so System Settings has Akari's badge switch. A
+  notification that comes while the prompt is up waits for the answer.
 - Read again before every banner, so a change in System Settings counts at the next one. Denied:
   nothing posts and one line is logged (subsystem `app.akari`, category `notifications`). Akari
   still sets the Dock's badge; whether it shows is macOS's own badge setting for Akari, which

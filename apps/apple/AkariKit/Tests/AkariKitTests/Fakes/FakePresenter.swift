@@ -17,6 +17,11 @@ final class FakePresenter: NotificationPresenter, @unchecked Sendable {
     // While set, each post waits for one value here before it shows.
     let holdPosts = Locked(false)
     let postReplies = AsyncQueue<Void>()
+    // While set, the user answers a request once a value comes here.
+    let holdRequests = Locked(false)
+    let requestReplies = AsyncQueue<Void>()
+    // What the centre allowed when each post came; it refuses what it doesn't allow.
+    let statusAtPosts = Locked<[NotificationAuthorization]>([])
 
     func authorization() async -> NotificationAuthorization {
         reads.withLock { $0 += 1 }
@@ -25,12 +30,16 @@ final class FakePresenter: NotificationPresenter, @unchecked Sendable {
 
     func requestAuthorization() async -> NotificationAuthorization {
         requests.withLock { $0 += 1 }
+        if holdRequests.current {
+            _ = await requestReplies.next()
+        }
         let picked = answer.current
         status.withLock { $0 = picked }
         return picked
     }
 
     func post(_ notification: PostedNotification) async throws {
+        statusAtPosts.withLock { $0.append(status.current) }
         if holdPosts.current {
             _ = await postReplies.next()
         }
