@@ -155,9 +155,17 @@ struct InboxButton: View {
         .onHover { pointerOver = $0 }
         .background(CursorArea(.pointingHand))
         .anchorPreference(key: InboxButtonBounds.self, value: .bounds) { $0 }
-        .help(selected ? "" : InboxModel.title)
+        .help(Self.tooltip(selected: selected))
         .accessibilityLabel(InboxModel.title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAddTraits(Self.traits(selected: selected))
+    }
+
+    static func tooltip(selected: Bool) -> String {
+        selected ? "" : InboxModel.title
+    }
+
+    static func traits(selected: Bool) -> AccessibilityTraits {
+        selected ? .isSelected : []
     }
 
     private func color(lit: Bool) -> NSColor {

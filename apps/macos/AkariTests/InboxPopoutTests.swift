@@ -568,3 +568,60 @@ final class InboxWindowsTests {
         close()
     }
 }
+
+// The title bar's button: muted at rest, lit under the pointer with its box, active while the
+// popout is open, without its tooltip then and selected for VoiceOver.
+@MainActor
+struct InboxButtonTests {
+    func rendered(selected: Bool = false, hovered: Bool, theme: NSAppearance.Name) throws -> Rendered {
+        try Rendered(
+            InboxButton(selected: selected, hovered: hovered) {}
+                .frame(width: 48, height: 48)
+                .background(Color(nsColor: Palette.chat))
+                .ignoresSafeArea(),
+            appearance: theme, size: NSSize(width: 48, height: 48))
+    }
+
+    // The most any pixel of the 24 box stands out from the title bar's color.
+    func ink(_ image: Rendered) -> CGFloat {
+        let bar = image.color(4, 4)?.brightnessComponent ?? 0
+        var most: CGFloat = 0
+        for x in stride(from: CGFloat(12), to: 36, by: 0.5) {
+            for y in stride(from: CGFloat(12), to: 36, by: 0.5) {
+                most = max(most, abs((image.color(x, y)?.brightnessComponent ?? bar) - bar))
+            }
+        }
+        return most
+    }
+
+    @Test(arguments: [NSAppearance.Name.darkAqua, .aqua])
+    func theIconIsMutedLitUnderThePointerAndActiveWhileOpen(theme: NSAppearance.Name) throws {
+        let rest = ink(try rendered(hovered: false, theme: theme))
+        let hovered = ink(try rendered(hovered: true, theme: theme))
+        let open = ink(try rendered(selected: true, hovered: true, theme: theme))
+
+        #expect(hovered > rest + 0.04, "\(rest) \(hovered)")
+        #expect(open > hovered + 0.1, "\(hovered) \(open)")
+    }
+
+    // The box's corner, clear of the icon: the hover background only while lit.
+    @Test(arguments: [NSAppearance.Name.darkAqua, .aqua])
+    func theHoverBoxShowsUnderThePointerButNotWhileOpen(theme: NSAppearance.Name) throws {
+        let corner = (x: CGFloat(14), y: CGFloat(14))
+        let lit = try #require(try Rendered.token(Palette.hoverBackground, over: Palette.chat, appearance: theme))
+        let bar = try #require(try Rendered.token(Palette.chat, appearance: theme))
+
+        #expect(same(try rendered(hovered: true, theme: theme).color(corner.x, corner.y), lit))
+        #expect(same(try rendered(hovered: false, theme: theme).color(corner.x, corner.y), bar))
+        #expect(same(try rendered(selected: true, hovered: true, theme: theme).color(corner.x, corner.y), bar))
+        #expect(same(try rendered(hovered: true, theme: theme).color(4, 4), bar), "the box ends at its edge")
+    }
+
+    @Test
+    func whileThePopoutIsOpenItHasNoTooltipAndIsSelected() {
+        #expect(InboxButton.tooltip(selected: false) == "Inbox")
+        #expect(InboxButton.tooltip(selected: true) == "")
+        #expect(InboxButton.traits(selected: true) == .isSelected)
+        #expect(InboxButton.traits(selected: false).isEmpty)
+    }
+}
