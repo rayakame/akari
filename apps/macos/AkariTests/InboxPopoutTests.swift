@@ -289,7 +289,8 @@ final class InboxPopoutTests {
         close(session)
     }
 
-    // The official words under the @ in its circle, "Protip:" in the official client's green.
+    // The official words under the @ in its circle, "Protip:" in the official client's green: the
+    // panel draws what the empty state draws with them, and nothing of the list.
     @Test
     func theEmptyStateSaysSoInTheOfficialWords() async throws {
         fake.mentions = 0
@@ -300,17 +301,32 @@ final class InboxPopoutTests {
         let image = try Rendered(
             InboxPanel(inbox: inbox, size: size).frame(width: size.width, height: size.height).ignoresSafeArea(),
             size: size)
+        let words = try Rendered(
+            VStack(spacing: 0) {
+                Color.clear.frame(height: InboxLayout.headerHeight)
+                InboxEmptyState(
+                    title: "You made it through everything!",
+                    protip: "Whenever someone mentions you it will be saved here for 7 days.")
+            }
+            .frame(width: size.width, height: size.height, alignment: .top)
+            .background(Color(nsColor: Palette.surfaceHigh))
+            .ignoresSafeArea(),
+            size: size)
 
+        var differing = 0
         var greens = 0
         for x in stride(from: CGFloat(16), to: size.width - 16, by: 0.5) {
-            for y in stride(from: InboxLayout.headerHeight + 200, to: size.height - 20, by: 0.5) {
-                if let color = image.color(x, y), color.greenComponent > 0.5, color.redComponent < 0.4,
-                    color.blueComponent < 0.5
-                {
+            for y in stride(from: InboxLayout.headerHeight + 8, to: size.height - 8, by: 0.5) {
+                let color = image.color(x, y)
+                if !same(color, words.color(x, y)) {
+                    differing += 1
+                }
+                if let color, color.greenComponent > 0.5, color.redComponent < 0.4, color.blueComponent < 0.5 {
                     greens += 1
                 }
             }
         }
+        #expect(differing == 0, "\(differing) pixels differ")
         #expect(greens > 0, "Protip: in green")
         #expect(previews(in: host(inbox)).isEmpty)
         close(session)
