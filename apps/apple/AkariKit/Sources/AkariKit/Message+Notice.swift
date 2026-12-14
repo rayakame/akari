@@ -467,7 +467,7 @@ extension Message {
             style.month(.twoDigits).day(.twoDigits).year().hour().minute(.twoDigits))
     }
 
-    private static func isoDate(_ text: String) -> Date? {
+    static func isoDate(_ text: String) -> Date? {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let date = formatter.date(from: text) {

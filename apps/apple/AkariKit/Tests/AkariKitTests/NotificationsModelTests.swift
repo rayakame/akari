@@ -327,22 +327,37 @@ final class NotificationsModelTests {
         session.close()
     }
 
+    // The client's banner, not the list's line: a new thread's content, a starter message by its
+    // thread's name, the server by its name.
     @Test
-    func aSystemNotificationIsWordedAsTheListWordsIt() async {
-        store.update { $0.channels[id(30)] = thread(30, in: 10, name: "plans") }
+    func aSystemNotificationIsWordedAsTheClientsBanner() async {
+        store.update { state in
+            state.add(guild(1, name: "Lab"))
+            state.channels[id(10)] = channel(10, guild: 1, name: "general")
+            state.channels[id(30)] = thread(30, in: 10, name: "plans")
+        }
         var started = message(500, in: 10, by: user(2, name: "Ray"), kind: .threadCreated)
         started.content = "the old name"
         started.reference = MessageReference(messageId: nil, channelId: id(30), guildId: id(1))
         let joined = message(
             501, in: 10, by: user(2, name: "Ray"), kind: .call,
             call: MessageCall(participants: [id(2), id(1)], endedTimestamp: nil))
+        let starter = message(502, in: 30, by: user(2, name: "Ray"), kind: .threadStarterMessage)
+        let lifted = message(503, in: 10, by: user(2, name: "Ray"), kind: .guildIncidentAlertModeDisabled)
         let session = makeSession()
 
         await deliver(
-            [notification(500, body: .system, of: started), notification(501, body: .system, of: joined)],
+            [
+                notification(500, body: .system, of: started), notification(501, body: .system, of: joined),
+                notification(502, in: 30, body: .system, of: starter),
+                notification(503, body: .system, of: lifted),
+            ],
             to: session)
 
-        #expect(presenter.posts.current.map(\.body) == ["Ray started a thread: plans. See all threads."])
+        #expect(
+            presenter.posts.current.map(\.body) == [
+                "the old name", #"Ray started a thread, "plans""#, "Ray disabled security actions for Lab",
+            ])
         session.close()
     }
 

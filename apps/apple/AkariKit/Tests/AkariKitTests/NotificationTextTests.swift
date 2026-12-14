@@ -20,12 +20,6 @@ struct NotificationTextTests {
         return context
     }
 
-    func body(_ rule: NotificationBody, of shown: Message = message(500, by: user(2, name: "Ray")))
-        -> String?
-    {
-        NotificationText.body(of: notification(500, body: rule, of: shown), context: context)
-    }
-
     @Test
     func contentBecomesTheClientsPlainText() {
         let ray = SpanKind.user(id: id(2), name: .known(name: "Ray"))
@@ -92,22 +86,194 @@ struct NotificationTextTests {
         #expect(body(.empty) == "", "a banner with its title alone")
     }
 
+    // SystemMessageUtils.stringify (module 779014), not the list's lines.
     @Test
-    func aSystemLineIsWordedAsTheListWordsItAndOneWithoutWordsPostsNothing() {
-        let ray = user(2, name: "Ray")
-        let pin = message(500, by: ray, kind: .channelPinnedMessage)
-        #expect(body(.system, of: pin) == pin.notice(in: context))
-        #expect(body(.system, of: pin) == "Ray pinned a message to this channel. See all pinned messages.")
+    func aSystemMessageReadsAsTheClientsBanner() {
+        let mira = user(3, name: "Mira")
+        #expect(system(.channelPinnedMessage) == "Ray pinned a message to this channel.")
+        #expect(system(.channelNameChange, content: "Fun", in: .groupDM) == "Ray changed the channel name: Fun")
+        #expect(system(.channelNameChange, content: "X", in: .thread) == "Ray changed the thread name: X")
+        #expect(system(.channelNameChange, content: "Q3", in: .forumPost) == "Ray changed the post title: Q3")
+        #expect(system(.channelNameChange, content: "lab", in: .channel) == "Ray changed the channel name: lab")
+        #expect(system(.channelIconChange, in: .groupDM) == "Ray changed the group icon.")
+        #expect(system(.premiumGuildSubscription, content: "3") == "Ray just boosted the server!")
+        for tier in [MessageType.premiumGuildSubscriptionTier1, .premiumGuildSubscriptionTier2, .premiumGuildSubscriptionTier3] {
+            #expect(system(tier, guildName: "Lab") == "Ray just boosted the server!")
+        }
+        #expect(system(.recipientAdd, mentions: [mira], in: .thread) == "Ray added Mira to the group.")
+        #expect(system(.recipientRemove, mentions: [mira], in: .thread) == "Ray removed Mira from the group.")
+        #expect(system(.recipientRemove, mentions: [user(2, name: "Ray")], in: .groupDM) == "Ray left the group.")
+        #expect(
+            system(.guildInviteReminder)
+                == "Wondering who to invite? Start by inviting anyone who can help you build the server!")
+        #expect(system(.threadStarterMessage, threadName: "plans") == #"Ray started a thread, "plans""#)
+        #expect(system(.premiumReferral) == "Ray shared a Nitro trial with you!")
+        #expect(system(.userJoin) == "Ray just slid into the server.", "the mobile welcomes, as the list's")
+        #expect(system(.threadCreated, content: "plans", threadName: "renamed") == "plans", "its content")
+        #expect(system(.stageStart, content: "Q&A") == "Q&A")
+        #expect(system(.unknown(69), content: "now playing") == "now playing")
+    }
 
-        // The client words a call as its plain text does: none for one the reader is in.
+    @Test
+    func aSystemMessageWithoutTheClientsTextPostsNothing() {
+        #expect(system(.recipientAdd, in: .thread) == nil, "no one added")
+        #expect(system(.recipientRemove, in: .groupDM) == nil)
+        // A call's line is none for one the reader is in.
         let running = MessageCall(participants: [id(2)], endedTimestamp: nil)
-        #expect(body(.system, of: message(500, by: ray, kind: .call, call: running)) == "Ray started a call.")
-        let joined = MessageCall(participants: [id(2), id(1)], endedTimestamp: nil)
-        #expect(body(.system, of: message(500, by: ray, kind: .call, call: joined)) == nil)
-        #expect(body(.system, of: message(500, by: ray, kind: .call)) == nil)
+        #expect(system(.call, call: running) == "Ray started a call.")
+        #expect(system(.call, call: MessageCall(participants: [id(2), id(1)], endedTimestamp: nil)) == nil)
+        #expect(system(.call) == nil)
+        #expect(system(.purchaseNotification) == nil, "without its product")
+        #expect(system(.guildIncidentAlertModeDisabled) == nil, "without its server")
+    }
 
-        #expect(body(.system, of: message(500, by: ray, kind: .guildInviteReminder)) == nil)
-        #expect(body(.system, of: message(500, by: ray)) == nil, "not a system message")
+    @Test
+    func aServersPurchasesAndAppsReadAsTheClientsBanner() {
+        var purchase = message(500, by: user(2, name: "Ray"), kind: .purchaseNotification)
+        purchase.purchasedProduct = "Hat"
+        #expect(body(.system, of: purchase) == "Ray has purchased Hat!")
+
+        func subscription(months: UInt32, renewal: Bool) -> String? {
+            var bought = message(500, by: user(2, name: "Ray"), kind: .roleSubscriptionPurchase)
+            bought.roleSubscription = RoleSubscription(
+                tierName: "Gold", totalMonthsSubscribed: months, isRenewal: renewal)
+            return body(.system, of: bought, guildName: "Lab")
+        }
+        #expect(subscription(months: 0, renewal: false) == "Ray joined Gold as a subscriber of Lab!")
+        #expect(subscription(months: 0, renewal: true) == "Ray renewed Gold in their Lab subscription!")
+        #expect(
+            subscription(months: 1, renewal: false)
+                == "Ray joined Gold and has been a subscriber of Lab for 1 month!")
+        #expect(
+            subscription(months: 3, renewal: true)
+                == "Ray renewed Gold and has been a subscriber of Lab for 3 months!")
+
+        func app(_ kind: MessageType, _ name: String?) -> String? {
+            var added = message(500, by: user(2, name: "Ray"), kind: kind)
+            added.applicationName = name
+            return body(.system, of: added)
+        }
+        #expect(
+            app(.guildApplicationPremiumSubscription, "Bot")
+                == "Ray upgraded Bot to premium for this server! 🎉")
+        #expect(
+            app(.guildApplicationPremiumSubscription, nil)
+                == "Ray upgraded a deleted application to premium for this server! 🎉")
+        #expect(app(.unknown(33), "Bot") == "Ray added the Bot app. See our help center for more info.")
+        #expect(
+            app(.unknown(33), nil) == "Ray added a deleted application. See our help center for more info.")
+        #expect(app(.unknown(34), "Bot") == "Ray removed the Bot app. See our help center for more info.")
+        #expect(
+            app(.unknown(34), nil)
+                == "Ray removed a deleted application. See our help center for more info.")
+    }
+
+    @Test
+    func securityActionsNameTheServerAndTheirEndsHourAndMinute() {
+        let end = "2026-12-14T15:00:00.000000+00:00"
+        var german = utc
+        // Akari's English on a German Mac: the platform's format, as for every time.
+        german.locale = Locale(identifier: "en_DE")
+        var context = context
+        context.calendar = german
+        context.guildName = "Lab"
+        let enabled = message(500, by: user(2, name: "Ray"), content: end, kind: .guildIncidentAlertModeEnabled)
+        #expect(
+            NotificationText.body(of: notification(500, body: .system, of: enabled), context: context)
+                == "Ray enabled security actions for Lab until 15:00")
+        #expect(
+            system(.guildIncidentAlertModeEnabled, content: "", guildName: "Lab")
+                == "Ray enabled security actions for Lab until ")
+        #expect(
+            system(.guildIncidentAlertModeEnabled, content: "soon", guildName: "Lab")
+                == "Ray enabled security actions for Lab until Invalid Date")
+        #expect(system(.guildIncidentAlertModeEnabled, content: end) == nil, "without its server")
+        #expect(
+            system(.guildIncidentAlertModeDisabled, guildName: "Lab")
+                == "Ray disabled security actions for Lab")
+    }
+
+    @Test
+    func anAutoModAlertReadsAsItsNotification() {
+        func alert(_ type: String?, guildName: String? = "Lab") -> String? {
+            let fields = type.map { [EmbedField(name: "notification_type", value: $0)] } ?? []
+            let shown = message(500, by: user(2, name: "Ray"), content: "", kind: .autoModerationAction, fields: fields)
+            return body(.system, of: shown, guildName: guildName)
+        }
+        #expect(alert("activity_alerts_enabled") == "Activity alerts are now enabled in Lab")
+        #expect(alert("interaction_blocked") == "App interaction blocked in Lab")
+        #expect(alert("raid") == "Unusual activity detected in Lab")
+        #expect(alert("raid", guildName: nil) == nil)
+
+        // The client shows the flagged message's text from an embed the core doesn't hand over.
+        var flagged = message(500, by: user(2, name: "Ray"), content: "", kind: .autoModerationAction,
+            fields: [EmbedField(name: "decision_outcome", value: "blocked")])
+        #expect(body(.system, of: flagged) == "AutoMod has blocked a message in unknown-channel")
+        flagged.content = "said so"
+        #expect(body(.system, of: flagged) == "said so")
+    }
+
+    // Module 411238: an empty text gives way to the first embed's, then the first upload, then
+    // the title alone.
+    @Test
+    func aSystemMessageWithoutTextFallsBackAsTheClients() {
+        var shown = message(500, by: user(2, name: "Ray"), content: "", kind: .guildDiscoveryRequalified)
+        #expect(body(.system, of: shown) == "", "a banner with its title alone")
+
+        shown.attachments = [upload("notes.txt", title: "Notes")]
+        #expect(body(.system, of: shown) == "Uploaded Notes.txt")
+        shown.attachments = [upload(".env", title: "Settings")]
+        #expect(body(.system, of: shown) == "Uploaded Settings", "a leading dot starts no extension")
+        shown.attachments = [upload("notes.txt", title: nil)]
+        #expect(body(.system, of: shown) == "Uploaded notes.txt")
+
+        shown.embeds = [embed(fields: [("Status", "listed")])]
+        #expect(body(.system, of: shown) == "Status listed")
+        shown.embeds = [embed(title: "Listed", fields: [("Status", "listed")])]
+        #expect(body(.system, of: shown) == "Listed")
+        shown.embeds = [embed(description: "again", fields: [("Status", "listed")])]
+        #expect(body(.system, of: shown) == "again")
+        shown.embeds = [embed(title: "Listed", description: "again")]
+        #expect(body(.system, of: shown) == "Listed again")
+    }
+
+    func system(
+        _ kind: MessageType, content: String = "", mentions: [User] = [], call: MessageCall? = nil,
+        in place: Message.NoticeContext.Place = .channel, guildName: String? = nil,
+        threadName: String? = nil
+    ) -> String? {
+        let shown = message(
+            500, by: user(2, name: "Ray"), content: content, kind: kind, mentions: mentions, call: call)
+        return body(.system, of: shown, in: place, guildName: guildName, threadName: threadName)
+    }
+
+    func body(
+        _ rule: NotificationBody, of shown: Message = message(500, by: user(2, name: "Ray")),
+        in place: Message.NoticeContext.Place = .channel,
+        guildName: String? = nil, threadName: String? = nil
+    ) -> String? {
+        var context = context
+        context.place = place
+        context.guildName = guildName
+        context.threadName = threadName
+        return NotificationText.body(of: notification(500, body: rule, of: shown), context: context)
+    }
+
+    func upload(_ filename: String, title: String?) -> AkariFFI.Attachment {
+        AkariFFI.Attachment(
+            id: id(1), filename: filename, title: title, description: nil, contentType: nil, size: 1,
+            kind: .file, width: 0, height: 0, placeholder: nil, spoiler: false, animated: false,
+            key: .attachment(channelId: id(10), messageId: id(500), attachmentId: id(1)), display: .file,
+            cover: nil)
+    }
+
+    func embed(title: String? = nil, description: String? = nil, fields: [(String, String)] = []) -> Embed {
+        let text = { (raw: String) in RichText(text: raw, formatted: formattedText(content: raw)) }
+        return Embed(
+            index: 0, kind: .rich, inline: false, color: nil, url: nil, provider: nil, author: nil,
+            title: title.map(text), description: description.map(text),
+            fields: fields.map { EmbedFieldText(name: text($0.0), value: text($0.1), inline: false) },
+            media: [], video: nil, thumbnail: nil, footer: nil, tall: false, cover: nil)
     }
 
     var times: TimestampText {

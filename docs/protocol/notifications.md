@@ -148,7 +148,7 @@ always is.
 | A sticker | "Sent a sticker: {name}", the first sticker (`zY4v1B`) |
 | A poll | "[poll] {question}" (`ImizdM`) |
 | A poll's result | "The poll {question} has closed", the question from the result's embed (`9WrecI`) |
-| A system message | Its line as the message list words it (`System`, worded by the host from the record's message) |
+| A system message | The client's own text for it, not the message list's line (`SystemMessageUtils.stringify`, module 779014); none where it has none. Worded by the host from the record's message (`System`); [ui/notifications.md](../ui/notifications.md#a-banner) has the words |
 | Content | The content by the notification rules ([below](#the-content)) |
 | An embed, without content | The first embed's "title description", its description, its title, or its first field's "name value" |
 | A voice message | "Sent a voice message" (`slFYgi`) |

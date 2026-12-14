@@ -14,10 +14,8 @@ Dock.
 - **Title:** the core's, such as `Mira (#general, Text Channels)`, with its isolates.
 - **Body:** the core's rule in the client's English: "Forwarded a message", "Sent a sticker:
   wave", the content as the client's unparse writes it, and so on (the table in
-  [notifications.md](../protocol/notifications.md#title-and-body)). A system message reads as its
-  line in the message list ([message-list.md](message-list.md#system-messages)); one the list
-  words nothing for posts nothing, and a call's line is the client's plain text ("Mira started a
-  call."), with no words, so no banner, while the reader is in the call (module 779014).
+  [notifications.md](../protocol/notifications.md#title-and-body)). A system message has words
+  of its own ([below](#a-system-messages-banner)).
 - **Picture:** the author's avatar at 128 × 128, drawn into a circle and attached as a PNG, as
   the client draws it (module 119622). A banner whose avatar hasn't come within 5 s goes without
   it.
@@ -33,6 +31,46 @@ Dock.
 - *The client's own sound is a Discord asset; Akari plays the system's.*
 - *A DM named in the text reads "@" and the recipient's display name; the client prefers a friend
   nickname, which Akari's store doesn't keep.*
+
+### A system message's banner
+
+The client's notification text for it (`SystemMessageUtils.stringify`, module 779014, en-US),
+which often isn't the message list's line ([message-list.md](message-list.md#system-messages)):
+no "See all …" or "Edit Group" links, a server named where the list doesn't.
+
+| Kind | Banner |
+|---|---|
+| Someone added, removed, left (a group DM and a thread alike) | "Ray added Mira to the group.", "Ray removed Mira from the group.", "Ray left the group."; none without the other person |
+| A call | "Ray started a call."; none while the reader is in it, or without the call |
+| A rename | "Ray changed the channel name: Fun" (a group DM too), "… the thread name: …", "… the post title: …" |
+| A group's icon | "Ray changed the group icon." |
+| A pin | "Ray pinned a message to this channel." |
+| A join | The list's welcome, the same thirteen by the message's time; a bot's "Bot was added to the server." or "Ray has added Bot to the server." |
+| A boost, at any level | "Ray just boosted the server!", without the count or the level |
+| The invite reminder | "Wondering who to invite? Start by inviting anyone who can help you build the server!" |
+| A thread's starter message | `Ray started a thread, "plans"`, the thread's name |
+| A shared Nitro trial | "Ray shared a Nitro trial with you!" (module 411238) |
+| A role subscription | "Ray joined Gold as a subscriber of Lab!", "Ray renewed Gold in their Lab subscription!", "… and has been a subscriber of Lab for 3 months!" |
+| A purchase | "Ray has purchased Hat!"; none without the product |
+| An app's premium | "Ray upgraded Bot to premium for this server! 🎉", "a deleted application" without it |
+| An app added to or removed from a group DM | "Ray added the Bot app. See our help center for more info.", "… a deleted application. …" |
+| An AutoMod notification | "Activity alerts are now enabled in Lab", "App interaction blocked in Lab", else "Unusual activity detected in Lab"; none without the server |
+| Security actions | "Ray enabled security actions for Lab until 3:00 PM" (the hour and minute, in the Mac's format as every time), "Ray disabled security actions for Lab"; none without the server |
+| Every other kind | Its content: a new thread's name as it was made, a stage's topic, … |
+
+An empty text gives way as a person's message does (module 411238): the first embed's text,
+else "Uploaded {name}", else the title alone. Only "none" posts nothing.
+
+*Akari:*
+
+- *The text isn't run through the notification parse: a mention or spoiler in a system
+  message's content reads as typed. The fallbacks read the message as the list shows it (its
+  embeds after Discord's filters, its attachments in their order).*
+- *An AutoMod alert whose text is the flagged message (an embed the core keeps to itself) reads
+  as the list's line, "AutoMod has blocked a message in #general". An AutoMod notification is
+  told by its `notification_type` field.*
+- *A server space's message reads as its content; the client words its music and leaderboard
+  data, which Akari doesn't keep.*
 
 ## When
 

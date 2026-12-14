@@ -505,10 +505,12 @@ Notifications and the Dock go through two protocols, so tests and CI never reach
   notification that isn't Akari's. `SilentPresenter` posts nothing and is never allowed: the
   default.
 - `DockTile` is the app icon's badge label (`NSApp.dockTile` on macOS).
-- `NotificationText.body(of:context:calendar:)` words a record's body as the official client
-  does: its words for forwards, stickers, polls, voice messages and uploads, a system message's
-  line as the message list words it (none, no banner), and the content's spans joined as the
-  client's unparse writes them (markdown as typed, names in isolates, each spoiler once).
+- `NotificationText.body(of:context:)` words a record's body as the official client does: its
+  words for forwards, stickers, polls, voice messages and uploads, a system message as the
+  client's notification words it (`SystemMessageUtils.stringify`, not the list's line; none
+  where the client has none, so no banner), and the content's spans joined as the client's
+  unparse writes them (markdown as typed, names in isolates, each spoiler once). Times follow
+  the context's calendar.
 - `NotificationPreferences` are the client's device settings (desktop notifications, sounds,
   the unread badge), all on by default, in `AccountMemory.notificationPreferences` for every
   account on the device.

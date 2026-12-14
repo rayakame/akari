@@ -110,10 +110,16 @@ public final class NotificationsModel {
         guard case .system = record.body else {
             return Message.NoticeContext(currentUserId: accountId)
         }
-        let place = Message.NoticeContext.Place(store.channel(id: record.channelId), in: store)
-        return .reading(
-            record.message, by: accountId, in: place, guild: record.guildId, store: store,
-            name: \.displayName)
+        let channel = store.channel(id: record.channelId)
+        var context = Message.NoticeContext.reading(
+            record.message, by: accountId, in: .init(channel, in: store), guild: record.guildId,
+            store: store, name: \.displayName)
+        // The client's banner names the server where the list doesn't, and a starter's own thread.
+        context.guildName = record.guildId.flatMap { store.guild(id: $0)?.name }
+        if record.message.kind == .threadStarterMessage {
+            context.threadName = channel?.name
+        }
+        return context
     }
 
     private func post(_ record: NotificationRecord, body: String) {

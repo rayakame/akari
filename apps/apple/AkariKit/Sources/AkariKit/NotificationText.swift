@@ -2,8 +2,8 @@ import Foundation
 
 /// A notification's body in the official client's words (`docs/protocol/notifications.md`).
 public enum NotificationText {
-    /// The banner's body; `nil` posts nothing, as for a system message without words. Its
-    /// timestamps follow `context.calendar`.
+    /// The banner's body; `nil` posts nothing, as for a system message the client has no text
+    /// for. Its times follow `context.calendar`.
     public static func body(of record: NotificationRecord, context: Message.NoticeContext) -> String? {
         switch record.body {
         case .forwarded:
@@ -15,7 +15,7 @@ public enum NotificationText {
         case .pollResult(let question):
             "The poll \(question) has closed"
         case .system:
-            line(of: record.message, in: context)
+            system(record.message, in: context)
         case .content(let text):
             flatten(text, times: times(context.calendar))
         case .embed(let text):
@@ -98,23 +98,6 @@ public enum NotificationText {
         default:
             return name
         }
-    }
-
-    // A call's line is the client's plain text: no words, so no banner, when the reader is in it
-    // (module 779014).
-    private static func line(of message: Message, in context: Message.NoticeContext) -> String? {
-        if message.kind == .call {
-            guard let call = message.call,
-                !call.participants.contains(where: { $0 == context.currentUserId })
-            else {
-                return nil
-            }
-            return "\(context.name(of: message.author)) started a call."
-        }
-        guard let line = message.notice(in: context), !line.isEmpty else {
-            return nil
-        }
-        return line
     }
 
     private static func times(_ calendar: Calendar?) -> TimestampText {
