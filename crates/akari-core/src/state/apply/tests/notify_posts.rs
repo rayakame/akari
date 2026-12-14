@@ -202,6 +202,16 @@ fn a_new_post_follows_the_forums_choice_and_the_users_gates() {
 }
 
 #[test]
+fn a_post_whose_first_message_is_silent_shows_nothing() {
+    let mut state = forum_state(|_| {});
+    let mut silent = first_message();
+    silent["flags"] = (1 << 12).into();
+
+    assert!(!post_notifies(&mut state, MIRA, silent));
+    assert_eq!(state.notifications.waiting_posts(), 0, "its wait ended");
+}
+
+#[test]
 fn a_waiting_post_is_judged_again_when_its_first_message_comes() {
     let after = |change: &dyn Fn(&mut State)| {
         let mut state = forum_state(|_| {});

@@ -122,6 +122,10 @@ impl State {
         let Some(waiting) = self.notifications.take_post(message.channel_id, now_millis) else {
             return;
         };
+        // Akari: the client notifies a post at THREAD_CREATE, whatever its first message says.
+        if message.flags & Message::SUPPRESS_NOTIFICATIONS != 0 {
+            return;
+        }
         // Do Not Disturb, focus or a mute may have come during the wait.
         let now = Timestamp::from_unix_millis(now_millis);
         let still = self.entities.channels.get(&message.channel_id);

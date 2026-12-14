@@ -98,6 +98,10 @@ judged again then, so Do Not Disturb, quiet mode, focus or a mute that came mean
 back. No first message in that time, no notification. A first message by a SPAMMER-flagged author shows none.
 A new session forgets the waiting posts.
 
+*Akari:* a first message sent with @silent (`SUPPRESS_NOTIFICATIONS`) shows none either. The
+client notifies the post at THREAD_CREATE, whatever its first message says; Akari names the post
+by that message and honours its @silent.
+
 The post's first message can also pass the message rule (the user joined the post). *Akari:*
 one notification: the post's record is kept, with the same IDs, where the client could show
 two.
