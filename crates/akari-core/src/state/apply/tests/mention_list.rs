@@ -2085,3 +2085,37 @@ fn a_guild_returning_through_the_store_or_a_private_thread_join_reveals_its_ment
     );
     assert_eq!(listed(&state), [400_000_000_000_000_204]);
 }
+
+#[test]
+fn a_reaction_already_counted_on_a_live_or_reloaded_mention_isnt_added_twice_by_the_page() {
+    let mut state = inbox();
+    create(&mut state, message(400_000_000_000_000_105, GENERAL));
+    // Same gateway session, filter changes while #general's message window stays closed.
+    filter(&mut state, MentionsFilter::new(false, true, None));
+    let ask = begin(&mut state, MentionsLoad::First).0.unwrap();
+
+    // Mira reacts while the first page loads; Discord's snapshot already includes her reaction.
+    apply(
+        &mut state,
+        "MESSAGE_REACTION_ADD",
+        json!({
+            "user_id": MIRA.to_string(),
+            "channel_id": GENERAL.to_string(),
+            "message_id": "400000000000000105",
+            "guild_id": G1.to_string(),
+            "emoji": {"id": null, "name": "🔥"},
+            "type": 0,
+        }),
+    );
+    let mut row = message(400_000_000_000_000_105, GENERAL);
+    row["reactions"] = json!([{
+        "emoji": {"id": null, "name": "🔥"}, "count": 1, "me": false, "me_burst": false,
+        "burst_count": 0, "count_details": {"normal": 1, "burst": 0},
+    }]);
+    finish(&mut state, ask, &[row], 1);
+
+    let page = state.mentions();
+    let reactions = page.items[0].reactions();
+    assert_eq!(reactions.len(), 1);
+    assert_eq!(reactions[0].normal, 1);
+}

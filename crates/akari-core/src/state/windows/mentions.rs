@@ -118,6 +118,8 @@ pub(super) struct MentionsList {
     gone: HashSet<ChannelId>,
     // Users blocked or ignored while a page loads, whose messages it leaves out.
     ignored: HashSet<UserId>,
+    // Rows from an earlier gateway session: their reactions may have missed events offline.
+    unchecked: HashSet<MessageId>,
 }
 
 impl MentionsList {
@@ -175,6 +177,9 @@ impl MentionsList {
             return None;
         }
         let cut = self.items.split_off(KEPT);
+        for row in &cut {
+            self.unchecked.remove(&row.id);
+        }
         self.more = true;
         self.reached = self.items.last().map(|row| row.id).max(self.reached);
         // A later page would go on from a row that went.
@@ -353,6 +358,7 @@ impl Windows {
             }
             kept.extend(rows);
             list.items = kept;
+            list.unchecked.clear();
         } else {
             let listed: HashSet<MessageId> = list.items.iter().map(|row| row.id).collect();
             for row in rows {
@@ -439,6 +445,7 @@ impl Windows {
     // A new session may have missed mentions and their removals.
     pub(super) fn stale_mentions(&mut self, events: &mut Vec<StoreEvent>) {
         let list = &mut self.mentions;
+        list.unchecked.extend(list.items.iter().map(|row| row.id));
         if list.state == MentionsState::NotLoaded {
             return;
         }
@@ -467,6 +474,7 @@ impl Windows {
         self.keep_referenced(&message, referenced, self.misses, users, events);
         self.targets.arrived(&message, events);
         let list = &mut self.mentions;
+        list.unchecked.remove(&message.id);
         if list.loading() && list.first {
             list.inserted.push(message.id);
         }
@@ -585,9 +593,11 @@ impl Windows {
     fn take_mentions(&mut self, mut keep: impl FnMut(&Message) -> bool) -> bool {
         let before = self.mentions.items.len();
         let mut answered = Vec::new();
+        let unchecked = &mut self.mentions.unchecked;
         self.mentions.items.retain(|row| {
             let kept = keep(row);
             if !kept {
+                unchecked.remove(&row.id);
                 answered.extend(row.replied_to().map(|(channel, _)| channel));
             }
             kept
@@ -618,9 +628,17 @@ fn take_current_reactions(
         .iter_mut()
         .filter(|row| reacted.contains(&(row.channel_id, row.id)))
     {
-        let current = windows
-            .get(&row.channel_id)
-            .and_then(|window| window.current_copy(row.id));
+        let current = (!list.unchecked.contains(&row.id))
+            .then(|| {
+                list.position(row.channel_id, row.id)
+                    .map(|index| &list.items[index])
+            })
+            .flatten()
+            .or_else(|| {
+                windows
+                    .get(&row.channel_id)
+                    .and_then(|window| window.current_copy(row.id))
+            });
         if let Some(current) = current {
             if current.reactions != row.reactions {
                 *row = Arc::new(Message {
