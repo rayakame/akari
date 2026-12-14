@@ -243,7 +243,17 @@ impl Names for StoreNames<'_> {
         if channel.is_obfuscated() {
             return Some("No Access".to_owned());
         }
-        Some(channel_text(channel.kind, channel.name.as_deref()?))
+        if let Some(name) = channel.name.as_deref() {
+            return Some(channel_text(channel.kind, name));
+        }
+        // A DM, or a group without a name, goes by its recipients (module 47167).
+        let recipients: Vec<String> = channel
+            .recipients
+            .iter()
+            .filter_map(|&user| self.store.user(user))
+            .map(|user| user.display_name().to_owned())
+            .collect();
+        (!recipients.is_empty()).then(|| channel_text(channel.kind, &recipients.join(", ")))
     }
 }
 
@@ -311,6 +321,7 @@ fn channel_text(kind: ChannelType, name: &str) -> String {
         | ChannelType::PrivateThread => {
             format!("#\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
         }
+        ChannelType::Dm => format!("@{name}"),
         _ => name.to_owned(),
     }
 }
@@ -512,6 +523,11 @@ mod tests {
     }
 
     #[test]
+    fn a_dm_mention_is_its_name_after_an_at() {
+        assert_eq!(channel_text(ChannelType::Dm, "Mira"), "@Mira");
+    }
+
+    #[test]
     fn a_notification_line_has_its_ids_and_the_title_without_isolates_on_one_line() {
         assert_eq!(
             notification_line(
@@ -674,7 +690,8 @@ mod tests {
     #[tokio::test]
     async fn a_window_in_the_background_lets_the_open_channel_notify() {
         let content = "hey <@100000000000000001> and <@100000000000000002>, \
-            <@&500000000000000002> in <#300000000000000003> ||now|| <#300000000000000005>";
+            <@&500000000000000002> in <#300000000000000003> ||now|| <#300000000000000005> \
+            <#300000000000000010>";
         let gateway = sending(vec![message(FIRST, GENERAL, content)]).await;
         let args = NotificationsArgs {
             focused: false,
@@ -691,7 +708,7 @@ mod tests {
                 "-- notifications, Ctrl+C to stop --",
                 &format!(
                     "+ {GENERAL}/{FIRST}  Mira (#general, Text Channels): hey @Akari Tester \
-                     and @Mira, @Moderators in #\"Voice\" <spoiler> No Access"
+                     and @Mira, @Moderators in #\"Voice\" <spoiler> No Access @Mira"
                 ),
                 "dock: 3",
             ]
