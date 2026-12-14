@@ -122,10 +122,20 @@ struct AppDelegateTests {
         #expect(AppDelegate().applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
     }
 
+    // The window's opener, a click and the quit reach the attached app's session.
     @Test
     func theAppQuitsReopensAndOpensClicksThroughTheDelegate() async throws {
+        let account = CrowdedAccount()
+        let memory = AccountMemory(defaults: MemoryDefaults())
+        memory.lastAccount = UserId(rawValue: 42)
+        let app = AppModel(client: SessionClient(account: account), memory: memory)
+        await app.start()
+        guard case .session(let session) = app.screen else {
+            Issue.record("the account wasn't restored")
+            return
+        }
+        defer { session.close() }
         let delegate = AppDelegate()
-        let app = AppModel(client: IdleClient(), memory: AccountMemory(defaults: MemoryDefaults()))
         var shown = 0
 
         delegate.attach(app) { shown += 1 }
@@ -135,11 +145,13 @@ struct AppDelegateTests {
         let open = try #require(delegate.notifications.open)
         open(
             NotificationRoute(
-                account: UserId(rawValue: 42), channel: ChannelId(rawValue: 10), guild: nil,
-                message: MessageId(rawValue: 500)))
+                account: UserId(rawValue: 42), channel: ChannelId(rawValue: 1001),
+                guild: GuildId(rawValue: 1), message: MessageId(rawValue: 500)))
         #expect(shown == 2, "the click brings the window forward")
+        #expect(session.messages?.channelId == ChannelId(rawValue: 1001), "and opens its channel")
         let quit = try #require(delegate.quit)
-        await quit(.milliseconds(10))
+        await quit(.seconds(1))
+        #expect(account.cacheFlushes.withLock { $0 } == 1, "quitting writes the session's cache")
     }
 
     @Test
@@ -157,8 +169,26 @@ struct AppDelegateTests {
 
 }
 
-// A client that is never asked for anything: the app stays on its start screen.
-nonisolated private final class IdleClient: DiscordClient, @unchecked Sendable {
+// Restores account 42 with the given account.
+nonisolated private final class SessionClient: DiscordClient, @unchecked Sendable {
+    private let restored: Account
+
+    init(account: Account) {
+        restored = account
+        super.init(noHandle: NoHandle())
+    }
+
+    required init(unsafeFromHandle handle: UInt64) {
+        fatalError("a fake has no Rust object")
+    }
+
+    override func warmUp() {}
+    override func preload(userId: UserId) {}
+    override func loadToken(account: UserId) async throws -> Token? { StoredToken() }
+    override func account(token: Token, userId: UserId) throws -> Account { restored }
+}
+
+nonisolated private final class StoredToken: Token, @unchecked Sendable {
     init() {
         super.init(noHandle: NoHandle())
     }

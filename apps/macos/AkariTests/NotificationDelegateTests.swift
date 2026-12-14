@@ -18,11 +18,11 @@ struct NotificationDelegateTests {
     }
 
     @Test
-    func notificationsShowWhileAkariIsInFront() {
+    func notificationsShowWhileAkariIsInFront() throws {
         var shown: UNNotificationPresentationOptions?
 
         NotificationDelegate().userNotificationCenter(
-            .current(), willPresent: delivered(userInfo: route.userInfo)
+            .current(), willPresent: try delivered(userInfo: route.userInfo)
         ) { shown = $0 }
 
         #expect(shown == [.banner, .sound, .list])
@@ -36,24 +36,24 @@ struct NotificationDelegateTests {
         var completed = false
 
         delegate.userNotificationCenter(
-            .current(), didReceive: clicked(userInfo: route.userInfo)
+            .current(), didReceive: try clicked(userInfo: route.userInfo)
         ) { completed = true }
 
         #expect(completed)
         try await eventually { opened.routes == [route] }
     }
 
+    // Told apart before anything is kept.
     @Test
-    func aNotificationThatIsntAkarisOpensNothing() async {
+    func aNotificationThatIsntAkarisOpensNothing() throws {
         let delegate = NotificationDelegate()
         let opened = Opened()
         delegate.open = { opened.routes.append($0) }
         var completed = false
 
         delegate.userNotificationCenter(
-            .current(), didReceive: clicked(userInfo: ["kind": "other"])
+            .current(), didReceive: try clicked(userInfo: ["kind": "other"])
         ) { completed = true }
-        await quiet(for: .milliseconds(50))
 
         #expect(completed)
         #expect(opened.routes.isEmpty)
@@ -67,7 +67,7 @@ struct NotificationDelegateTests {
         let opened = Opened()
 
         delegate.userNotificationCenter(
-            .current(), didReceive: clicked(userInfo: route.userInfo)
+            .current(), didReceive: try clicked(userInfo: route.userInfo)
         ) {}
         try await eventually { delegate.clicked == route }
         delegate.open = { opened.routes.append($0) }
@@ -79,20 +79,29 @@ struct NotificationDelegateTests {
     }
 }
 
-// The centre's objects, made by its own class factories: their initializers aren't public.
-func delivered(userInfo: [AnyHashable: Any]) -> UNNotification {
+// The centre's objects, made by its own class factories: their initializers aren't public. A
+// factory gone in a later macOS fails the test instead of the whole host.
+func delivered(userInfo: [AnyHashable: Any]) throws -> UNNotification {
     let content = UNMutableNotificationContent()
     content.title = "Mira"
     content.userInfo = userInfo
     let request = UNNotificationRequest(identifier: "500", content: content, trigger: nil)
-    let made = (UNNotification.self as AnyObject).perform(
-        NSSelectorFromString("notificationWithRequest:date:"), with: request, with: Date())
-    return made?.takeUnretainedValue() as! UNNotification
+    return try made(
+        UNNotification.self, by: "notificationWithRequest:date:", with: request, Date() as NSDate)
 }
 
-func clicked(userInfo: [AnyHashable: Any]) -> UNNotificationResponse {
-    let made = (UNNotificationResponse.self as AnyObject).perform(
-        NSSelectorFromString("responseWithNotification:actionIdentifier:"),
-        with: delivered(userInfo: userInfo), with: UNNotificationDefaultActionIdentifier)
-    return made?.takeUnretainedValue() as! UNNotificationResponse
+func clicked(userInfo: [AnyHashable: Any]) throws -> UNNotificationResponse {
+    try made(
+        UNNotificationResponse.self, by: "responseWithNotification:actionIdentifier:",
+        with: try delivered(userInfo: userInfo), UNNotificationDefaultActionIdentifier as NSString)
+}
+
+private func made<Made: NSObject>(
+    _ type: Made.Type, by factory: String, with first: NSObject, _ second: NSObject,
+    sourceLocation: SourceLocation = #_sourceLocation
+) throws -> Made {
+    let selector = NSSelectorFromString(factory)
+    try #require((type as AnyObject).responds(to: selector), "no +\(factory)", sourceLocation: sourceLocation)
+    let object = (type as AnyObject).perform(selector, with: first, with: second)?.takeUnretainedValue()
+    return try #require(object as? Made, sourceLocation: sourceLocation)
 }

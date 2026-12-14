@@ -393,7 +393,6 @@ final class FakeStore: Store, @unchecked Sendable {
         }
     }
 
-    // Logged as a call: it runs off the main thread, as the core's does.
     override func appBadge() -> AppBadge {
         read(.appBadge) { $0.appBadge }
     }
@@ -408,6 +407,7 @@ final class FakeStore: Store, @unchecked Sendable {
         }
     }
 
+    // Logged as a call: it runs off the main thread, as the core's does.
     override func searchEmoji(
         channelId: ChannelId, query: String, newest: EmojiVersion, limit: UInt32
     ) async -> [PickerEmoji] {
