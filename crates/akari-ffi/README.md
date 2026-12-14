@@ -579,8 +579,11 @@ than a page, or a new session began
   `NotLoaded`, on opening and after `MentionsChanged`. `load_more_mentions()` asks for the next
   page while the inbox is open and `has_more`, also after a failed one, and returns at once
   while it is closed, which would cut the page away; a host calls `set_inbox_open(true)` first,
-  then asks near the list's end and from its button. Both throw a `RequestError` and leave the
-  list `Failed`.
+  then asks near the list's end and from its button. Both throw a `RequestError` on failure:
+  Discord's refusal or a broken connection leaves the list `Failed`, but a closed account throws
+  `Closed` without changing it, and a request a new filter or session made stale throws while
+  the list reads what they left (`NotLoaded`, or `Loading` for the next one). A host takes the
+  phase from the page, never from the error.
 - `remove_mention(message_id)` is the ✓: the row goes as soon as the call runs, and the call
   returns Discord's answer; a refusal brings nothing back, and the request goes on if the host
   stops waiting.
@@ -588,16 +591,16 @@ than a page, or a new session began
   `None` for all servers), which the host keeps on the device and sets before the first load.
   A change reads `NotLoaded` until the next first page; narrowing takes out the rows it refuses
   at once, widening keeps them.
-- `set_inbox_open(open)` when the inbox opens and closes: closed, the list keeps its newest 25
-  rows and says `has_more`, and live mentions keep it there.
+- `set_inbox_open(open)` when the inbox opens and closes: closing keeps the newest 25 rows and,
+  when it cut rows, says `has_more`; while closed, live mentions keep it at 25.
 - A row whose channel `age_gate(channel_id)` reads `Ask` (the user may see NSFW content but hasn't
   agreed for that server) shows only its text, without what goes under it (attachments, embeds,
   stickers, reactions), as the official client's inbox draws it; the host leaves them out, and
   `AgeGateChanged` says to look again.
 - The list takes live mentions only once a page was asked for. A row's reactions, actions, edit
   and delete are read and changed by its IDs, also where only the list has the message (the
-  official client's inbox reacts there), and its images by its record's keys, as a list's row's;
-  `Store.message` finds a row the list alone has.
+  official client's inbox reacts there), and its images by its record's keys, as a list's row's,
+  also where only the list has the message.
 
 ## The emoji picker
 

@@ -66,8 +66,10 @@ impl Shared {
 
 impl Account {
     /// Asks for the first page of the user's recent mentions ([`Store::mentions`]) when the list
-    /// reads `NotLoaded` or its first page failed; otherwise returns at once. A failure leaves it
-    /// `Failed` and is returned. Call it whenever the inbox shows the list `NotLoaded`.
+    /// reads `NotLoaded` or its first page failed; otherwise returns at once. Call it whenever the
+    /// inbox shows the list `NotLoaded`. A failure is returned; Discord's or the network's leaves
+    /// the list `Failed`, a closed account's (`Closed`) leaves it as it was, and one of a request
+    /// a new filter or session made stale leaves it as they set it.
     pub async fn load_mentions(&self) -> Result<(), RequestError> {
         self.shared.load_mentions(MentionsLoad::First).await
     }

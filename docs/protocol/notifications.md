@@ -291,8 +291,9 @@ keeps `recentMentionFilterSettings` in its local storage, and sets it with
   its first page failed, and returns at once otherwise; the first page replaces the list.
   `load_more_mentions` asks for the next one while the inbox is open and `has_more` says so,
   also after a failed one, and appends it, each message once; while closed it asks nothing,
-  since closing keeps 25 rows. A failed first page reads `Failed` without rows, which
-  isn't an empty list; a failed later page keeps the rows and `has_more`.
+  since closing keeps 25 rows. A failed first page reads `Failed` and keeps the rows the list
+  showed (those a new session or a wider filter left); without rows it isn't an empty list. A
+  failed later page keeps the rows and `has_more`.
 - **The ✓:** `DELETE /users/@me/mentions/{message}` (`Account::remove_mention`). The row goes at
   once and nothing comes back on a refusal, as in the client; the call returns Discord's answer.
   Nothing is acked.
@@ -307,7 +308,9 @@ keeps `recentMentionFilterSettings` in its local storage, and sets it with
   messages (a poll's result stays, even the user's own poll's), and a blocked or ignored author's
   or an app's message such a user ran.
 - **Copies:** edits, reactions and deletes reach the rows as they reach every copy of a message;
-  a reply's row keeps the message it answers known, and a row's media that waits for its
+  a reply's row keeps the message it answers known, a message that started a thread brings the
+  thread into the store as a history page's does (*Akari:* the client's ChannelStore, module
+  734057, takes no channel from a mentions page), and a row's media that waits for its
   explicit content scan is asked for ([cdn.md](cdn.md)). A row's reactions and actions are read
   by its IDs, and reacting works on it as on any copy, also where only the list has the message:
   the client's inbox draws its reactions live (module 713024 renders module 636922, whose 699352
@@ -329,8 +332,8 @@ keeps `recentMentionFilterSettings` in its local storage, and sets it with
 - **A new filter:** narrowing it (@everyone or roles off, a server named or changed) takes out
   the rows it refuses; widening keeps them (*Akari:* the client empties the list). Either way
   the list reads `NotLoaded` until the next first page, and a page on its way is dropped.
-- **The inbox closed** (`Account::set_inbox_open`): closing keeps the newest 25 rows and says
-  more (the client's `truncateMentions(25)`); while closed, live mentions keep it at 25 (*Akari:*
+- **The inbox closed** (`Account::set_inbox_open`): closing keeps the newest 25 rows and, when it
+  cut rows, says more (the client's `truncateMentions(25)`, module 849171's TRUNCATE_MENTIONS); while closed, live mentions keep it at 25 (*Akari:*
   the client's list grows), and a later page on its way when closing cut rows is dropped.
 - **A new session** reads `NotLoaded` and keeps the rows until the first page replaces them
   (*Akari:* the client empties the list at CONNECTION_OPEN); an answer to a page asked before it

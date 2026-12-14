@@ -1902,8 +1902,8 @@ impl Store {
         self.read(|inner| inner.state.starter_message(thread))
     }
 
-    /// A copy of the message the store has: a window's, a starter's, a post's first message, a
-    /// pin or a recent mention.
+    /// A copy of the message the store has: a window's, a post's first message, a pin or a recent
+    /// mention.
     pub fn message(&self, channel: ChannelId, id: MessageId) -> Option<Arc<Message>> {
         self.read(|inner| inner.state.stored_message(channel, id))
     }

@@ -771,8 +771,9 @@ impl Account {
     }
 
     /// Asks for the first page of the user's recent mentions (`Store::mentions`) when the list
-    /// reads `NotLoaded` or its first page failed; otherwise returns at once. A failure leaves it
-    /// `Failed` and is returned. Call it whenever the inbox shows the list `NotLoaded`.
+    /// reads `NotLoaded` or its first page failed; otherwise returns at once. Call it whenever the
+    /// inbox shows the list `NotLoaded`. A failure is thrown; the page, not the error, says
+    /// whether the list reads `Failed` (not after `Closed`, nor for a request made stale).
     pub async fn load_mentions(&self) -> Result<(), RequestError> {
         let core = self.core.clone();
         run(self.runtime, async move { core.load_mentions().await })

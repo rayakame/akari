@@ -493,10 +493,11 @@ kept. The dispatches change them as the official client's message record does [3
 
 They reach every copy of the message the store holds: the window's row, a live message held
 back until its window is refreshed, a thread box's newest message, a forum post's first
-message (`Store::post_preview`), the message a viewed thread started from and a pinned message
-of the channel's pins list. Events only for what shows them: `MessageReactionsChanged {
-channel_id, message_id }` for the window's row, `PostPreviewChanged` for a post's first message,
-`PinsChanged` for the pins list; nothing for a thread box, whose preview shows no reactions, nor
+message (`Store::post_preview`), the message a viewed thread started from, a pinned message
+of the channel's pins list and a row of the recent mentions. Events only for what shows them:
+`MessageReactionsChanged { channel_id, message_id }` for the window's row, `PostPreviewChanged`
+for a post's first message, `PinsChanged` for the pins list, `MentionsChanged` for the recent
+mentions; nothing for a thread box, whose preview shows no reactions, nor
 for the starter row of a thread started from the message, which shows none
 ([message-actions.md](../ui/message-actions.md#a-threads-starter-row)).
 `Store::reactions(channel, message)` reads them alone, so a click doesn't read the message
@@ -638,7 +639,8 @@ and applies each event.
   `latest` to false, like Discord's "jump to present"; live messages then wait until newer
   history brings the window back to the present. Every trim emits `MessagesTrimmed`.
 - A new session marks every window stale (`MessagesStale`) instead of clearing it, so a UI
-  keeps its scroll position, and leaves every pins list shown but `NotLoaded` (`PinsChanged`).
+  keeps its scroll position, and leaves every pins list and the recent mentions shown but
+  `NotLoaded` (`PinsChanged`, `MentionsChanged`).
   Edits and deletes still apply, but new messages are held back until the window is refreshed
   and reconciled, because appending them could leave a gap. `Account` refreshes stale windows
   right after READY; a window that is current again sends `MessagesRefreshed`, also when the
