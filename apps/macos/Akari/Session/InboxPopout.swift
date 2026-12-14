@@ -496,7 +496,7 @@ struct InboxEmptyState: View {
                 .accessibilityHidden(true)
             Text(title)
                 .font(TypeScale.inboxEmptyTitle.font)
-                .foregroundStyle(Color(nsColor: Palette.textDefault))
+                .foregroundStyle(Color(nsColor: Palette.textStrong))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 8)

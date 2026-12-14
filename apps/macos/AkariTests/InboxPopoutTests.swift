@@ -317,6 +317,28 @@ final class InboxPopoutTests {
         close(session)
     }
 
+    // The official Heading's own color: text-strong; only the title can draw it here.
+    @Test(arguments: [NSAppearance.Name.darkAqua, .aqua])
+    func theEmptyStatesTitleIsInTheStrongTextColor(theme: NSAppearance.Name) throws {
+        let size = NSSize(width: InboxLayout.width, height: InboxLayout.emptyHeight)
+        let image = try Rendered(
+            InboxEmptyState(title: InboxModel.emptyTitle)
+                .frame(width: size.width, height: size.height)
+                .background(Color(nsColor: Palette.surfaceHigh))
+                .ignoresSafeArea(),
+            appearance: theme, size: size)
+        let strong = try #require(try Rendered.token(Palette.textStrong, appearance: theme))
+
+        var inked = 0
+        for x in 0..<image.rep.pixelsWide {
+            for y in 0..<image.rep.pixelsHigh where same(image.pixel(x, y), strong) {
+                inked += 1
+            }
+        }
+
+        #expect(inked > 20, "\(inked) pixels in text-strong")
+    }
+
     // Akari: the official client keeps its spinner.
     @Test
     func aFailedFirstPageOffersToTryAgain() async throws {

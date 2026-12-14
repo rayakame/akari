@@ -106,7 +106,7 @@ The filter button's menu has three checkable items:
 - **First page:** a spinner with 48 around it.
 - **Empty:** in a column at least 360 high, centered, 16 on its sides: the @ at 36 in a circle
   of `background-base-low` 22 around it, in `text-muted`; 16; "You made it through everything!"
-  at 24 on a 32 line, semibold; 8; "Protip:" at 14 medium in `text-feedback-positive` and
+  at 24 on a 32 line, semibold, in `text-strong`; 8; "Protip:" at 14 medium in `text-feedback-positive` and
   "Whenever someone mentions you it will be saved here for 7 days." at 12 on a 16 line in
   `text-default`.
 - **Behind the age gate:** a mention in a channel the user hasn't agreed to see shows its text
