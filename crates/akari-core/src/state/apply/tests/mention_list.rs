@@ -1863,3 +1863,43 @@ fn a_later_page_fills_the_message_a_listed_reply_names() {
 
     assert!(target_loaded(&state, GENERAL, 400_000_000_000_000_050));
 }
+
+#[test]
+fn a_later_page_stays_ordered_around_an_older_live_mention_and_trims_cleanly() {
+    let mut state = ready_state();
+    open(&mut state, true);
+    load(
+        &mut state,
+        MentionsLoad::First,
+        &page_of(400_000_000_000_000_300, 25),
+    );
+    state.remove_mention(id(400_000_000_000_000_276), &mut Vec::new());
+    create(&mut state, message(400_000_000_000_000_260, GENERAL));
+
+    load(
+        &mut state,
+        MentionsLoad::More,
+        &[
+            message(400_000_000_000_000_270, GENERAL),
+            message(400_000_000_000_000_250, GENERAL),
+        ],
+    );
+
+    let tail: Vec<u64> = listed(&state).into_iter().skip(23).collect();
+    assert_eq!(
+        tail,
+        [
+            400_000_000_000_000_277,
+            400_000_000_000_000_270,
+            400_000_000_000_000_260,
+            400_000_000_000_000_250,
+        ]
+    );
+
+    open(&mut state, false);
+    assert_eq!(listed(&state).len(), 25);
+    assert_eq!(
+        listed(&state).last().copied(),
+        Some(400_000_000_000_000_270)
+    );
+}

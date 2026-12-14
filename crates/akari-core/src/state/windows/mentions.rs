@@ -348,8 +348,12 @@ impl Windows {
             list.items = kept;
         } else {
             let listed: HashSet<MessageId> = list.items.iter().map(|row| row.id).collect();
-            list.items
-                .extend(rows.into_iter().filter(|row| !listed.contains(&row.id)));
+            for row in rows {
+                if !listed.contains(&row.id) {
+                    let index = list.items.partition_point(|existing| existing.id > row.id);
+                    list.items.insert(index, row);
+                }
+            }
         }
         let full = received >= usize::from(MENTIONS_PAGE);
         if full && oldest.is_none() {
