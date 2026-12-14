@@ -147,7 +147,8 @@ pub enum StoreEvent {
         channel_id: ChannelId,
     },
     /// The recent mentions list changed (a page began, came or failed, a mention came or went, a
-    /// listed message changed, the filter or a new session): read `Store::mentions` again.
+    /// listed message changed, a row showed or hid with its channel or the age gate, the filter
+    /// or a new session), at most once per change: read `Store::mentions` again.
     MentionsChanged,
     /// A notification for the message arrived; the channel's others, whose oldest beyond twenty
     /// went, are read by their IDs.

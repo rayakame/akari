@@ -315,8 +315,9 @@ keeps `recentMentionFilterSettings` in its local storage, and sets it with
 - **Only rows the client draws:** the client draws no row for a channel it doesn't know, nor for
   an age-restricted channel (a thread by its parent) or one of an age-restricted server while the
   user's `nsfw_allowed` isn't true (module 874850's `$v`). Akari keeps such a row hidden, so it
-  shows once the channel is known or the user may see it, and the next page still goes on from
-  it. A row it draws behind the age gate the user hasn't agreed to for that server shows only its
+  shows once the channel is known or the user may see it (`MentionsChanged` says so, as when a
+  server's outage hides its rows and its return shows them), and the next page still goes on
+  from it. A row it draws behind the age gate the user hasn't agreed to for that server shows only its
   text, without its attachments, embeds, stickers and reactions (`hideAccessories`), which the
   host decides by `Store::age_gate`. *Akari:* the client
   also hides every age-restricted row from a user it hasn't verified or inferred to be an adult

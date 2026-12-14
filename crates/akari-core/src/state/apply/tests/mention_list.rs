@@ -360,6 +360,14 @@ fn deleted_channels_threads_and_guilds_take_their_rows() {
     assert_eq!(state.windows.mention_messages().count(), 1);
 }
 
+// The events of a store write: `apply`'s, then the list's look at which rows show.
+fn written(state: &mut State, name: &str, data: Value) -> Vec<String> {
+    let mut events = Vec::new();
+    state.apply(dispatch(name, &data), &mut events);
+    state.note_mentions(&mut events);
+    events.iter().map(describe).collect()
+}
+
 #[test]
 fn an_outage_hides_its_servers_rows_until_it_is_back() {
     let mut state = inbox();
@@ -369,19 +377,135 @@ fn an_outage_hides_its_servers_rows_until_it_is_back() {
         &mut state,
         message(400_000_000_000_000_103, 300_000_000_000_000_031),
     );
+    state.note_mentions(&mut Vec::new());
 
-    apply(
+    let down = written(
         &mut state,
         "GUILD_DELETE",
         json!({"id": G3.to_string(), "unavailable": true}),
     );
+    assert!(told(&down), "{down:?}");
     assert_eq!(listed(&state), [400_000_000_000_000_101]);
 
-    apply(&mut state, "GUILD_CREATE", guild_create(G3));
+    let back = written(&mut state, "GUILD_CREATE", guild_create(G3));
+    assert!(told(&back), "{back:?}");
     assert_eq!(
         listed(&state),
         [400_000_000_000_000_103, 400_000_000_000_000_101]
     );
+    let again = written(&mut state, "GUILD_CREATE", guild_create(G3));
+    assert!(!told(&again), "the same rows: {again:?}");
+}
+
+#[test]
+fn a_channel_or_thread_that_becomes_known_shows_its_rows_with_an_event() {
+    let mut state = ready_state();
+    load(
+        &mut state,
+        MentionsLoad::First,
+        &[
+            message(400_000_000_000_000_299, 300_000_000_000_000_099),
+            message(400_000_000_000_000_298, 300_000_000_000_000_098),
+        ],
+    );
+    state.note_mentions(&mut Vec::new());
+    assert!(listed(&state).is_empty());
+
+    let other = written(
+        &mut state,
+        "THREAD_CREATE",
+        thread_object(300_000_000_000_000_097),
+    );
+    let thread = written(
+        &mut state,
+        "THREAD_CREATE",
+        thread_object(300_000_000_000_000_099),
+    );
+    let mut text = channel_guild_text_value();
+    text["id"] = "300000000000000098".into();
+    let channel = written(&mut state, "CHANNEL_CREATE", text);
+
+    assert!(!told(&other), "no row waited for it: {other:?}");
+    assert!(told(&thread), "{thread:?}");
+    assert!(told(&channel), "{channel:?}");
+    assert_eq!(
+        listed(&state),
+        [400_000_000_000_000_299, 400_000_000_000_000_298]
+    );
+}
+
+#[test]
+fn a_channel_turning_age_restricted_hides_its_rows_with_an_event() {
+    let mut state = inbox_where(|ready| ready["user"]["nsfw_allowed"] = Value::Null);
+    create(&mut state, message(400_000_000_000_000_101, GENERAL));
+    state.note_mentions(&mut Vec::new());
+
+    let restricted = written(
+        &mut state,
+        "CHANNEL_UPDATE",
+        json!({"id": GENERAL.to_string(), "nsfw": true}),
+    );
+
+    assert!(told(&restricted), "{restricted:?}");
+    assert!(listed(&state).is_empty());
+}
+
+fn mentions_changes(subscription: &crate::state::Subscription) -> usize {
+    use futures_util::FutureExt;
+
+    let mut count = 0;
+    while subscription.buffered() > 0 {
+        let Some(event) = subscription.next().now_or_never().flatten() else {
+            break;
+        };
+        count += usize::from(matches!(event, StoreEvent::MentionsChanged));
+    }
+    count
+}
+
+// Rows in GENERAL and THREAD, taken by one write.
+#[test]
+fn a_write_says_mentions_changed_once_however_many_rows_it_takes() {
+    use crate::state::{DEFAULT_LIMITS, Store};
+
+    let store = Store::new(DEFAULT_LIMITS);
+    store.apply(dispatch("READY", &ready_value()));
+    let listed = |store: &Store| store.mentions().items.len();
+    let fill = |store: &Store| {
+        let ask = store.begin_mentions(MentionsLoad::First).unwrap();
+        store.finish_mentions(
+            ask,
+            message_page(&[
+                message(400_000_000_000_000_102, GENERAL),
+                message(400_000_000_000_000_101, GENERAL),
+                message(400_000_000_000_000_100, THREAD),
+            ]),
+            3,
+        );
+    };
+    fill(&store);
+    let subscription = store.subscribe();
+
+    store.apply(dispatch(
+        "MESSAGE_DELETE_BULK",
+        &json!({"ids": ["400000000000000101", "400000000000000102"],
+                "channel_id": GENERAL.to_string()}),
+    ));
+    assert_eq!(mentions_changes(&subscription), 1, "a bulk delete");
+    assert_eq!(listed(&store), 1);
+
+    store.apply(dispatch("READY", &ready_value()));
+    fill(&store);
+    mentions_changes(&subscription);
+    store.apply(dispatch(
+        "GUILD_DELETE",
+        &json!({"id": G1.to_string(), "unavailable": true}),
+    ));
+    assert_eq!(mentions_changes(&subscription), 1, "an outage");
+    assert_eq!(listed(&store), 0);
+
+    store.apply(dispatch("GUILD_DELETE", &json!({"id": G1.to_string()})));
+    assert_eq!(mentions_changes(&subscription), 1, "leaving");
 }
 
 #[test]

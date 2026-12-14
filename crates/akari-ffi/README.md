@@ -567,9 +567,11 @@ record, formatted like a list's, the newest first, only of channels the store ha
 the age gate unless the user may see NSFW content), `has_more`,
 `state` (a `MentionsState`: `NotLoaded`, `Loading`, `Loaded` or `Failed`, as the pins list's, so
 `Failed` without items isn't an empty list) and the `filter` it was asked or kept with.
-`MentionsChanged` (no IDs: there is one list) says to read it again: a page began, came or failed,
-a mention came or went, a listed message changed (its text, its reactions, a delete on its way),
-the filter changed, the inbox closed with more than a page, or a new session began
+`MentionsChanged` (no IDs: there is one list, and one event per change) says to read it again: a
+page began, came or failed, a mention came or went, a listed message changed (its text, its
+reactions, a delete on its way), a row showed or hid (its channel became known or went with a
+server's outage, or the age gate's inputs changed), the filter changed, the inbox closed with more
+than a page, or a new session began
 ([notifications.md](../../docs/protocol/notifications.md#recent-mentions)).
 
 - `Account.load_mentions()` asks for the first page (25) when the list reads `NotLoaded` or its

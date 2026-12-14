@@ -467,6 +467,8 @@ pub(crate) struct State {
     notifications: super::notifications::Notifications,
     // The app badge as `AppBadgeChanged` last announced it.
     announced_badge: AppBadge,
+    // The rows `mentions` showed at the end of the last write.
+    shown_mentions: Vec<MessageId>,
     clock: Arc<Clock>,
 }
 
@@ -527,6 +529,7 @@ impl State {
             chosen_status: None,
             notifications: super::notifications::Notifications::default(),
             announced_badge: AppBadge::default(),
+            shown_mentions: Vec::new(),
             clock,
         }
     }

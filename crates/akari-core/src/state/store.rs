@@ -286,6 +286,7 @@ impl Store {
         let value = write(&mut inner, &mut events);
         let sooner = inner.state.take_sooner_deadline();
         inner.state.note_app_badge(&mut events);
+        inner.state.note_mentions(&mut events);
         #[cfg(test)]
         super::badges::hooks::writing(false);
         self.shared.changes.fetch_add(1, Ordering::Relaxed);

@@ -70,6 +70,29 @@ impl State {
         page
     }
 
+    // At the end of a write: one `MentionsChanged` at most, and one whenever the rows `mentions`
+    // shows changed, as when a channel they wait for comes or goes with its server.
+    pub(crate) fn note_mentions(&mut self, events: &mut Vec<StoreEvent>) {
+        let mut told = false;
+        events.retain(|event| {
+            !matches!(event, StoreEvent::MentionsChanged) || !std::mem::replace(&mut told, true)
+        });
+        if self.shown_rows().eq(self.shown_mentions.iter().copied()) {
+            return;
+        }
+        self.shown_mentions = self.shown_rows().collect();
+        if !told {
+            events.push(StoreEvent::MentionsChanged);
+        }
+    }
+
+    fn shown_rows(&self) -> impl Iterator<Item = MessageId> + '_ {
+        self.windows
+            .mention_messages()
+            .filter(|row| self.shows_mention(row))
+            .map(|row| row.id)
+    }
+
     // Module 713024 draws no row for a channel it doesn't know, nor where module 874850's `$v`
     // holds: an age-restricted channel or server while the user may not see NSFW content.
     fn shows_mention(&self, row: &Message) -> bool {
