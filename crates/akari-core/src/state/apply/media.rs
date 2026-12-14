@@ -167,11 +167,11 @@ impl State {
                 consider(&starter);
             }
         }
-        for message in self
-            .windows
-            .pinned_messages()
-            .chain(self.windows.mention_messages())
-        {
+        for message in self.windows.pinned_messages().chain(
+            self.windows
+                .mention_messages()
+                .filter(|row| self.shows_mention(row)),
+        ) {
             consider(message);
         }
         due.into_iter()

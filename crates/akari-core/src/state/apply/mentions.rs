@@ -118,7 +118,7 @@ impl State {
 
     // Module 713024 draws no row for a channel it doesn't know, nor where module 874850's `$v`
     // holds: an age-restricted channel or server while the user may not see NSFW content.
-    fn shows_mention(&self, row: &Message) -> bool {
+    pub(super) fn shows_mention(&self, row: &Message) -> bool {
         let Some(channel) = self.entities.channels.get(&row.channel_id) else {
             return false;
         };
