@@ -112,6 +112,10 @@ pub(super) struct MentionsList {
     inserted: Vec<MessageId>,
     // Taken out while a page loads, kept out of it.
     removed: HashSet<MessageId>,
+    // Channels deleted or left while a page loads, whose rows it leaves out.
+    gone: HashSet<ChannelId>,
+    // Users blocked or ignored while a page loads, whose messages it leaves out.
+    ignored: HashSet<UserId>,
 }
 
 impl MentionsList {
@@ -159,6 +163,8 @@ impl MentionsList {
         self.missed_overflow = false;
         self.inserted.clear();
         self.removed.clear();
+        self.gone.clear();
+        self.ignored.clear();
     }
 
     // Closed, the list keeps a page's worth; the channels its cut rows' replies named.
@@ -342,9 +348,17 @@ impl Windows {
             list.items
                 .extend(rows.into_iter().filter(|row| !listed.contains(&row.id)));
         }
+        let full = received >= usize::from(MENTIONS_PAGE);
+        if full && oldest.is_none() {
+            tracing::debug!(
+                target: "akari_core::load",
+                received,
+                "a full page of mentions without one readable message ends the list"
+            );
+        }
         // Only a page that goes back pages on: another would ask for the same rows again.
-        list.more = received >= KEPT
-            && oldest.is_some_and(|oldest| ask.before.is_none_or(|before| oldest < before));
+        list.more =
+            full && oldest.is_some_and(|oldest| ask.before.is_none_or(|before| oldest < before));
         list.fresh = true;
         list.settle(MentionsState::Loaded);
         touched.extend(list.trim().into_iter().flatten());
@@ -454,7 +468,9 @@ impl Windows {
         events: &mut Vec<StoreEvent>,
     ) {
         let list = &mut self.mentions;
-        list.note(update.channel_id, Missed::Updated(Box::new(update.clone())));
+        if list.loading() {
+            list.note(update.channel_id, Missed::Updated(Box::new(update.clone())));
+        }
         let Some(index) = list.position(update.channel_id, update.id) else {
             return;
         };
@@ -475,6 +491,9 @@ impl Windows {
         id: MessageId,
         changes: &[ReactionChange],
     ) {
+        if !self.mentions.loading() {
+            return;
+        }
         for change in changes {
             self.mentions
                 .note(channel, Missed::Reacted(id, change.clone()));
@@ -505,6 +524,28 @@ impl Windows {
     ) {
         self.mentions.note(channel, Missed::Deleted(id));
         self.retain_mentions(|row| row.id != id || row.channel_id != channel, events);
+    }
+
+    // Not for an outage, which only hides the rows.
+    pub(crate) fn forget_mentions_in(&mut self, channel: ChannelId, events: &mut Vec<StoreEvent>) {
+        if self.mentions.loading() {
+            self.mentions.gone.insert(channel);
+        }
+        self.retain_mentions(|row| row.channel_id != channel, events);
+    }
+
+    pub(crate) fn mentions_gone_from(&self, channel: ChannelId) -> bool {
+        self.mentions.gone.contains(&channel)
+    }
+
+    pub(crate) fn ignore_in_mentions(&mut self, user: UserId) {
+        if self.mentions.loading() {
+            self.mentions.ignored.insert(user);
+        }
+    }
+
+    pub(crate) fn mentions_ignore(&self, user: UserId) -> bool {
+        self.mentions.ignored.contains(&user)
     }
 
     // The ✓ here, or RECENT_MENTION_DELETE: only the list's row goes.

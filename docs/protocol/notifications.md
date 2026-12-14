@@ -317,30 +317,38 @@ keeps `recentMentionFilterSettings` in its local storage, and sets it with
   leaves them interactive).
 - **Rows go** with the ✓, RECENT_MENTION_DELETE, MESSAGE_DELETE and MESSAGE_DELETE_BULK, the
   deletion of their channel or thread, leaving their guild, and a block or an ignore of their
-  author (RELATIONSHIP_ADD, RELATIONSHIP_UPDATE). *Akari:* a guild's outage only hides its rows
-  until it is back; the client drops them.
+  author: every RELATIONSHIP_ADD, RELATIONSHIP_UPDATE and RELATIONSHIP_REMOVE takes the rows of
+  the users blocked or ignored then, as the client filters its list on each. *Akari:* a guild's
+  outage only hides its rows until it is back, where the client drops them; but GUILD_CREATE
+  lists only the threads the user joined, so the rows of the others go when it comes back.
+  *Akari:* a row keeps no app command's runner, so a block and a narrower filter check its
+  author only, where the client's `isBlockedOrIgnoredForMessage` checks the runner too; live
+  mentions and pages check both.
 - **Only rows the client draws:** the client draws no row for a channel it doesn't know, nor for
   an age-restricted channel (a thread by its parent) or one of an age-restricted server while the
   user's `nsfw_allowed` isn't true (module 874850's `$v`). Akari keeps such a row hidden, so it
   shows once the channel is known or the user may see it (`MentionsChanged` says so, as when a
   server's outage hides its rows and its return shows them), and the next page still goes on
-  from it. A row it draws behind the age gate the user hasn't agreed to for that server shows only its
-  text, without its attachments, embeds, stickers and reactions (`hideAccessories`), which the
-  host decides by `Store::age_gate`. *Akari:* the client
-  also hides every age-restricted row from a user it hasn't verified or inferred to be an adult
-  (module 323073's `Jm`, by `ageVerificationStatus`), which Akari doesn't keep.
+  from it. A row it draws behind the age gate the user hasn't agreed to for that server shows
+  only its text, without its attachments, embeds, stickers and reactions (`hideAccessories`),
+  which the host decides by `Store::age_gate`. *Akari:* the client also hides every
+  age-restricted row from a user it hasn't verified or inferred to be an adult (module 323073's
+  `Jm`, by `ageVerificationStatus`), which Akari doesn't keep.
 - **A new filter:** narrowing it (@everyone or roles off, a server named or changed) takes out
   the rows it refuses; widening keeps them (*Akari:* the client empties the list). Either way
   the list reads `NotLoaded` until the next first page, and a page on its way is dropped.
 - **The inbox closed** (`Account::set_inbox_open`): closing keeps the newest 25 rows and, when it
-  cut rows, says more (the client's `truncateMentions(25)`, module 849171's TRUNCATE_MENTIONS); while closed, live mentions keep it at 25 (*Akari:*
-  the client's list grows), and a later page on its way when closing cut rows is dropped.
-- **A new session** reads `NotLoaded` and keeps the rows until the first page replaces them
-  (*Akari:* the client empties the list at CONNECTION_OPEN); an answer to a page asked before it
-  is dropped.
-- **While a page loads**, the edits, reactions, deletes and ✓ heard meanwhile reach its rows, and
-  live mentions newer than a first page stay above it. Past 65,536 such changes the page fails
-  rather than hold them all.
+  cut rows, says more (the client's `truncateMentions(25)`, module 849171's TRUNCATE_MENTIONS);
+  while closed, live mentions keep it at 25 (*Akari:* the client's list grows), and a later page
+  on its way when closing cut rows is dropped.
+- **A new session** reads `NotLoaded` and keeps the rows until the first page replaces them,
+  but for those of authors READY names as blocked or ignored (*Akari:* the client empties the
+  list at CONNECTION_OPEN); an answer to a page asked before it is dropped.
+- **While a page loads**, the edits, reactions, deletes and ✓ heard meanwhile reach its rows, a
+  channel deleted, a server left and an author blocked or ignored meanwhile keep theirs out of
+  it, and live mentions newer than a first page stay above it. Past 65,536 such changes the page
+  fails rather than hold them all. A page's rows by an author blocked before it stay until the
+  next relationship dispatch, as in the client.
 - The list isn't cached, as the client's isn't. *Akari:* no new first page when a row's
   attachment link is about to expire, as the client asks on opening; Akari renews signed links
   itself ([cdn.md](cdn.md)).

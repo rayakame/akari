@@ -575,6 +575,128 @@ fn blocking_or_ignoring_an_author_removes_their_rows() {
     assert!(listed(&state).is_empty());
 }
 
+const KAI: u64 = 100_000_000_000_000_077;
+
+// Kai's message that mentions the user.
+fn kai(id: u64, channel: u64) -> Value {
+    mira(id, channel, |message| {
+        message["mentions"] = json!([{"id": ME.to_string(), "username": "me"}]);
+        message["author"]["id"] = KAI.to_string().into();
+    })
+}
+
+fn blocks_kai() -> Value {
+    json!({"id": KAI.to_string(), "type": 2, "user": {"id": KAI.to_string(), "username": "kai"}})
+}
+
+// Akari: GUILD_CREATE lists only joined threads, so a server's return can't show the others.
+#[test]
+fn an_outage_takes_the_rows_of_threads_the_user_never_joined() {
+    let mut state = inbox();
+    apply(&mut state, "GUILD_CREATE", guild_create(G3));
+    let mut unjoined = thread_object(300_000_000_000_000_098);
+    unjoined["guild_id"] = G3.to_string().into();
+    unjoined["parent_id"] = "300000000000000031".into();
+    apply(&mut state, "THREAD_CREATE", unjoined);
+    create(
+        &mut state,
+        message(400_000_000_000_000_101, 300_000_000_000_000_031),
+    );
+    create(
+        &mut state,
+        message(400_000_000_000_000_102, 300_000_000_000_000_098),
+    );
+    assert_eq!(
+        listed(&state),
+        [400_000_000_000_000_102, 400_000_000_000_000_101]
+    );
+
+    apply(
+        &mut state,
+        "GUILD_DELETE",
+        json!({"id": G3.to_string(), "unavailable": true}),
+    );
+    apply(&mut state, "GUILD_CREATE", guild_create(G3));
+
+    assert_eq!(listed(&state), [400_000_000_000_000_101]);
+    assert_eq!(
+        state.windows.mention_messages().count(),
+        1,
+        "gone, not hidden"
+    );
+}
+
+#[test]
+fn a_channel_deleted_a_server_left_or_an_author_blocked_while_a_page_loads_reaches_it() {
+    let mut state = ready_state();
+    apply(&mut state, "GUILD_CREATE", guild_create(G3));
+    let ask = begin(&mut state, MentionsLoad::First).0.unwrap();
+
+    apply(
+        &mut state,
+        "THREAD_DELETE",
+        json!({"id": THREAD.to_string(), "guild_id": G1.to_string(),
+               "parent_id": GENERAL.to_string(), "type": 11}),
+    );
+    apply(&mut state, "GUILD_DELETE", json!({"id": G3.to_string()}));
+    apply(&mut state, "RELATIONSHIP_ADD", blocks_kai());
+    let mut ran = message(400_000_000_000_000_295, GENERAL);
+    ran["interaction_metadata"] =
+        json!({"id": "1", "type": 2, "user": {"id": KAI.to_string(), "username": "kai"}});
+    finish(
+        &mut state,
+        ask,
+        &[
+            kai(400_000_000_000_000_299, GENERAL),
+            message(400_000_000_000_000_298, THREAD),
+            message(400_000_000_000_000_297, 300_000_000_000_000_031),
+            message(400_000_000_000_000_296, GENERAL),
+            ran,
+            mira(400_000_000_000_000_294, GENERAL, by(BLOCKED)),
+        ],
+        6,
+    );
+
+    assert_eq!(
+        listed(&state),
+        [400_000_000_000_000_296, 400_000_000_000_000_294],
+        "an author blocked before the page stays, as in the client"
+    );
+    assert_eq!(
+        state.windows.mention_messages().count(),
+        2,
+        "left out, not hidden"
+    );
+    let removed = apply(
+        &mut state,
+        "RELATIONSHIP_REMOVE",
+        json!({"id": MIRA.to_string(), "type": 1}),
+    );
+    assert!(told(&removed), "{removed:?}");
+    assert_eq!(
+        listed(&state),
+        [400_000_000_000_000_296],
+        "until the next relationship dispatch"
+    );
+}
+
+#[test]
+fn a_new_session_takes_the_rows_of_authors_blocked_meanwhile() {
+    let mut state = inbox();
+    create(&mut state, kai(400_000_000_000_000_101, GENERAL));
+    create(&mut state, message(400_000_000_000_000_102, GENERAL));
+    let mut ready = ready_value();
+    ready["relationships"].as_array_mut().unwrap().push(
+        json!({"id": KAI.to_string(), "user_id": KAI.to_string(), "type": 2,
+                     "nickname": null, "user_ignored": false}),
+    );
+
+    let events = apply(&mut state, "READY", ready);
+
+    assert!(told(&events), "{events:?}");
+    assert_eq!(listed(&state), [400_000_000_000_000_102]);
+}
+
 fn reply(id: u64, channel: u64, to: u64) -> Value {
     let mut reply = message(id, channel);
     reply["type"] = 19.into();
@@ -733,7 +855,7 @@ fn the_first_page_replaces_the_list_and_says_more_when_it_held_25() {
 }
 
 #[test]
-fn skipped_entries_count_toward_a_full_page() {
+fn a_repeated_entry_still_counts_toward_a_full_page() {
     let mut state = ready_state();
     let (ask, _) = begin(&mut state, MentionsLoad::First);
     let mut page = page_of(400_000_000_000_000_299, 23);

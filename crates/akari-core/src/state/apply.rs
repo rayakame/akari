@@ -711,6 +711,8 @@ impl State {
             late: Vec::new(),
         };
         let old = (std::mem::replace(&mut self.entities, next), old);
+        // Blocked or ignored while Akari was away.
+        self.drop_ignored_mentions(events);
         // Before READY's reading acks the forum at "now".
         if first {
             self.begin_forum_visit(events);
@@ -1062,20 +1064,22 @@ impl State {
                 let was = self.entities.read_states.is_friend(user);
                 self.entities.read_states.relate(relationship);
                 self.friendship_changed(user, was, events);
-                self.drop_ignored_mentions(events);
+                self.relationship_changed(user, events);
             }
             E::RelationshipUpdate(update) => {
                 let user = update.id;
                 let was = self.entities.read_states.is_friend(user);
                 self.entities.read_states.update_relationship(update);
                 self.friendship_changed(user, was, events);
-                self.drop_ignored_mentions(events);
+                self.relationship_changed(user, events);
             }
             E::RelationshipRemove(removed) => {
                 let user = removed.id;
                 let was = self.entities.read_states.is_friend(user);
                 self.entities.read_states.unrelate(removed);
                 self.friendship_changed(user, was, events);
+                // The client filters its list again on every relationship dispatch (module 849171).
+                self.drop_ignored_mentions(events);
             }
             E::RecentMentionDelete(delete) => {
                 self.windows.remove_mention(delete.message_id, events);
@@ -1485,8 +1489,7 @@ impl State {
     }
 
     fn forget_gone_channel(&mut self, channel: ChannelId, events: &mut Vec<StoreEvent>) {
-        self.windows
-            .retain_mentions(|row| row.channel_id != channel, events);
+        self.windows.forget_mentions_in(channel, events);
         self.entities.read_states.forget(channel);
         self.release(channel);
         self.edits.forget_channel(channel);

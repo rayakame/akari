@@ -121,6 +121,40 @@ async fn the_request_names_its_filter() {
     );
 }
 
+// The official client's `length >= 25` counts what its parser drops too (module 378939).
+#[tokio::test]
+async fn a_full_page_counts_the_entries_that_dont_decode() {
+    let online = inbox().await;
+    let mut entries: Vec<Value> = (0..23)
+        .map(|n| message(0, NEWEST - n)["d"].clone())
+        .collect();
+    entries.extend([json!({"id": "not a message"}), json!(7)]);
+    online
+        .answer("GET", ResponseTemplate::new(200).set_body_json(entries))
+        .await;
+
+    online.account.load_mentions().await.unwrap();
+
+    assert_eq!(online.listed().len(), 23);
+    assert!(online.account.store().mentions().has_more);
+}
+
+// Akari: with no row to go on from, the next page would ask for the same entries again.
+#[tokio::test]
+async fn a_full_page_without_one_readable_message_ends_the_list() {
+    let online = inbox().await;
+    let entries: Vec<Value> = (0..25).map(|n| json!({"id": n})).collect();
+    online
+        .answer("GET", ResponseTemplate::new(200).set_body_json(entries))
+        .await;
+
+    online.account.load_mentions().await.unwrap();
+
+    let page = online.account.store().mentions();
+    assert_eq!(page.state, MentionsState::Loaded);
+    assert!(page.items.is_empty() && !page.has_more);
+}
+
 #[tokio::test]
 async fn the_check_sends_delete_and_undoes_nothing_on_a_refusal() {
     let online = inbox().await;

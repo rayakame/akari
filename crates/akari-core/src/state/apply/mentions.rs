@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::concern::{Concern, Mentions, Suppress};
+use super::concern::{Concern, Mentions, Suppress, senders};
 use super::{Entities, State};
 use crate::model::{self, ChannelId, ChannelType, MessageId, MessageType, UserId};
 use crate::state::edits::Admitted;
@@ -124,7 +124,7 @@ impl State {
     pub(crate) fn finish_mentions(
         &mut self,
         ask: MentionsAsk,
-        messages: Vec<model::Message>,
+        mut messages: Vec<model::Message>,
         received: usize,
         events: &mut Vec<StoreEvent>,
     ) {
@@ -135,6 +135,11 @@ impl State {
             self.windows.fail_mentions(ask, events);
             return;
         }
+        let windows = &self.windows;
+        messages.retain(|message| {
+            !windows.mentions_gone_from(message.channel_id)
+                && !senders(message).any(|user| windows.mentions_ignore(user))
+        });
         // As a history page does: a message that started a thread brings it.
         self.put_threads_of(&messages, events);
         let mut channels: Vec<ChannelId> =
@@ -237,6 +242,14 @@ impl State {
     pub(super) fn insert_mention(&mut self, message: Admitted, events: &mut Vec<StoreEvent>) {
         self.windows
             .insert_mention(message, &self.entities.users, events);
+    }
+
+    // A RELATIONSHIP_* that blocks or ignores the user also keeps them out of a page on its way.
+    pub(super) fn relationship_changed(&mut self, user: UserId, events: &mut Vec<StoreEvent>) {
+        if self.entities.read_states.ignores(user) {
+            self.windows.ignore_in_mentions(user);
+        }
+        self.drop_ignored_mentions(events);
     }
 
     // A block or an ignore takes the author's rows, as the client's RELATIONSHIP_* do.
