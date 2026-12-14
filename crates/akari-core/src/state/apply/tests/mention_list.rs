@@ -781,6 +781,55 @@ fn a_channel_deleted_a_server_left_or_an_author_blocked_while_a_page_loads_reach
     );
 }
 
+// Kai's mentions in #general, the newest first, from `newest` down.
+fn kais(newest: u64, count: u64) -> Vec<Value> {
+    (0..count).map(|n| kai(newest - n, GENERAL)).collect()
+}
+
+fn next_before(state: &mut State) -> Option<Option<u64>> {
+    begin(state, MentionsLoad::More)
+        .0
+        .map(|ask| ask.before.map(Snowflake::get))
+}
+
+#[test]
+fn a_full_page_whose_rows_are_all_left_out_still_says_more() {
+    let mut state = ready_state();
+    open(&mut state, true);
+    let ask = begin(&mut state, MentionsLoad::First).0.unwrap();
+    apply(&mut state, "RELATIONSHIP_ADD", blocks_kai());
+
+    finish(&mut state, ask, &kais(400_000_000_000_000_299, 25), 25);
+
+    let page = state.mentions();
+    assert!(page.items.is_empty());
+    assert!(page.has_more);
+    assert_eq!(
+        next_before(&mut state),
+        Some(Some(400_000_000_000_000_275)),
+        "before the oldest message Discord listed"
+    );
+}
+
+#[test]
+fn the_next_page_goes_on_from_the_oldest_message_discord_listed() {
+    let mut state = ready_state();
+    open(&mut state, true);
+    let ask = begin(&mut state, MentionsLoad::First).0.unwrap();
+    apply(&mut state, "RELATIONSHIP_ADD", blocks_kai());
+    let mut page = page_of(400_000_000_000_000_299, 20);
+    page.extend(kais(400_000_000_000_000_279, 5));
+
+    finish(&mut state, ask, &page, 25);
+
+    assert_eq!(listed(&state).len(), 20);
+    assert_eq!(
+        next_before(&mut state),
+        Some(Some(400_000_000_000_000_275)),
+        "not the oldest row, which would ask for Kai's again"
+    );
+}
+
 #[test]
 fn a_new_session_takes_the_rows_of_authors_blocked_meanwhile() {
     let mut state = inbox();

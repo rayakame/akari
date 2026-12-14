@@ -280,7 +280,8 @@ keeps `recentMentionFilterSettings` in its local storage, and sets it with
 `Account::set_mentions_filter`.
 
 - **A page:** `GET /users/@me/mentions?before={message}&limit=25&guild_id={guild}&roles={bool}&everyone={bool}`,
-  the client's query in its order: `before`, the oldest row's ID, only for a later page;
+  the client's query in its order: `before`, the oldest message the pages listed, only for a
+  later page (*Akari:* also one a page left out, which the client's list keeps);
   `guild_id` only with "Include all servers" off; `roles` and `everyone` false when "Include
   @role mentions" or "Include @everyone mentions" is off. The client's request library writes
   the booleans as `true` and `false` (**unverified**). The answer is a list of messages, the

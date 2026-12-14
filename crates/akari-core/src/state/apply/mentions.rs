@@ -143,6 +143,7 @@ impl State {
             self.windows.fail_mentions(ask, events);
             return;
         }
+        let oldest = messages.iter().map(|message| message.id).min();
         let windows = &self.windows;
         messages.retain(|message| {
             !windows.mentions_gone_from(message.channel_id)
@@ -170,9 +171,14 @@ impl State {
             .map(|message| self.edits.admit(message))
             .collect();
         // The rows that took a window's reactions, which the user's wishes then go over.
-        let took =
-            self.windows
-                .finish_mentions(ask, admitted, received, &self.entities.users, events);
+        let took = self.windows.finish_mentions(
+            ask,
+            admitted,
+            received,
+            oldest,
+            &self.entities.users,
+            events,
+        );
         for (channel, wire) in wire {
             let took: Vec<_> = took
                 .iter()

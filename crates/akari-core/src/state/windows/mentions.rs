@@ -103,6 +103,8 @@ pub(super) struct MentionsList {
     fresh: bool,
     // The page on its way replaces the list.
     first: bool,
+    // The oldest message the pages listed, left out or not: the next page goes on before it.
+    reached: Option<MessageId>,
     // The page asked last: an answer to an earlier one is dropped.
     ticket: u64,
     // Changes while a page loads, which it may predate.
@@ -174,6 +176,7 @@ impl MentionsList {
         }
         let cut = self.items.split_off(KEPT);
         self.more = true;
+        self.reached = self.items.last().map(|row| row.id).max(self.reached);
         // A later page would go on from a row that went.
         if self.loading() && !self.first {
             self.settle(self.previous);
@@ -231,7 +234,7 @@ impl Windows {
         }
         // Without a first page of this connection, the next one starts over.
         let before = match load {
-            MentionsLoad::More if list.fresh => list.items.last().map(|row| row.id),
+            MentionsLoad::More if list.fresh => list.reached,
             _ => None,
         };
         list.asked = true;
@@ -265,13 +268,13 @@ impl Windows {
         ask: MentionsAsk,
         page: Vec<Admitted>,
         received: usize,
+        oldest: Option<MessageId>,
         users: &HashMap<UserId, Arc<User>>,
         events: &mut Vec<StoreEvent>,
     ) -> HashSet<(ChannelId, MessageId)> {
         if !self.mentions.asked(&ask) {
             return HashSet::new();
         }
-        let oldest = page.iter().map(|message| message.id).min();
         let mut seen = HashSet::new();
         let mut touched = HashSet::new();
         let mut rows = Vec::with_capacity(page.len());
@@ -359,6 +362,7 @@ impl Windows {
         // Only a page that goes back pages on: another would ask for the same rows again.
         list.more =
             full && oldest.is_some_and(|oldest| ask.before.is_none_or(|before| oldest < before));
+        list.reached = ask.before.into_iter().chain(oldest).min();
         list.fresh = true;
         list.settle(MentionsState::Loaded);
         touched.extend(list.trim().into_iter().flatten());

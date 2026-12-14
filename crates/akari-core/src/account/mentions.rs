@@ -81,7 +81,8 @@ impl Account {
 
     /// Asks for the next page while the inbox is open ([`Account::set_inbox_open`]) and
     /// [`MentionsPage::has_more`](crate::state::MentionsPage) says so, also after a failed one:
-    /// before the oldest row, or the first page when no page of this connection is listed.
+    /// before the oldest message the pages listed, or the first page when no page of this
+    /// connection is listed.
     /// Returns at once otherwise: closed, the list would cut the page away.
     pub async fn load_more_mentions(&self) -> Result<(), RequestError> {
         self.shared.load_mentions(MentionsLoad::More).await
