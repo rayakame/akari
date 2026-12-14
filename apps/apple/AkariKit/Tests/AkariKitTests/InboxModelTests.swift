@@ -731,8 +731,9 @@ final class InboxModelTests {
         let inbox = await opened()
 
         inbox.placeChanged(to: id(2))
-        await Task.yield()
+        await finished(inbox.pendingLoad)
 
+        #expect(inbox.pendingLoad == nil)
         #expect(inboxCalls == [.setInboxOpen(true), .loadMentions])
         inbox.close()
     }

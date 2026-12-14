@@ -127,11 +127,12 @@ final class InboxSessionTests {
     @Test
     func changingServersWithAllServersAsksNothing() async throws {
         let session = session()
-        _ = try await opened(session)
+        let inbox = try await opened(session)
 
         session.open(.guild(id(2)))
-        await Task.yield()
+        await finished(inbox.pendingLoad)
 
+        #expect(inbox.pendingLoad == nil)
         #expect(inboxCalls == [.setInboxOpen(true), .loadMentions])
         session.close()
     }
