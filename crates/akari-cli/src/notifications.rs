@@ -51,7 +51,7 @@ pub async fn run<S: Accounts>(
     let stop = async {
         interrupts.recv().await;
     };
-    let code = watch(&session, stop, &mut io::stdout()).await;
+    let code = watch(&session, stop, &mut io::stdout(), &mut io::stderr()).await;
     session.close(Some(&mut interrupts)).await;
     code
 }
@@ -75,6 +75,7 @@ async fn watch(
     session: &Session,
     stop: impl Future<Output = ()>,
     out: &mut impl Write,
+    errors: &mut impl Write,
 ) -> ExitCode {
     let mut stop = std::pin::pin!(stop);
     let store = session.account.store();
@@ -95,7 +96,7 @@ async fn watch(
         };
         match event {
             Some(StoreEvent::Connection(ConnectionState::Closed { error })) => {
-                eprintln!("{}", closed_message(error.as_deref()));
+                let _ = writeln!(errors, "{}", closed_message(error.as_deref()));
                 return ExitCode::FAILURE;
             }
             Some(event) => {
@@ -516,17 +517,21 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct Output(Arc<std::sync::Mutex<Vec<u8>>>);
+    struct Output {
+        bytes: Arc<std::sync::Mutex<Vec<u8>>>,
+        written: Arc<Notify>,
+    }
 
     impl Output {
         fn text(&self) -> String {
-            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+            String::from_utf8(self.bytes.lock().unwrap().clone()).unwrap()
         }
     }
 
     impl io::Write for Output {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
+            self.bytes.lock().unwrap().extend_from_slice(bytes);
+            self.written.notify_one();
             Ok(bytes.len())
         }
 
@@ -593,7 +598,7 @@ mod tests {
 
     async fn printed_line(output: &Output, text: &str) {
         while !output.text().contains(text) {
-            sleep(Duration::from_millis(10)).await;
+            output.written.notified().await;
         }
     }
 
@@ -622,7 +627,11 @@ mod tests {
             printed_line(&output, last).await;
         };
 
-        let code = timeout(Duration::from_secs(5), watch(&session, shown, &mut writer)).await;
+        let code = timeout(
+            Duration::from_secs(5),
+            watch(&session, shown, &mut writer, &mut io::sink()),
+        )
+        .await;
 
         session.account.close();
         assert!(code.is_ok(), "{last:?} never showed in:\n{}", output.text());
@@ -727,13 +736,17 @@ mod tests {
             panic!("the session didn't open");
         };
         let mut output = Output::default();
+        let mut errors = Output::default();
         session.account.close();
 
-        let closed = watch(&session, std::future::pending(), &mut output).await;
-        let ended = watch(&session, std::future::pending(), &mut output).await;
+        let closed = watch(&session, std::future::pending(), &mut output, &mut errors).await;
+        let said = errors.text();
+        let ended = watch(&session, std::future::pending(), &mut output, &mut errors).await;
 
         assert_eq!(closed, ExitCode::FAILURE);
+        assert_eq!(said, "The connection closed.\n");
         assert_eq!(ended, ExitCode::SUCCESS);
+        assert_eq!(errors.text(), said, "an ended subscription says nothing");
     }
 
     #[tokio::test]
@@ -802,7 +815,12 @@ mod tests {
 
             let ended = timeout(
                 Duration::from_secs(5),
-                watch(&session, std::future::pending(), &mut Pipe { lines }),
+                watch(
+                    &session,
+                    std::future::pending(),
+                    &mut Pipe { lines },
+                    &mut io::sink(),
+                ),
             )
             .await;
 
