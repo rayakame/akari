@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::concern::{Concern, Mentions, Suppress, senders};
 use super::{Entities, State};
-use crate::model::{self, ChannelId, ChannelType, MessageId, MessageType, Permissions, UserId};
+use crate::model::{self, ChannelId, ChannelType, MessageId, MessageType, UserId};
 use crate::state::edits::Admitted;
 use crate::state::events::StoreEvent;
 use crate::state::types::{Channel, Message};
@@ -131,10 +131,7 @@ impl State {
 
     // Akari's own: the client's row checks no permission.
     fn may_view(&self, channel: &Channel) -> bool {
-        channel.guild_id.is_none()
-            || self
-                .permissions(channel.id, self.now_millis())
-                .is_some_and(|permissions| permissions.contains(Permissions::VIEW_CHANNEL))
+        self.channel_visible(channel, self.now_millis())
     }
 
     // A copy of the message the store has anywhere, the mentions list's too: images ask for it.

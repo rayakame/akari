@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{Entities, State};
@@ -139,8 +139,8 @@ impl State {
     /// ask failed and that Discord still hasn't scanned.
     pub(crate) fn scans_due(&self, retry: bool) -> Vec<(ChannelId, Vec<MessageId>)> {
         let mut due: BTreeMap<ChannelId, BTreeSet<MessageId>> = BTreeMap::new();
-        let mut consider = |message: &Message| {
-            let wanted = if self.scans.asked.contains(&message.id) {
+        let wanted = |message: &Message| {
+            if self.scans.asked.contains(&message.id) {
                 retry
                     && self.scans.failed.contains(&message.id)
                     && self.waits(
@@ -152,8 +152,10 @@ impl State {
                     )
             } else {
                 self.waits(message, self.scan(message.id))
-            };
-            if wanted {
+            }
+        };
+        let mut consider = |message: &Message| {
+            if wanted(message) {
                 due.entry(message.channel_id)
                     .or_default()
                     .insert(message.id);
@@ -167,12 +169,18 @@ impl State {
                 consider(&starter);
             }
         }
-        for message in self.windows.pinned_messages().chain(
-            self.windows
-                .mention_messages()
-                .filter(|row| self.shows_mention(row)),
-        ) {
+        for message in self.windows.pinned_messages() {
             consider(message);
+        }
+        let mut visible = HashMap::new();
+        for row in self.windows.mention_messages() {
+            if wanted(row)
+                && *visible
+                    .entry(row.channel_id)
+                    .or_insert_with(|| self.shows_mention(row))
+            {
+                due.entry(row.channel_id).or_default().insert(row.id);
+            }
         }
         due.into_iter()
             .map(|(channel, ids)| (channel, ids.into_iter().collect()))
