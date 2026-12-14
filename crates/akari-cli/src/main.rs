@@ -8,6 +8,7 @@ mod host;
 mod image;
 mod keychain;
 mod login;
+mod mentions;
 mod messages;
 mod notifications;
 mod pins;
