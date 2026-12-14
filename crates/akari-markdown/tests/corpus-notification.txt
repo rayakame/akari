@@ -217,6 +217,13 @@ input: "`||a||`"
 --
 p: code"`||a||`"
 
+== a CRLF inside a fence
+input: "```\r\na\r\n```"
+--
+# Akari: the content as it is; the client turns CRLF into LF before it parses (module 478676), so
+# its code has no carriage returns.
+p: code"```\r\na\r\n```"
+
 == a user
 input: "<@1>"
 --
@@ -340,6 +347,23 @@ p: spoiler "|"
 input: "||a"
 --
 p: "||a"
+
+== a spoiler of only the final line break
+input: "x||\n||"
+--
+p: "x" spoiler
+
+== a spoiler of spaces and the final line break
+input: "|| \n||"
+--
+p: spoiler
+
+== spaces before the final line break
+input: "a  \n"
+--
+# Akari: the final line break and the spaces before it go, where the client keeps them; Discord
+# trims them from the content anyway.
+p: "a"
 
 == navigation
 input: "<id:home> <id:guide> <id:browse> <id:customize>"

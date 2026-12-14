@@ -223,7 +223,7 @@ fn parse_notification_counting(source: &str) -> (Document, u64) {
         inline_code_first: true,
     });
     let nodes = parser.region(&Input::source(source), 0..source.len(), Ctx::ROOT);
-    (flatten::flatten(&nodes, false), parser.steps)
+    (flatten::notification(&nodes), parser.steps)
 }
 
 fn parse_inline_reply_counting(source: &str) -> (Document, u64) {

@@ -453,6 +453,7 @@ mod tests {
         assert_eq!(text("<:wave:7> <a:dance:8>"), ":wave: :dance:");
         assert_eq!(text("at <t:1700000000:R>"), "at 2023-11-14 22:13");
         assert_eq!(text("||a <@1>|| b ||c||"), "<spoiler> b <spoiler>");
+        assert_eq!(text("x||\n||"), "x<spoiler>", "a spoiler of the final line break");
         assert_eq!(
             text("<id:customize> <id:home> <id:linked-roles:9>"),
             "<id:customize> <id:home> <id:linked-roles>"
