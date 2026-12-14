@@ -191,10 +191,8 @@ impl ReadStates {
     }
 
     pub(crate) fn update_relationship(&mut self, update: RelationshipUpdate) {
-        if let Some(ignored) = update.user_ignored {
-            set(&mut self.ignored, update.id, ignored);
-        }
         // The official client reads an update as the whole relationship (module 35425).
+        set(&mut self.ignored, update.id, update.user_ignored.unwrap_or(false));
         let spam = update.is_spam_request.unwrap_or(false);
         set(&mut self.spam_requests, update.id, spam);
     }

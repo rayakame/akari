@@ -81,3 +81,22 @@ fn incoming_requests_count_without_spam_or_ignored_ones() {
     );
     assert_eq!(pending(&state), 1, "no longer ignored");
 }
+
+// The official client reads an update as the whole relationship: no `user_ignored`, not ignored.
+#[test]
+fn an_update_without_the_ignored_flag_ends_the_ignore() {
+    let mut state = ready_where(|ready| {
+        let mut ignored = relationship(IGNORED, 3);
+        ignored["user_ignored"] = true.into();
+        ready["relationships"].as_array_mut().unwrap().push(ignored);
+    });
+    assert_eq!(pending(&state), 0);
+
+    apply(
+        &mut state,
+        "RELATIONSHIP_UPDATE",
+        json!({"id": IGNORED.to_string(), "type": 3}),
+    );
+
+    assert_eq!(pending(&state), 1);
+}
