@@ -88,7 +88,9 @@ client writes them:
   alone), in isolates (U+2068 … U+2069);
 - `User` as "@" and the `Known` name, `Role` as "@" and its name, `Channel` as `#name` (`#"name"`
   for threads, voice channels and categories, with `\` and `"` escaped), each in isolates; one
-  whose name isn't `Known` as its source;
+  whose name isn't `Known` as its source, but a `Channel` of `NoAccess` as "No Access"
+  (`/YzI63`), in isolates. Here a channel the user can't view is `Known` as the client names it;
+  only one Discord sent obfuscated is `NoAccess`;
 - `Emoji` as `:name:`, `Timestamp` formatted (`LongDateShortTime` when the source has no style),
   `Navigation` as `<id:name>` read from the source (a linked role's ID left out);
 - the spans of one spoiler as one "<spoiler>".

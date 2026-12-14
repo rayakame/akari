@@ -154,7 +154,9 @@ client writes them:
 - code (inline and blocks) with its backticks, in isolates;
 - a user as "@" and their name, in isolates; one the store doesn't know as written;
 - a role as "@" and its name, a channel as `#name` (`#"name"` for threads, voice channels and
-  categories), both in isolates; unknown ones as written;
+  categories), both in isolates; unknown ones as written; a channel the user can't view by its
+  name too, as the client doesn't ask, and one Discord sent obfuscated (`OBFUSCATED`, 1 << 17)
+  as "No Access" (`/YzI63`, module 47167);
 - a custom emoji as `:name:`; a timestamp formatted, style `f` when it has none;
 - `<id:…>` with its name only (a linked role's ID goes);
 - each spoiler, whatever is inside, as "<spoiler>" (`F+x38C` lowercased).

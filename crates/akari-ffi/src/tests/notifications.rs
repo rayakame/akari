@@ -92,6 +92,64 @@ async fn notification_events_carry_ids_only() {
     online.account.close();
 }
 
+// The channels a body names, as the content's spans give them.
+fn channel_names(formatted: &FormattedText) -> Vec<MentionName> {
+    span_kinds(formatted)
+        .into_iter()
+        .filter_map(|(kind, _)| match kind {
+            SpanKind::Channel { name, .. } => Some(name),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_body_names_a_channel_the_user_cant_view_and_an_obfuscated_one_has_no_access() {
+    const OBFUSCATED: ChannelId = ChannelId::new(300_000_000_000_000_005);
+    let mut online = online_with(None, |ready| {
+        super::formatted::with_a_secret_channel(ready);
+        let mut obfuscated = ready["guilds"][0]["channels"][1].clone();
+        obfuscated["id"] = OBFUSCATED.get().to_string().into();
+        obfuscated["flags"] = (1 << 17).into();
+        let channels = ready["guilds"][0]["channels"].as_array_mut().unwrap();
+        channels.push(obfuscated);
+    })
+    .await;
+    let content = format!(
+        "see <#{}> and <#{}>",
+        super::formatted::SECRET.get(),
+        OBFUSCATED.get()
+    );
+
+    send(&mut online.ws, mention(MENTION, &content)).await;
+    events_until(&online.subscription, |event| *event == added(MENTION)).await;
+    let record = online
+        .account
+        .store()
+        .notification(GENERAL, MENTION)
+        .unwrap();
+
+    let NotificationBody::Content { text } = &record.body else {
+        panic!("expected the content, got {:?}", record.body);
+    };
+    assert_eq!(
+        channel_names(&text.formatted),
+        [
+            MentionName::Known {
+                name: "secret".to_owned()
+            },
+            MentionName::NoAccess
+        ],
+        "as the official client names them"
+    );
+    assert_eq!(
+        channel_names(&record.message.formatted)[0],
+        MentionName::NoAccess,
+        "the message's own row keeps the list's rule"
+    );
+    online.account.close();
+}
+
 fn span_kinds(formatted: &FormattedText) -> Vec<(SpanKind, Option<u16>)> {
     formatted
         .blocks

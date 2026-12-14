@@ -205,6 +205,7 @@ impl Store {
         Some(NotificationRecord::new(&record, message, || {
             let source = &record.message;
             let document = akari_markdown::parse_notification(&source.content);
+            let names = Names::for_notification(&self.core, record.channel_id);
             RichText {
                 formatted: FormattedText::new(
                     &document,

@@ -201,7 +201,8 @@ fn body_text(
 trait Names {
     fn user(&self, id: UserId) -> Option<String>;
     fn role(&self, id: RoleId) -> Option<String>;
-    fn channel(&self, id: ChannelId) -> Option<(ChannelType, String)>;
+    // As a body writes it: `#name` and the like, "No Access" for an obfuscated channel.
+    fn channel(&self, id: ChannelId) -> Option<String>;
 }
 
 struct StoreNames<'a> {
@@ -223,9 +224,12 @@ impl Names for StoreNames<'_> {
         Some(role.name.to_string())
     }
 
-    fn channel(&self, id: ChannelId) -> Option<(ChannelType, String)> {
+    fn channel(&self, id: ChannelId) -> Option<String> {
         let channel = self.store.channel(id)?;
-        Some((channel.kind, channel.name.as_deref()?.to_owned()))
+        if channel.is_obfuscated() {
+            return Some("No Access".to_owned());
+        }
+        Some(channel_text(channel.kind, channel.name.as_deref()?))
     }
 }
 
@@ -259,11 +263,7 @@ fn inline_text<'a>(content: &'a str, inline: &Inline, names: &impl Names) -> Cow
         InlineKind::RoleMention(id) => {
             named(names.role(RoleId::new(id)).map(|name| format!("@{name}")))
         }
-        InlineKind::ChannelMention(id) => named(
-            names
-                .channel(ChannelId::new(id))
-                .map(|(kind, name)| channel_text(kind, &name)),
-        ),
+        InlineKind::ChannelMention(id) => named(names.channel(ChannelId::new(id))),
         InlineKind::CustomEmoji { name, .. } => Cow::Owned(format!(
             ":{}:",
             content.get(name.range()).unwrap_or_default()
@@ -321,6 +321,8 @@ mod tests {
     }
 
     const GENERAL: u64 = 300_000_000_000_000_002;
+    // A channel Discord sends obfuscated.
+    const HIDDEN: u64 = 300_000_000_000_000_005;
     const GROUP: u64 = 300_000_000_000_000_011;
     const FIRST: u64 = 1_580_000_000_000_000_001;
     const SECOND: u64 = 1_580_000_000_000_000_002;
@@ -428,10 +430,10 @@ mod tests {
             (id.get() == 3).then(|| "Moderators".to_owned())
         }
 
-        fn channel(&self, id: ChannelId) -> Option<(ChannelType, String)> {
+        fn channel(&self, id: ChannelId) -> Option<String> {
             match id.get() {
-                4 => Some((ChannelType::GuildText, "general".to_owned())),
-                5 => Some((ChannelType::PublicThread, "plans".to_owned())),
+                4 => Some(channel_text(ChannelType::GuildText, "general")),
+                5 => Some(channel_text(ChannelType::PublicThread, "plans")),
                 _ => None,
             }
         }
@@ -453,7 +455,11 @@ mod tests {
         assert_eq!(text("<:wave:7> <a:dance:8>"), ":wave: :dance:");
         assert_eq!(text("at <t:1700000000:R>"), "at 2023-11-14 22:13");
         assert_eq!(text("||a <@1>|| b ||c||"), "<spoiler> b <spoiler>");
-        assert_eq!(text("x||\n||"), "x<spoiler>", "a spoiler of the final line break");
+        assert_eq!(
+            text("x||\n||"),
+            "x<spoiler>",
+            "a spoiler of the final line break"
+        );
         assert_eq!(
             text("<id:customize> <id:home> <id:linked-roles:9>"),
             "<id:customize> <id:home> <id:linked-roles>"
@@ -557,6 +563,12 @@ mod tests {
             let general =
                 &mut ready["d"]["user_guild_settings"]["entries"][0]["channel_overrides"][1];
             general["message_notifications"] = 3.into();
+            let mut hidden = ready["d"]["guilds"][0]["channels"][1].clone();
+            hidden["id"] = HIDDEN.to_string().into();
+            hidden["name"] = "hidden".into();
+            hidden["flags"] = (1 << 17).into();
+            let channels = ready["d"]["guilds"][0]["channels"].as_array_mut().unwrap();
+            channels.push(hidden);
             gateway::send(&mut ws, ready).await;
             if !then.is_empty() {
                 opened.notified().await;
@@ -640,7 +652,7 @@ mod tests {
     #[tokio::test]
     async fn a_window_in_the_background_lets_the_open_channel_notify() {
         let content = "hey <@100000000000000001> and <@100000000000000002>, \
-            <@&500000000000000002> in <#300000000000000003> ||now||";
+            <@&500000000000000002> in <#300000000000000003> ||now|| <#300000000000000005>";
         let gateway = sending(vec![message(FIRST, GENERAL, content)]).await;
         let args = NotificationsArgs {
             focused: false,
@@ -657,7 +669,7 @@ mod tests {
                 "-- notifications, Ctrl+C to stop --",
                 &format!(
                     "+ {GENERAL}/{FIRST}  Mira (#general, Text Channels): hey @Akari Tester \
-                     and @Mira, @Moderators in #\"Voice\" <spoiler>"
+                     and @Mira, @Moderators in #\"Voice\" <spoiler> No Access"
                 ),
                 "dock: 3",
             ]

@@ -453,6 +453,7 @@ pub struct MessageActions {
 const PINNED: u64 = 1 << 1;
 const REQUIRE_TAG: u64 = 1 << 4;
 const IS_GUILD_RESOURCE_CHANNEL: u64 = 1 << 7;
+const OBFUSCATED: u64 = 1 << 17;
 
 impl Channel {
     /// A group DM's icon; `None` without one.
@@ -505,6 +506,12 @@ impl Channel {
 
     pub(crate) fn is_guild_resource(&self) -> bool {
         self.flags & IS_GUILD_RESOURCE_CHANNEL != 0
+    }
+
+    /// Discord sent it without its details (`OBFUSCATED`): the official client names it
+    /// "No Access".
+    pub fn is_obfuscated(&self) -> bool {
+        self.flags & OBFUSCATED != 0
     }
 }
 

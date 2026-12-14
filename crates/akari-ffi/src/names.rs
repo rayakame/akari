@@ -11,6 +11,8 @@ pub(crate) struct Names<'a> {
     current: Option<Arc<state::CurrentUser>>,
     guild_id: Option<GuildId>,
     guild: Option<Arc<state::Guild>>,
+    // A notification names channels the user can't view, as the client does (module 451909).
+    notification: bool,
 }
 
 // A message names the users it mentions; a preview without it only its author, not a webhook.
@@ -34,6 +36,14 @@ impl<'a> Names<'a> {
             current: store.current_user(),
             guild_id,
             guild: guild_id.and_then(|guild| store.guild(guild)),
+            notification: false,
+        }
+    }
+
+    pub(crate) fn for_notification(store: &'a state::Store, channel: ChannelId) -> Self {
+        Self {
+            notification: true,
+            ..Self::new(store, channel)
         }
     }
 
@@ -43,6 +53,7 @@ impl<'a> Names<'a> {
             current: None,
             guild_id: None,
             guild: None,
+            notification: false,
         }
     }
 
@@ -114,10 +125,14 @@ impl<'a> Names<'a> {
                 None => (MentionName::NotLoaded, None),
             };
         };
-        let viewable = store
-            .permissions(id)
-            .is_none_or(|permissions| permissions.contains(Permissions::VIEW_CHANNEL));
-        let name = if !viewable {
+        let hidden = if self.notification {
+            channel.is_obfuscated()
+        } else {
+            !store
+                .permissions(id)
+                .is_none_or(|permissions| permissions.contains(Permissions::VIEW_CHANNEL))
+        };
+        let name = if hidden {
             MentionName::NoAccess
         } else if let Some(name) = &channel.name {
             known(name)
