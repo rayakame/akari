@@ -467,13 +467,20 @@ impl Store {
     ) {
         self.write("connection", |inner, events| {
             let closed = matches!(inner.connection, ConnectionState::Closed { .. });
-            if !closed && !same(&inner.connection, &connection) && allowed() {
-                if matches!(inner.connection, ConnectionState::Online) {
+            if closed || same(&inner.connection, &connection) {
+                return;
+            }
+            if !allowed() {
+                if matches!(connection, ConnectionState::Online) {
                     inner.state.connection_lost();
                 }
-                inner.connection = connection.clone();
-                events.push(StoreEvent::Connection(connection));
+                return;
             }
+            if matches!(inner.connection, ConnectionState::Online) {
+                inner.state.connection_lost();
+            }
+            inner.connection = connection.clone();
+            events.push(StoreEvent::Connection(connection));
         });
     }
 

@@ -165,3 +165,46 @@ async fn an_ack_while_marking_unread_still_clears_notifications() {
     release_tx.send(()).unwrap();
     marking.await.unwrap();
 }
+
+#[tokio::test]
+async fn disconnecting_as_ready_lands_still_coalesces_the_next_resume() {
+    let mut fake = FakeGateway::start().await;
+    let account = start(&fake);
+    let subscription = account.store().subscribe();
+    let (parked, release) = account.store().park_next_conversion();
+
+    account.connect().unwrap();
+    let mut connection = fake.accept().await;
+    assert_eq!(connection.handshake(60_000).await["op"], 2);
+    let ready = ready_payload(1, &fake, |ready| {
+        ready["user_guild_settings"]["entries"][0]["channel_overrides"][1]["message_notifications"] =
+            3.into();
+    });
+    connection.send(ready).await;
+    tokio::task::spawn_blocking(move || parked.recv_timeout(WAIT).unwrap())
+        .await
+        .unwrap();
+
+    account.disconnect();
+    events_until(&subscription, "Offline").await;
+    release.send(()).unwrap();
+    events_until(&subscription, "Ready").await;
+
+    account.connect().unwrap();
+    let mut resumed = fake.accept().await;
+    assert_eq!(resumed.handshake(60_000).await["op"], 6);
+    resumed.send(mention(2, NEW + 1, GENERAL)).await;
+    resumed.send(mention(3, NEW + 2, GENERAL)).await;
+    resumed.dispatch(4, "RESUMED").await;
+
+    let events = events_until(&subscription, "Online").await;
+    let notifications: Vec<&String> = events
+        .iter()
+        .filter(|event| event.starts_with("NotificationAdded"))
+        .collect();
+    assert_eq!(notifications, [&added(GENERAL, NEW + 2)], "{events:?}");
+    assert_eq!(
+        account.store().notification_ids(Snowflake::new(GENERAL)),
+        [Snowflake::new(NEW + 2)]
+    );
+}
