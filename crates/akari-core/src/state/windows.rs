@@ -1164,9 +1164,10 @@ impl Windows {
                 None => (ReplyTarget::Deleted, None),
             },
             Some(None) => (ReplyTarget::Deleted, None),
-            // The pins list's copy may be older: it fills a target, never replaces one.
+            // The pins or mentions list's copy may be older: it fills a target, never replaces one.
             None => match self.message(channel, id).or_else(|| {
                 self.pinned(channel, id)
+                    .or_else(|| self.listed_mention(channel, id))
                     .filter(|_| self.targets.get(channel, id) == ReplyTarget::NotLoaded)
             }) {
                 Some(loaded) => (

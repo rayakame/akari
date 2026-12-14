@@ -161,7 +161,8 @@ impl State {
         let shown = self
             .windows
             .shown(channel, message)
-            .or_else(|| self.windows.pinned(channel, message));
+            .or_else(|| self.windows.pinned(channel, message))
+            .or_else(|| self.windows.listed_mention(channel, message));
         let Some(shown) = shown else {
             return false;
         };

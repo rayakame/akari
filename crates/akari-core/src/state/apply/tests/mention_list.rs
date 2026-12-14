@@ -2119,3 +2119,62 @@ fn a_reaction_already_counted_on_a_live_or_reloaded_mention_isnt_added_twice_by_
     assert_eq!(reactions.len(), 1);
     assert_eq!(reactions[0].normal, 1);
 }
+
+#[test]
+fn a_row_only_the_mentions_list_holds_starts_threads_and_fills_replies() {
+    let mut state = ready_state();
+    let plain_target = message(400_000_000_000_000_101, GENERAL);
+    let mut with_thread = message(400_000_000_000_000_103, GENERAL);
+    with_thread["flags"] = (1_u64 << 5).into();
+    let mut quiet = plain(400_000_000_000_000_104, GENERAL);
+    quiet["author"]["id"] = ME.to_string().into();
+    quiet["type"] = 19.into();
+    quiet["message_reference"] = json!({
+        "channel_id": GENERAL.to_string(),
+        "message_id": "400000000000000101",
+    });
+    let first = begin(&mut state, MentionsLoad::First).0.unwrap();
+    finish(&mut state, first, &[with_thread, plain_target], 25);
+
+    assert!(
+        state.can_start_thread(id(GENERAL), id(400_000_000_000_000_101), 0),
+        "a listed mention can start a thread"
+    );
+    assert!(
+        !state.may_start_thread(id(GENERAL), id(400_000_000_000_000_103), 0),
+        "a listed mention that already has a thread may not start another"
+    );
+    assert!(
+        state
+            .answered(id(GENERAL), id(400_000_000_000_000_101), 0)
+            .is_some(),
+        "a listed mention answers a reply without holding a preview first"
+    );
+
+    // Load a reply whose wire payload omits `referenced_message`: `keep_referenced` fills it from
+    // `listed_mention` (`101`), and editing that quiet reply preserves `quiet_reply: true`.
+    open(&mut state, true);
+    let ask = begin(&mut state, MentionsLoad::More).0.unwrap();
+    finish(&mut state, ask, &[quiet], 1);
+    assert!(
+        target_loaded(&state, GENERAL, 400_000_000_000_000_101),
+        "keep_referenced fills a reply target from listed_mention"
+    );
+    let mut events = Vec::new();
+    let wanted = state
+        .want_edit(
+            id(GENERAL),
+            id(400_000_000_000_000_104),
+            "edited quietly",
+            0,
+            &mut events,
+        )
+        .unwrap();
+    let asked = state
+        .ask_edit(wanted.channel, wanted.message, &mut events)
+        .unwrap();
+    assert!(
+        asked.quiet_reply,
+        "editing a listed quiet reply keeps quiet_reply"
+    );
+}

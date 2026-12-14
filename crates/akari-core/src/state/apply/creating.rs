@@ -88,7 +88,7 @@ impl State {
         message: MessageId,
         now_millis: i64,
     ) -> bool {
-        self.message(channel, message)
+        self.stored_message(channel, message)
             .is_some_and(|found| self.starts_thread(&found, now_millis))
     }
 
@@ -123,7 +123,7 @@ impl State {
         message: MessageId,
         now_millis: i64,
     ) -> bool {
-        if self.message(channel, message).is_some() {
+        if self.stored_message(channel, message).is_some() {
             return self.can_start_thread(channel, message, now_millis);
         }
         self.thread_creation(channel, now_millis).public

@@ -57,7 +57,7 @@ impl State {
         target: MessageId,
         now_millis: i64,
     ) -> Option<(Arc<ReplyPreview>, Option<Timestamp>)> {
-        if let Some(message) = self.message(channel, target) {
+        if let Some(message) = self.stored_message(channel, target) {
             return self
                 .message_actions_of(&message, now_millis)
                 .reply
