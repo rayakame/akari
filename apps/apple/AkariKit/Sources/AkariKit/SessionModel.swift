@@ -51,6 +51,8 @@ public final class SessionModel {
     public private(set) var focused = false
     public let servers: ServerListModel
     public let directMessages: DirectMessageListModel
+    /// The core's notifications on the system's centre.
+    public let notifications: NotificationsModel
     /// Collapsed categories, Akari's own: Discord's clients don't sync them.
     public let collapsed: CollapsedCategories
     public private(set) var place: Place = .home
@@ -262,18 +264,20 @@ public final class SessionModel {
 
     /// `onClosed` runs once when the session ends without `close()`; `AuthenticationFailed`
     /// means the user has to log in again. The first READY reopens the place and channel
-    /// `memory` holds for the account.
+    /// `memory` holds for the account. Notifications go to `presenter`.
     public convenience init(
         userId: UserId, account: Account, memory: AccountMemory = AccountMemory(),
+        presenter: NotificationPresenter = SilentPresenter(),
         onClosed: @escaping @MainActor (GatewayError?) -> Void
     ) {
         self.init(
             userId: userId, account: account, memory: memory, drafts: Drafts(),
-            onClosed: onClosed)
+            presenter: presenter, onClosed: onClosed)
     }
 
     init(
         userId: UserId, account: Account, memory: AccountMemory, drafts: Drafts,
+        presenter: NotificationPresenter = SilentPresenter(),
         onClosed: @escaping @MainActor (GatewayError?) -> Void
     ) {
         self.userId = userId
@@ -284,9 +288,14 @@ public final class SessionModel {
         spotToRestore = memory.lastSpot(of: userId)
         splits = memory.splits(of: userId)
         store = account.store()
-        images = ImageCache(source: account)
+        let images = ImageCache(source: account)
+        self.images = images
         servers = ServerListModel(store: store, account: userId, memory: memory)
         directMessages = DirectMessageListModel(store: store)
+        notifications = NotificationsModel(
+            accountId: userId, store: store, presenter: presenter,
+            preferences: { memory.notificationPreferences },
+            avatar: { key in await NotificationAvatar.file(for: key, in: images) })
         collapsed = memory.collapsedCategories()
         drafts.refusalWaits = { [weak self] channel in
             for list in [self?.messages, self?.split].compactMap({ $0 }) where list.channelId == channel {
@@ -1465,6 +1474,7 @@ public final class SessionModel {
                 }
                 if cameOnline {
                     images.retryFailed()
+                    notifications.askPermissionOnce()
                 }
             }
         }
@@ -1501,6 +1511,7 @@ public final class SessionModel {
         let parentWasListed = parent.flatMap(listed) != nil
         servers.apply(batch)
         directMessages.apply(batch)
+        notifications.apply(batch)
         channels?.apply(batch)
         if batch.ready {
             forgetSplitsOfLeftServers(removed: batch.removedChannels)

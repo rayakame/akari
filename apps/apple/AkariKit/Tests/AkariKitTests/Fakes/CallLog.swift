@@ -104,6 +104,9 @@ final class CallLog: Sendable {
         case recentReactions(ChannelId, EmojiVersion)
         case quickReactions(ChannelId, EmojiVersion)
         case newestEditableMessage(ChannelId)
+        case appBadge
+        case notificationIds(ChannelId)
+        case notification(ChannelId, MessageId)
     }
 
     private let state = Locked<(calls: [Call], offMainThread: Int)>(([], 0))

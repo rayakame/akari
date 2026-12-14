@@ -35,6 +35,7 @@ public final class AppModel {
 
     @ObservationIgnored private let client: DiscordClient
     @ObservationIgnored private let memory: AccountMemory
+    @ObservationIgnored private let presenter: NotificationPresenter
     @ObservationIgnored private var started = false
     // The open session's token, so a reconnect needs no Keychain read and a log out can end
     // the session on Discord after the Keychain item is gone.
@@ -45,18 +46,25 @@ public final class AppModel {
     @ObservationIgnored private var keptDrafts: (userId: UserId, drafts: Drafts)?
     @ObservationIgnored var endingSession: Task<Void, Never>?
 
-    public init(client: DiscordClient, memory: AccountMemory = AccountMemory()) {
+    /// Notifications go to `presenter`; nothing posts with the default.
+    public init(
+        client: DiscordClient, memory: AccountMemory = AccountMemory(),
+        presenter: NotificationPresenter = SilentPresenter()
+    ) {
         self.client = client
         self.memory = memory
+        self.presenter = presenter
     }
 
-    /// Restores the last account, or shows the login screen.
+    /// Removes the last launch's notifications, then restores the last account or shows the
+    /// login screen.
     public func start() async {
         // Set before the token load awaits, which can wait on a Keychain dialog.
         guard !started else {
             return
         }
         started = true
+        presenter.removeAll()
         guard let userId = memory.lastAccount else {
             // Files a crash between forgetting a token and deleting its cache left behind.
             Task { [client] in await client.clearCaches() }
@@ -100,7 +108,7 @@ public final class AppModel {
         guard case .session(let current) = screen, current === session else {
             return
         }
-        session.close()
+        end(session)
         forget(session.userId)
         warning = nil
         showLogin(nil)
@@ -215,7 +223,8 @@ public final class AppModel {
         let kept = keptDrafts?.userId == userId ? keptDrafts?.drafts : nil
         keptDrafts = nil
         let session = SessionModel(
-            userId: userId, account: account, memory: memory, drafts: drafts ?? kept ?? Drafts()
+            userId: userId, account: account, memory: memory, drafts: drafts ?? kept ?? Drafts(),
+            presenter: presenter
         ) { [weak self] error in
             self?.closed(userId, error)
         }
@@ -230,12 +239,18 @@ public final class AppModel {
         else {
             return
         }
-        session.close()
+        end(session)
         forget(userId)
         showLogin(.sessionExpired)
         Task { [client] in
             try? await client.forgetAccount(account: userId)
         }
+    }
+
+    // The account's notifications go with it; a reconnect keeps them for the same account.
+    private func end(_ session: SessionModel) {
+        session.close()
+        session.notifications.end()
     }
 
     private func forget(_ userId: UserId) {
