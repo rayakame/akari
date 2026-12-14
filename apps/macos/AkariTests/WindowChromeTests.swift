@@ -96,11 +96,10 @@ struct WindowChromeTests {
 
     @Test
     func theMainWindowShowsWhileItIsOnScreen() {
-        let window = NSWindow(
+        let window = TestWindow.hide(NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled],
-            backing: .buffered, defer: true)
+            backing: .buffered, defer: true))
         window.identifier = NSUserInterfaceItemIdentifier("main")
-        window.isReleasedWhenClosed = false
 
         #expect(!MainWindowClose.shows([window]), "never ordered in")
         #expect(MainWindowClose.shows(NSApp.windows), "the test host's")
