@@ -146,6 +146,9 @@ pub enum StoreEvent {
     PinsChanged {
         channel_id: ChannelId,
     },
+    /// The recent mentions list changed (a page began, came or failed, a mention came or went, a
+    /// listed message changed, the filter or a new session): read `Store::mentions` again.
+    MentionsChanged,
     /// A notification for the message arrived; the channel's others, whose oldest beyond twenty
     /// went, are read by their IDs.
     NotificationAdded {
@@ -302,6 +305,7 @@ impl StoreEvent {
             E::GuildBadgeChanged { guild_id } => Self::GuildBadgeChanged { guild_id },
             E::PinsUnreadChanged { channel_id } => Self::PinsUnreadChanged { channel_id },
             E::PinsChanged { channel_id } => Self::PinsChanged { channel_id },
+            E::MentionsChanged => Self::MentionsChanged,
             E::NotificationAdded {
                 channel_id,
                 message_id,

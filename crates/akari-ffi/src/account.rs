@@ -11,8 +11,8 @@ use crate::errors::{
 };
 use crate::images::{ImageKey, ImageRequest, PendingImage, PendingSave};
 use crate::records::{
-    EmojiSource, ForumView, LoadReport, MarkOutcome, ReactionEmoji, ReactorsPage, SourceGuild,
-    StickerDetails, StickerPack,
+    EmojiSource, ForumView, LoadReport, MarkOutcome, MentionsFilter, ReactionEmoji, ReactorsPage,
+    SourceGuild, StickerDetails, StickerPack,
 };
 use crate::runtime::run;
 use crate::store::Store;
@@ -768,6 +768,46 @@ impl Account {
     /// when the pins show, and again on `PinsUnreadChanged` while they do.
     pub fn ack_pins(&self, channel_id: ChannelId) {
         self.core.ack_pins(channel_id);
+    }
+
+    /// Asks for the first page of the user's recent mentions (`Store::mentions`) when the list
+    /// reads `NotLoaded` or its first page failed; otherwise returns at once. A failure leaves it
+    /// `Failed` and is returned. Call it whenever the inbox shows the list `NotLoaded`.
+    pub async fn load_mentions(&self) -> Result<(), RequestError> {
+        let core = self.core.clone();
+        run(self.runtime, async move { core.load_mentions().await })
+            .await
+            .map_err(Into::into)
+    }
+
+    /// Asks for the next page while `MentionsPage.has_more` says so, also after a failed one.
+    pub async fn load_more_mentions(&self) -> Result<(), RequestError> {
+        let core = self.core.clone();
+        run(self.runtime, async move { core.load_more_mentions().await })
+            .await
+            .map_err(Into::into)
+    }
+
+    /// The inbox's ✓: the row goes at once and Discord's answer is returned; a refusal brings
+    /// nothing back. The request goes on if the caller stops waiting.
+    pub async fn remove_mention(&self, message_id: MessageId) -> Result<(), RequestError> {
+        let core = self.core.clone();
+        run(self.runtime, async move {
+            core.remove_mention(message_id).await
+        })
+        .await
+        .map_err(Into::into)
+    }
+
+    /// The inbox's filter, kept by the host on the device: narrowing takes out the rows it
+    /// excludes, and the list reads `NotLoaded` until the next first page.
+    pub fn set_mentions_filter(&self, filter: MentionsFilter) {
+        self.core.set_mentions_filter(filter.into());
+    }
+
+    /// Whether the inbox shows: closed, the list keeps a page's worth, its newest rows.
+    pub fn set_inbox_open(&self, open: bool) {
+        self.core.set_inbox_open(open);
     }
 }
 

@@ -12,6 +12,7 @@ mod formatted;
 mod forum;
 mod images;
 mod login;
+mod mentions;
 mod message_data;
 mod messages;
 mod notifications;

@@ -12,7 +12,7 @@ use crate::names::{Names, Speaker};
 use crate::notifications::{AppBadge, NotificationRecord, PresenceStatus};
 use crate::records::{
     AgeGate, Badge, Channel, ChannelBadge, ConnectionState, ContentStats, DisplaySettings,
-    ForumPosts, ForumView, Guild, GuildBadge, GuildSettings, Message, MessageActions,
+    ForumPosts, ForumView, Guild, GuildBadge, GuildSettings, MentionsPage, Message, MessageActions,
     MessageReactions, MessageWindow, Nitro, PinnedMessage, PinsPage, PostCreation, PostNewCount,
     PostPreview, Reaction, ReadState, RepliedTo, ReplyTarget, ServerListItem, Slowmode,
     StarterMessage, ThreadBrowser, ThreadCreation, User, system_time,
@@ -664,6 +664,30 @@ impl Store {
             );
         }
         page
+    }
+
+    /// The user's recent mentions, the newest first, as the inbox lists them; read again on
+    /// `MentionsChanged`. A row's reactions are read by its own IDs, as a list's are.
+    pub fn mentions(&self) -> MentionsPage {
+        let page = self.core.mentions();
+        let mut misses = 0;
+        let items = page
+            .items
+            .iter()
+            .map(|message| {
+                let names = Names::new(&self.core, message.channel_id);
+                self.message(message, &names, &mut misses)
+            })
+            .collect();
+        if misses > 0 {
+            tracing::debug!(target: "akari_ffi::content", misses, "parsed on read");
+        }
+        MentionsPage {
+            items,
+            has_more: page.has_more,
+            state: page.state.into(),
+            filter: page.filter.into(),
+        }
     }
 
     /// Whether `Account.fetch_thread` or `check_thread` found this session that the user can't
