@@ -560,6 +560,35 @@ way), a new session or a pin the list couldn't place left it `NotLoaded`, or the
 - A pinned message's reactions, actions, edit and delete are read and changed by its IDs, as a
   list's row's ([messages.md](../../docs/protocol/messages.md#pins)).
 
+## Recent mentions
+
+`Store.mentions()` is the inbox's list as loaded: a `MentionsPage` with `items` (each a `Message`
+record, formatted like a list's, the newest first, only of channels the store has), `has_more`,
+`state` (a `MentionsState`: `NotLoaded`, `Loading`, `Loaded` or `Failed`, as the pins list's, so
+`Failed` without items isn't an empty list) and the `filter` it was asked or kept with.
+`MentionsChanged` (no IDs: there is one list) says to read it again: a page began, came or failed,
+a mention came or went, a listed message changed (its text, its reactions, a delete on its way),
+the filter changed, the inbox closed with more than a page, or a new session began
+([notifications.md](../../docs/protocol/notifications.md#recent-mentions)).
+
+- `Account.load_mentions()` asks for the first page (25) when the list reads `NotLoaded` or its
+  first page failed, and returns at once otherwise: call it whenever the inbox shows the list
+  `NotLoaded`, on opening and after `MentionsChanged`. `load_more_mentions()` asks for the next
+  page while `has_more`, also after a failed one; a host asks near the list's end and from its
+  button. Both throw a `RequestError` and leave the list `Failed`.
+- `remove_mention(message_id)` is the ✓: the row goes as soon as the call runs, and the call
+  returns Discord's answer; a refusal brings nothing back, and the request goes on if the host
+  stops waiting.
+- `set_mentions_filter(filter)` takes a `MentionsFilter` (`everyone`, `roles`, and `guild_id`,
+  `None` for all servers), which the host keeps on the device and sets before the first load.
+  A change reads `NotLoaded` until the next first page; narrowing takes out the rows it refuses
+  at once, widening keeps them.
+- `set_inbox_open(open)` when the inbox opens and closes: closed, the list keeps its newest 25
+  rows and says `has_more`, and live mentions keep it there.
+- The list takes live mentions only once a page was asked for. A row's reactions are read by its
+  IDs and its images by its record's keys, as a list's row's; `Store.message` finds a row the
+  list alone has.
+
 ## The emoji picker
 
 What the picker shows is the core's ([emoji-picker.md](../../docs/protocol/emoji-picker.md));
