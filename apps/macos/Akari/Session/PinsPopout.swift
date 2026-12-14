@@ -12,16 +12,16 @@ final class PinHeightCache {
     private struct Entry {
         let shown: Message
         let hasReply: Bool
+        let notice: [Message.NoticePart]?
         let height: CGFloat
     }
 
     private var entries: [Key: Entry] = [:]
-    private let measure: @MainActor (Message, ReplyLine?, CGFloat) -> CGFloat
+    private let measure: @MainActor (MessageListModel.Row, CGFloat) -> CGFloat
 
     init(
-        measure: @escaping @MainActor (Message, ReplyLine?, CGFloat) -> CGFloat = {
-            shown, reply, width in
-            MessagePreview.height(of: shown, reply: reply, spaced: false, width: width)
+        measure: @escaping @MainActor (MessageListModel.Row, CGFloat) -> CGFloat = { row, width in
+            MessagePreview.height(of: row, width: width)
         }
     ) {
         self.measure = measure
@@ -30,11 +30,14 @@ final class PinHeightCache {
     func height(for row: MessageListModel.Row, width: CGFloat) -> CGFloat {
         let key = Key(id: row.message.id, width: width)
         let hasReply = row.reply != nil
-        if let entry = entries[key], entry.shown == row.shown, entry.hasReply == hasReply {
+        let notice = row.noticeParts
+        if let entry = entries[key], entry.shown == row.shown, entry.hasReply == hasReply,
+            entry.notice == notice
+        {
             return entry.height
         }
-        let height = measure(row.shown, row.reply, width)
-        entries[key] = Entry(shown: row.shown, hasReply: hasReply, height: height)
+        let height = measure(row, width)
+        entries[key] = Entry(shown: row.shown, hasReply: hasReply, notice: notice, height: height)
         return height
     }
 
@@ -163,7 +166,7 @@ enum PinsLayout {
         if let heights {
             return heights.height(for: row, width: width)
         }
-        return MessagePreview.height(of: row.shown, reply: row.reply, spaced: false, width: width)
+        return MessagePreview.height(of: row, width: width)
     }
 
     static func cardHeight(preview: CGFloat) -> CGFloat {
@@ -585,10 +588,7 @@ struct PinnedPreview: NSViewRepresentable {
         coordinator.row = row
         coordinator.images = images
         coordinator.day = day
-        view.cell.images = images
-        MessagePreview.configure(
-            view.cell, with: row.shown, reply: row.reply, authorName: row.authorName, menu: false,
-            spaced: false, now: time)
+        view.show(row, images: images, now: time)
     }
 }
 

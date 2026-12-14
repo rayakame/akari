@@ -238,6 +238,27 @@ final class InboxPopoutTests {
         close(session)
     }
 
+    // The core lists a poll's result: its card reads as the list's line, not as an empty message.
+    @Test
+    func aPollsResultCardReadsAsTheListsLine() async throws {
+        fake.mentionsPoll = true
+        let (session, inbox) = try await opened()
+        let row = try #require(inbox.rows.first)
+        let view = host(inbox)
+
+        let card = try card(0, in: view)
+
+        let texts = descendantViews(MessageTextView.self, in: view.host)
+            .filter { !$0.isHiddenOrHasHiddenAncestor && card.contains(view.host.convert($0.bounds, from: $0)) }
+            .map(\.string)
+        #expect(texts.contains { $0.hasPrefix("Ray's poll Lunch? has closed.") }, "\(texts)")
+        let time = MessageFormat.groupTime(row.row.shown.timestamp, now: Date(), calendar: .current, locale: .current)
+        let line = NoticeCell.height(
+            row.row.shown, notice: try #require(row.row.noticeParts), time: time, followsLine: true, width: 518)
+        #expect(card.height == InboxLayout.cardHeight(preview: line), "\(card)")
+        close(session)
+    }
+
     // A click on the channel jumps too, as in the official client.
     @Test
     func aClickOnTheChannelJumpsToo() async throws {

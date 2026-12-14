@@ -119,6 +119,7 @@ public final class InboxModel {
         phase == .list && hasMore && !loadingMore
     }
 
+    @ObservationIgnored private let userId: UserId
     @ObservationIgnored private let store: Store
     @ObservationIgnored private let account: Account
     @ObservationIgnored private let memory: AccountMemory
@@ -136,9 +137,10 @@ public final class InboxModel {
 
     // `guildId` is the open server's; `jump`'s last argument is Shift, which keeps the popout open.
     init(
-        guildId: GuildId?, store: Store, account: Account, memory: AccountMemory,
+        userId: UserId, guildId: GuildId?, store: Store, account: Account, memory: AccountMemory,
         jump: @escaping (MessageId, ChannelId, Bool) -> Void
     ) {
+        self.userId = userId
         self.guildId = guildId
         self.store = store
         self.account = account
@@ -368,7 +370,7 @@ public final class InboxModel {
         var headers = Headers(store: store)
         var rows: [Row] = []
         for (index, message) in items.enumerated() {
-            guard let header = headers.header(of: message.channelId) else {
+            guard let channel = headers.channel(message.channelId) else {
                 continue
             }
             let hides = if case .ask = store.ageGate(channelId: message.channelId) { true } else { false }
@@ -379,10 +381,14 @@ public final class InboxModel {
                 shown.embeds = []
                 shown.stickers = []
             }
+            let context = Message.NoticeContext.reading(
+                shown, by: userId, in: channel.place, guild: channel.header.guildId, store: store,
+                name: \.displayName)
             rows.append(
                 Row(
-                    row: MessageListModel.Row(id: message.id, message: shown, reply: replies[index]),
-                    header: header, hidesAccessories: hides))
+                    row: MessageListModel.Row(
+                        id: message.id, message: shown, noticeContext: context, reply: replies[index]),
+                    header: channel.header, hidesAccessories: hides))
         }
         if rows != self.rows {
             if rows.map(\.id) != self.rows.map(\.id) {
@@ -416,22 +422,27 @@ public final class InboxModel {
         }
     }
 
-    // Each channel's header once per read of the list.
+    // Each channel's header and the place its system lines are worded for, once per read of the list.
     @MainActor private struct Headers {
+        struct Made {
+            let header: Header
+            let place: Message.NoticeContext.Place
+        }
+
         let store: Store
-        private var made: [ChannelId: Header?] = [:]
+        private var made: [ChannelId: Made?] = [:]
 
         init(store: Store) {
             self.store = store
         }
 
-        mutating func header(of id: ChannelId) -> Header? {
-            if let header = made[id] {
-                return header
+        mutating func channel(_ id: ChannelId) -> Made? {
+            if let known = made[id] {
+                return known
             }
-            let header = store.channel(id: id).map(make)
-            made[id] = header
-            return header
+            let found = store.channel(id: id).map { Made(header: make($0), place: .init($0, in: store)) }
+            made[id] = found
+            return found
         }
 
         private func make(_ channel: Channel) -> Header {

@@ -1074,7 +1074,7 @@ public final class SessionModel {
         closePins()
         threadBrowser = nil
         inbox = InboxModel(
-            guildId: placeGuild, store: store, account: account, memory: memory,
+            userId: userId, guildId: placeGuild, store: store, account: account, memory: memory,
             jump: { [weak self] message, channelId, shift in
                 guard let self else {
                     return

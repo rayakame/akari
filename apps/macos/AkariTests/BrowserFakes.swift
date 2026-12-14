@@ -50,6 +50,8 @@ nonisolated final class FakeBrowserStore: @unchecked Sendable {
     var mentions = 0
     var mentionsState = MentionsState.loaded
     var mentionsMore = false
+    /// The newest mention is the result of Ray's poll "Lunch?".
+    var mentionsPoll = false
     private(set) var account: BrowserAccount?
 
     @MainActor
@@ -66,7 +68,10 @@ nonisolated final class FakeBrowserStore: @unchecked Sendable {
             pinsDot: pinsDot, pinsLines: pinsLines, unpinnable: unpinnable, pinLine: pinLine,
             ageGated: ageGated,
             mentions: MentionsPage(
-                items: (0..<mentions).map { Self.pinned($0).message.unpinned },
+                items: (0..<mentions).map {
+                    let message = Self.pinned($0).message.unpinned
+                    return mentionsPoll && $0 == 0 ? Self.pollResult(message) : message
+                },
                 hasMore: mentionsMore, state: mentionsState,
                 filter: MentionsFilter(everyone: true, roles: true, guildId: nil)))
         let account = BrowserAccount(store: store, holdsLoads: holdsLoads, holdsUnpins: holdsUnpins)
@@ -109,6 +114,16 @@ nonisolated final class FakeBrowserStore: @unchecked Sendable {
             message.repliedTo = RepliedTo(channelId: parent, messageId: BrowserStore.lineIds[0], mentionsAuthor: false)
         }
         return PinnedMessage(message: message, pinnedAt: date)
+    }
+
+    nonisolated static func pollResult(_ message: Message) -> Message {
+        var result = message
+        result.kind = .pollResult
+        result.content = ""
+        result.formatted = cachedFormattedText("")
+        result.reference = MessageReference(messageId: BrowserStore.lineIds[0], channelId: parent, guildId: guild)
+        result.embedFields = [EmbedField(name: "poll_question_text", value: "Lunch?")]
+        return result
     }
 
     // A snowflake at `date`, and back.

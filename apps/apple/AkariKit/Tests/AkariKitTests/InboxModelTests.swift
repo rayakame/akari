@@ -64,7 +64,7 @@ final class InboxModelTests {
 
     // The model in guild 1 (`nil`: at home), as the session makes it; jumps go to `jumps`.
     func model(in guild: UInt64? = 1) -> InboxModel {
-        InboxModel(guildId: guild.map(id), store: store, account: account, memory: memory) {
+        InboxModel(userId: id(1), guildId: guild.map(id), store: store, account: account, memory: memory) {
             [weak self] message, channel, shift in
             self?.jumps.append(Jump(message: message, channel: channel, shift: shift))
         }
@@ -296,6 +296,25 @@ final class InboxModelTests {
         inbox.close()
     }
 
+    // The core lists a poll's result, the user's own poll's too: its card reads as the list's line.
+    @Test
+    func aPollsResultReadsAsTheListsLine() async throws {
+        let poll = MessageReference(messageId: id(2), channelId: id(11), guildId: id(1))
+        let result = message(
+            104, in: 11, by: user(1, name: "me"), content: "", kind: .pollResult, reference: poll,
+            fields: [EmbedField(name: "poll_question_text", value: "Lunch?")])
+        store.update { $0.mentions = mentioned([result, self.mention(103, in: 31), self.mention(102, in: 20)]) }
+        let inbox = await opened()
+        let row = try #require(inbox.rows.first?.row)
+
+        #expect(
+            row.noticeParts == [.actor("me"), .text("'s poll "), .message("Lunch?", id: id(2)), .text(" has closed.")])
+        #expect(inbox.rows.map(\.row.noticeContext.currentUserId) == [id(1), id(1), id(1)])
+        #expect(inbox.rows.map(\.row.noticeContext.place) == [.channel, .thread, .dm])
+        #expect(inbox.rows.map(\.row.noticeContext.guildId) == [id(1), id(1), nil])
+        inbox.close()
+    }
+
     @Test(arguments: [(0, "No Members"), (1, "1 Member"), (2, "2 Members")] as [(Int, String)])
     func aGroupsPlaceCountsItsMembersInTheOfficialWords(count: Int, words: String) {
         #expect(InboxModel.members(count) == words)
@@ -478,7 +497,7 @@ final class InboxModelTests {
         // Another account on this device sets it before its first page.
         let other = FakeAccount()
         let next = InboxModel(
-            guildId: id(1), store: other.fakeStore, account: other, memory: AccountMemory(defaults: defaults)
+            userId: id(1), guildId: id(1), store: other.fakeStore, account: other, memory: AccountMemory(defaults: defaults)
         ) { _, _, _ in }
         await next.open()
         #expect(
