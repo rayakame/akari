@@ -48,6 +48,8 @@ public final class AppModel {
     // gets them only if it's the same account.
     @ObservationIgnored private var keptDrafts: (userId: UserId, drafts: Drafts)?
     @ObservationIgnored var endingSession: Task<Void, Never>?
+    // A click that launched Akari: its session opens it.
+    @ObservationIgnored private var clickedWhileStarting: NotificationRoute?
 
     /// Notifications go to `presenter` and the app badge to `dockTile`; with the defaults
     /// nothing shows.
@@ -188,9 +190,14 @@ public final class AppModel {
     }
 
     /// A notification's click: the window comes forward and, for the open account's
-    /// notification, its channel opens, not the message, as in the official client.
+    /// notification, its channel opens, not the message, as in the official client. A click
+    /// while the last account is being restored opens once its session is there.
     public func openNotification(_ route: NotificationRoute) {
         bringForward()
+        if case .starting = screen {
+            clickedWhileStarting = route
+            return
+        }
         guard case .session(let session) = screen, session.userId == route.account else {
             return
         }
@@ -245,6 +252,11 @@ public final class AppModel {
         }
         screen = .session(session)
         session.start()
+        let clicked = clickedWhileStarting
+        clickedWhileStarting = nil
+        if let clicked, clicked.account == userId {
+            session.openNotified(channel: clicked.channel)
+        }
         return true
     }
 

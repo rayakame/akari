@@ -76,6 +76,70 @@ final class NotificationClickTests {
         session.close()
     }
 
+    // The new session's store has the server and its channel before the session starts.
+    func storesKnowTheChannel() {
+        client.prepare.withLock {
+            $0 = { account in
+                account.fakeStore.update { state in
+                    state.add(guild(1))
+                    state.list([channel(10)], in: 1)
+                }
+            }
+        }
+    }
+
+    // A click that launches Akari comes while the last account is still being restored.
+    @Test
+    func aClickWhileAkariStartsOpensItsChannelOnceTheSessionIsThere() async throws {
+        memory.lastAccount = id(42)
+        client.tokens.withLock { $0[id(42)] = "stored.token" }
+        client.holdTokenLoads.withLock { $0 = true }
+        storesKnowTheChannel()
+        let app = AppModel(client: client, memory: memory)
+        app.bringForward = { [unowned self] in forward += 1 }
+
+        async let started: Void = app.start()
+        await client.tokenLoads.pulled(1)
+        app.openNotification(route(10, guild: 1))
+        #expect(forward == 1)
+        client.tokenLoads.send(())
+        await started
+
+        let session = try #require(app.screen.session)
+        #expect(session.place == .guild(id(1)))
+        #expect(session.messages?.channelId == id(10))
+
+        session.open(.home)
+        let account = try #require(client.accounts.current.first)
+        account.fakeStore.subscription.send(.connection(state: .closed(error: .Stopped)))
+        await account.fakeStore.subscription.batches.pulled(2)
+        app.reconnect()
+        let next = try #require(app.screen.session)
+        #expect(next !== session)
+        #expect(next.place == .home, "the click opened its channel once")
+        next.close()
+    }
+
+    @Test
+    func aClickWhileAkariStartsForAnotherAccountOpensNothing() async throws {
+        memory.lastAccount = id(42)
+        client.tokens.withLock { $0[id(42)] = "stored.token" }
+        client.holdTokenLoads.withLock { $0 = true }
+        storesKnowTheChannel()
+        let app = AppModel(client: client, memory: memory)
+
+        async let started: Void = app.start()
+        await client.tokenLoads.pulled(1)
+        app.openNotification(route(10, guild: 1, account: 7))
+        client.tokenLoads.send(())
+        await started
+
+        let session = try #require(app.screen.session)
+        #expect(session.place == .home)
+        #expect(session.messages == nil)
+        session.close()
+    }
+
     @Test
     func aClickOnTheLoginScreenOnlyBringsTheWindowForward() async {
         let app = AppModel(client: client, memory: memory)
