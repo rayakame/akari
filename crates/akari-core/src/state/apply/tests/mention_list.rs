@@ -1989,3 +1989,24 @@ fn a_guild_outage_keeps_a_listed_replys_preview_when_the_guild_returns() {
 
     assert!(target_loaded(&state, G3_CHAN, 400_000_000_000_000_050));
 }
+
+#[test]
+fn a_new_session_keeps_an_unjoined_archived_thread_that_has_a_mention_row() {
+    const ARCHIVED: u64 = 300_000_000_000_000_099;
+    let mut state = ready_state();
+    let mut archived = thread_object(ARCHIVED);
+    archived["thread_metadata"]["archived"] = true.into();
+    archived.as_object_mut().unwrap().remove("member");
+    apply(&mut state, "THREAD_CREATE", archived);
+    load(
+        &mut state,
+        MentionsLoad::First,
+        &[message(400_000_000_000_000_299, ARCHIVED)],
+    );
+    assert_eq!(listed(&state), [400_000_000_000_000_299]);
+
+    apply(&mut state, "READY", ready_value());
+
+    assert!(state.channel(id(ARCHIVED)).is_some());
+    assert_eq!(listed(&state), [400_000_000_000_000_299]);
+}
