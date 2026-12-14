@@ -183,6 +183,24 @@ final class InboxModelTests {
         inbox.close()
     }
 
+    // The view can report the end before the popout's opening reached the core.
+    @Test
+    func pagingBeforeOpeningAsksNothing() async throws {
+        store.update { $0.mentions = self.mentions([125, 124], more: true) }
+        let inbox = model()
+
+        await inbox.reachedEnd()
+        await inbox.loadMore()
+        #expect(inboxCalls.isEmpty)
+        account.mentionsAfterMore.withLock { $0 = self.mentions([125, 124, 123]) }
+        await inbox.open()
+        await inbox.reachedEnd()
+
+        #expect(inboxCalls == [.setInboxOpen(true), .loadMentions, .loadMoreMentions])
+        #expect(shown(inbox) == [125, 124, 123])
+        inbox.close()
+    }
+
     // Akari: the official client offers nothing after a failed later page.
     @Test
     func aFailedLaterPageKeepsTheRowsAndLeavesTheNextTryToTheButton() async throws {

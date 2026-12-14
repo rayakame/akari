@@ -224,9 +224,9 @@ public final class InboxModel {
         await loadMore()
     }
 
-    /// "Load more messages".
+    /// "Load more messages"; nothing before `open()`, as the core takes no later page while closed.
     public func loadMore() async {
-        guard !retired, hasMore, state != .loading, !asking else {
+        guard opened, !retired, hasMore, state != .loading, !asking else {
             return
         }
         let shown = rows.map(\.id)

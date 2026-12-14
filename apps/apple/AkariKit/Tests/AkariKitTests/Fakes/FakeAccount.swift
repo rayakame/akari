@@ -836,7 +836,8 @@ final class FakeAccount: Account, @unchecked Sendable {
     // As the core: a first page only while the list isn't loaded or its first page failed, none
     // while a page loads; `.loading` at once, then `mentionsAfterLoad` (`mentionsAfterMore`) as
     // held when the call began, under the list's filter, else the list as it was; `.failed` with
-    // it after `mentionLoadError`. An answer after the list left `.loading` changes nothing.
+    // it after `mentionLoadError`. An answer after the list left `.loading` changes nothing, and
+    // no later page while the inbox is closed.
     let mentionsAfterLoad = Locked<MentionsPage?>(nil)
     let mentionsAfterMore = Locked<MentionsPage?>(nil)
     let mentionLoadError = Locked<RequestError?>(nil)
@@ -849,9 +850,11 @@ final class FakeAccount: Account, @unchecked Sendable {
     let mentionRemovalReplies = AsyncQueue<Void>()
     private let firstMentionsFailed = Locked(false)
     private let mentionTicket = Locked(0)
+    private let inboxOpen = Locked(false)
 
     override func setInboxOpen(open: Bool) {
         log.append(.setInboxOpen(open))
+        inboxOpen.withLock { $0 = open }
         guard !open else {
             return
         }
@@ -886,12 +889,13 @@ final class FakeAccount: Account, @unchecked Sendable {
     private func loadMentionsPage(first: Bool, after page: MentionsPage?) async throws {
         var before: MentionsPage?
         let failedFirst = firstMentionsFailed.current
+        let open = inboxOpen.current
         fakeStore.update { state in
             let shown = state.mentions
             let asks =
                 first
                 ? shown.state == .notLoaded || (shown.state == .failed && failedFirst)
-                : shown.hasMore && shown.state != .loading
+                : shown.hasMore && shown.state != .loading && open
             if asks {
                 before = shown
                 state.mentions.state = .loading
