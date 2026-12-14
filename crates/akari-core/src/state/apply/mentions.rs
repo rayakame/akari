@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::concern::{Concern, Mentions, Suppress, senders};
@@ -66,7 +67,12 @@ fn takes(
 impl State {
     pub(crate) fn mentions(&self) -> MentionsPage {
         let mut page = self.windows.mentions();
-        page.items.retain(|row| self.shows_mention(row));
+        let mut visible = HashMap::new();
+        page.items.retain(|row| {
+            *visible
+                .entry(row.channel_id)
+                .or_insert_with(|| self.shows_mention(row))
+        });
         page
     }
 
@@ -77,20 +83,37 @@ impl State {
         events.retain(|event| {
             !matches!(event, StoreEvent::MentionsChanged) || !std::mem::replace(&mut told, true)
         });
-        if self.shown_rows().eq(self.shown_mentions.iter().copied()) {
+        if !told && !self.mentions_dirty && !self.has_mention_timeout() {
             return;
         }
-        self.shown_mentions = self.shown_rows().collect();
+        self.mentions_dirty = false;
+        let mut visible = HashMap::new();
+        let shown: Vec<MessageId> = self
+            .windows
+            .mention_messages()
+            .filter(|row| {
+                *visible
+                    .entry(row.channel_id)
+                    .or_insert_with(|| self.shows_mention(row))
+            })
+            .map(|row| row.id)
+            .collect();
+        if shown == self.shown_mentions {
+            return;
+        }
+        self.shown_mentions = shown;
         if !told {
             events.push(StoreEvent::MentionsChanged);
         }
     }
 
-    fn shown_rows(&self) -> impl Iterator<Item = MessageId> + '_ {
-        self.windows
-            .mention_messages()
-            .filter(|row| self.shows_mention(row))
-            .map(|row| row.id)
+    fn has_mention_timeout(&self) -> bool {
+        self.windows.mention_messages().next().is_some()
+            && self
+                .entities
+                .members
+                .values()
+                .any(|member| member.communication_disabled_until.is_some())
     }
 
     // Module 713024 draws no row for a channel it doesn't know, nor where module 874850's `$v`
@@ -188,6 +211,7 @@ impl State {
                 .collect();
             self.reconcile_reacting_after_mentions(channel, &wire, &took, events);
         }
+        self.mentions_dirty = true;
         self.settle(self.now_millis(), events);
     }
 
@@ -200,6 +224,7 @@ impl State {
     }
 
     pub(crate) fn remove_mention(&mut self, message: MessageId, events: &mut Vec<StoreEvent>) {
+        self.mentions_dirty = true;
         self.windows.remove_mention(message, events);
     }
 
@@ -208,6 +233,7 @@ impl State {
         filter: MentionsFilter,
         events: &mut Vec<StoreEvent>,
     ) {
+        self.mentions_dirty = true;
         let entities = &self.entities;
         self.windows.set_mentions_filter(
             filter,
@@ -229,6 +255,7 @@ impl State {
     }
 
     pub(crate) fn set_inbox_open(&mut self, open: bool, events: &mut Vec<StoreEvent>) {
+        self.mentions_dirty = true;
         self.windows.set_inbox_open(open, events);
     }
 
