@@ -19,6 +19,9 @@ shortcuts (https://discord.com/blog/how-to-use-keyboard-shortcuts-on-discord-cre
 | An action without its question, a reply without its ping | Shift+click on Delete, Pin, Unpin, Reply | Done, in the hover bar and the menu, and the pins popout's ✕ ([replies.md](replies.md#starting-a-reply), [edit-delete.md](edit-delete.md#deleting), [pins.md](pins.md#pinning-and-unpinning)). Shift counts as it is at the click |
 | Toggle the pins popout | Cmd+P | Done: View > Show Pinned Messages (Hide while open), wherever the header has the pins button, nothing while a modal is up; File > Print is gone ([pins.md](pins.md#opening-and-closing)) |
 | Jump to a pinned message and keep the popout open | Shift+click on Jump | Done ([pins.md](pins.md#the-popout)) |
+| Toggle the inbox popout | Cmd+I | Done: View > Show Inbox (Hide while open), nothing while a modal is up ([inbox.md](inbox.md#opening-and-closing)) |
+| Jump to a mention and keep the inbox open | Shift+click on Jump | Done ([inbox.md](inbox.md#the-list)) |
+| Mark the inbox's top channel read | Cmd+Shift+E in the inbox's Unreads tab | Later, with the Unreads tab |
 | A focused message's keys: E edit, R reply, P pin, Backspace delete, + react, F forward, T thread, Cmd+C copy text, Alt+Enter mark unread | on a message with keyboard focus (Tab or the arrows) | Later: Akari's messages take no keyboard focus yet |
 | Quick switcher | Cmd+K | Later |
 | Previous or next channel | Option+Up / Option+Down | Later |
