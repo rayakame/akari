@@ -129,8 +129,10 @@ The filter button's menu has three checkable items:
   Again" in the empty state's place, which asks for that page again: the first, or the next one
   once every card went; the official client keeps its spinner. Where cards show (an earlier
   session's, or a first page that failed after a wider filter), the sentence and "Try Again"
-  stand under the last card. After a later page failed, "Load more messages" stays and asks
-  again, and scrolling doesn't; nor does it after a page that brought no new card.*
+  stand under the last card; while Discord has more, "Load more messages" stands there instead,
+  says nothing of the failure and asks for a first page. After a later page failed, "Load more
+  messages" stays and asks again, and scrolling doesn't; nor does it after a page that brought no
+  new card.*
 - *Behind the age gate, a mention whose text is one link that its embed showed alone shows the
   link; the official client shows nothing under the header.*
 - *The cards take no pointer but their header and buttons: links, spoilers, images and reactions
