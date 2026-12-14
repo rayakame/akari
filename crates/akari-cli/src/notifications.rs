@@ -79,15 +79,14 @@ async fn watch(
 ) -> ExitCode {
     let mut stop = std::pin::pin!(stop);
     let store = session.account.store();
-    // Rust ignores SIGPIPE, so a reader that went (`| head`) shows only as a failed write.
     let mut print = |lines: Vec<String>| lines.iter().try_for_each(|line| writeln!(out, "{line}"));
     let first = print(vec![
         status_line(store.status(), store.quiet_mode()),
         dock_line(store.app_badge()),
         "-- notifications, Ctrl+C to stop --".to_owned(),
     ]);
-    if first.is_err() {
-        return ExitCode::SUCCESS;
+    if let Some(code) = failed_write(first, errors) {
+        return code;
     }
     loop {
         let event = tokio::select! {
@@ -100,13 +99,23 @@ async fn watch(
                 return ExitCode::FAILURE;
             }
             Some(event) => {
-                if print(event_lines(store, &event)).is_err() {
-                    return ExitCode::SUCCESS;
+                if let Some(code) = failed_write(print(event_lines(store, &event)), errors) {
+                    return code;
                 }
             }
             None => return ExitCode::SUCCESS,
         }
     }
+}
+
+fn failed_write(written: io::Result<()>, errors: &mut impl Write) -> Option<ExitCode> {
+    let err = written.err()?;
+    // Rust ignores SIGPIPE, so a reader that went (`| head`) shows only as a failed write.
+    if err.kind() == io::ErrorKind::BrokenPipe {
+        return Some(ExitCode::SUCCESS);
+    }
+    let _ = writeln!(errors, "Couldn't write the notifications: {err}");
+    Some(ExitCode::FAILURE)
 }
 
 fn event_lines(store: &Store, event: &StoreEvent) -> Vec<String> {
@@ -784,15 +793,17 @@ mod tests {
         }
     }
 
-    // A pipe whose reader goes after `lines` lines, as `| head` does.
-    struct Pipe {
+    // Output that fails after `lines` lines: a reader that went, as `| head` does, or a full
+    // disk.
+    struct Failing {
         lines: usize,
+        error: io::ErrorKind,
     }
 
-    impl io::Write for Pipe {
+    impl io::Write for Failing {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             if self.lines == 0 {
-                return Err(io::ErrorKind::BrokenPipe.into());
+                return Err(self.error.into());
             }
             let ends = bytes.iter().filter(|&&byte| byte == b'\n').count();
             self.lines = self.lines.saturating_sub(ends);
@@ -804,28 +815,51 @@ mod tests {
         }
     }
 
+    // How the watch ends when its output fails with `error` after `lines` lines, and what it
+    // says.
+    async fn failing_after(lines: usize, error: io::ErrorKind) -> (Option<ExitCode>, String) {
+        let (client, gate) = sending(vec![message(FIRST, GROUP, "hi")]).await;
+        let Ok(session) = session::open(&client, &Arc::new(OneAccount), false).await else {
+            panic!("the session didn't open");
+        };
+        gate.notify_one();
+        let mut errors = Output::default();
+
+        let ended = timeout(
+            Duration::from_secs(5),
+            watch(
+                &session,
+                std::future::pending(),
+                &mut Failing { lines, error },
+                &mut errors,
+            ),
+        )
+        .await;
+
+        session.account.close();
+        (ended.ok(), errors.text())
+    }
+
     #[tokio::test]
     async fn a_closed_pipe_ends_the_watch() {
         for lines in [0, 3] {
-            let (client, gate) = sending(vec![message(FIRST, GROUP, "hi")]).await;
-            let Ok(session) = session::open(&client, &Arc::new(OneAccount), false).await else {
-                panic!("the session didn't open");
-            };
-            gate.notify_one();
+            let (ended, said) = failing_after(lines, io::ErrorKind::BrokenPipe).await;
 
-            let ended = timeout(
-                Duration::from_secs(5),
-                watch(
-                    &session,
-                    std::future::pending(),
-                    &mut Pipe { lines },
-                    &mut io::sink(),
-                ),
-            )
-            .await;
+            assert_eq!(ended, Some(ExitCode::SUCCESS), "after {lines} lines");
+            assert_eq!(said, "", "after {lines} lines");
+        }
+    }
 
-            session.account.close();
-            assert_eq!(ended.ok(), Some(ExitCode::SUCCESS), "after {lines} lines");
+    #[tokio::test]
+    async fn a_failed_write_ends_the_watch_and_says_why() {
+        for lines in [0, 3] {
+            let (ended, said) = failing_after(lines, io::ErrorKind::StorageFull).await;
+
+            assert_eq!(ended, Some(ExitCode::FAILURE), "after {lines} lines");
+            assert!(
+                said.starts_with("Couldn't write the notifications: "),
+                "after {lines} lines: {said:?}"
+            );
         }
     }
 
