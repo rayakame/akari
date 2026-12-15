@@ -18,7 +18,7 @@ read elsewhere and acknowledges what the user reads in it
 | MESSAGE_ACK | `MessageAck` | The user read a channel, in this session or another |
 | CHANNEL_PINS_UPDATE, CHANNEL_PINS_ACK | `ChannelPinsUpdate`, `ChannelPinsAck` | A channel's newest pin's time, and the pin time the user acknowledged ([dispatches.md](dispatches.md#pins)) |
 | CHANNEL_UNREAD_UPDATE, PASSIVE_UPDATE_V2 | `ChannelUnreadUpdate`, `PassiveUpdateV2` | Newer messages in guilds the session isn't subscribed to ([dispatches.md](dispatches.md#large-guilds)) |
-| RELATIONSHIP_ADD, _UPDATE, _REMOVE | `Relationship`, `RelationshipUpdate`, `RelationshipRemove` | Changes to who is blocked or ignored, and to the incoming friend requests |
+| RELATIONSHIP_ADD, _UPDATE, _REMOVE | `Relationship`, `RelationshipUpdate`, `RelationshipRemove` | Changes to who is blocked or ignored, and to the incoming friend requests; a REMOVE with `user_ignored` keeps the ignore |
 
 Only channel read states (`read_state_type` 0) are kept. Identify asks for
 `NON_CHANNEL_READ_STATES`, as the official client does, so READY also has the others (guild
