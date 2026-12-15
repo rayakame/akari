@@ -469,8 +469,6 @@ pub(crate) struct State {
     announced_badge: AppBadge,
     // The rows `mentions` showed at the end of the last write.
     shown_mentions: Vec<MessageId>,
-    // Set when mention rows or entity visibility state changed since the last `note_mentions`.
-    mentions_dirty: bool,
     clock: Arc<Clock>,
 }
 
@@ -532,7 +530,6 @@ impl State {
             notifications: super::notifications::Notifications::default(),
             announced_badge: AppBadge::default(),
             shown_mentions: Vec::new(),
-            mentions_dirty: false,
             clock,
         }
     }
@@ -701,7 +698,6 @@ impl State {
         }
         let first = !self.ready;
         self.ready = true;
-        self.mentions_dirty = true;
         events.push(StoreEvent::Ready);
         self.dirty = Dirty::default();
         for thread in late {
@@ -771,7 +767,6 @@ impl State {
         self.badges = derived.badges;
         self.threads = derived.threads;
         self.restored = true;
-        self.mentions_dirty = true;
         events.push(StoreEvent::Restored);
         self.place_waiting_threads(events);
         true
@@ -874,12 +869,6 @@ impl State {
         let behind = self.lists_behind();
         let mut applied = Applied::default();
         self.apply_event(event, events, &mut applied);
-        if events
-            .iter()
-            .any(|event| matches!(event, StoreEvent::MentionsChanged))
-        {
-            self.mentions_dirty = true;
-        }
         self.tell_lists_behind(behind, events);
         self.settle(self.now_millis(), events);
         applied
@@ -918,49 +907,30 @@ impl State {
         use DispatchEvent as E;
 
         match event {
-            E::Ready(ready) => {
-                self.mentions_dirty = true;
-                self.replace(Entities::from_ready(*ready), events);
-            }
+            E::Ready(ready) => self.replace(Entities::from_ready(*ready), events),
             E::ReadySupplemental(supplemental) => {
                 for channel in supplemental.lazy_private_channels {
                     self.put_channel(channel, events);
                 }
             }
-            E::GuildCreate(guild) => {
-                self.mentions_dirty = true;
-                match *guild {
-                    GatewayGuild::Available(guild) => self.guild_create(*guild, events),
-                    GatewayGuild::Unavailable(guild) => {
-                        self.tracking_server_list(events, |state, events| {
-                            state.guild_down(guild.id, events);
-                        });
-                    }
+            E::GuildCreate(guild) => match *guild {
+                GatewayGuild::Available(guild) => self.guild_create(*guild, events),
+                GatewayGuild::Unavailable(guild) => {
+                    self.tracking_server_list(events, |state, events| {
+                        state.guild_down(guild.id, events);
+                    });
                 }
-            }
-            E::GuildUpdate(update) => {
-                self.mentions_dirty = true;
-                self.guild_update(*update, events);
-            }
+            },
+            E::GuildUpdate(update) => self.guild_update(*update, events),
             E::GuildDelete(delete) => {
-                self.mentions_dirty = true;
                 self.tracking_server_list(events, |state, events| {
                     state.guild_delete(delete, events);
                 });
             }
-            E::GuildRoleCreate(event) | E::GuildRoleUpdate(event) => {
-                self.mentions_dirty = true;
-                self.put_role(*event, events);
-            }
-            E::GuildRoleDelete(delete) => {
-                self.mentions_dirty = true;
-                self.delete_role(delete, events);
-            }
+            E::GuildRoleCreate(event) | E::GuildRoleUpdate(event) => self.put_role(*event, events),
+            E::GuildRoleDelete(delete) => self.delete_role(delete, events),
             E::GuildEmojisUpdate(update) => self.put_emojis(*update, events),
-            E::GuildMemberUpdate(update) => {
-                self.mentions_dirty = true;
-                self.member_update(*update, events);
-            }
+            E::GuildMemberUpdate(update) => self.member_update(*update, events),
             E::ChannelCreate(channel) => self.put_channel(*channel, events),
             E::ThreadCreate(thread) => {
                 let (id, parent) = (thread.id, thread.parent_id);
@@ -974,17 +944,12 @@ impl State {
                 self.forum_post_created(id, parent, owner, newly_created, events);
             }
             E::ChannelUpdate(update) | E::ThreadUpdate(update) => {
-                self.mentions_dirty = true;
                 self.channel_update(*update, events);
             }
             E::ChannelDelete(delete) | E::ThreadDelete(delete) => {
-                self.mentions_dirty = true;
                 self.channel_delete(delete, events);
             }
-            E::UserUpdate(update) => {
-                self.mentions_dirty = true;
-                self.user_update(*update, events);
-            }
+            E::UserUpdate(update) => self.user_update(*update, events),
             E::MessageCreate(message) => {
                 let message = self.edits.admit(*message);
                 let (channel, id, author) = (message.channel_id, message.id, message.author.id);
@@ -1119,18 +1084,9 @@ impl State {
             E::RecentMentionDelete(delete) => {
                 self.windows.remove_mention(delete.message_id, events);
             }
-            E::ThreadMemberUpdate(update) => {
-                self.mentions_dirty = true;
-                self.thread_member_update(*update, events);
-            }
-            E::ThreadMembersUpdate(update) => {
-                self.mentions_dirty = true;
-                self.thread_members_update(*update, events);
-            }
-            E::ThreadListSync(sync) => {
-                self.mentions_dirty = true;
-                self.thread_list_sync(*sync, events);
-            }
+            E::ThreadMemberUpdate(update) => self.thread_member_update(*update, events),
+            E::ThreadMembersUpdate(update) => self.thread_members_update(*update, events),
+            E::ThreadListSync(sync) => self.thread_list_sync(*sync, events),
             E::ForumUnreads(unreads) => self.forum_unreads(&unreads),
             E::Resumed => {
                 self.forget_unanswered_forum_unreads();
@@ -1237,7 +1193,6 @@ impl State {
             );
             return;
         }
-        self.mentions_dirty = true;
         let (channel, users) = split_recipients(channel);
         for user in users {
             self.put_user(user, events);
@@ -1518,7 +1473,6 @@ impl State {
         }
         let next = Arc::new(next);
         self.dirty.channel(thread);
-        self.mentions_dirty = true;
         self.entities.channels.insert(thread, next.clone());
         events.push(StoreEvent::ChannelUpdated(next));
     }
@@ -1584,7 +1538,6 @@ impl State {
 
     // The store merges an available GUILD_CREATE here without `apply`.
     pub(crate) fn add_guild(&mut self, next: Entities, events: &mut Vec<StoreEvent>) {
-        self.mentions_dirty = true;
         let behind = self.lists_behind();
         self.tracking_server_list(events, |state, events| state.merge_guild(next, events));
         self.tell_lists_behind(behind, events);

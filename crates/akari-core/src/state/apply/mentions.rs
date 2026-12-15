@@ -83,10 +83,6 @@ impl State {
         events.retain(|event| {
             !matches!(event, StoreEvent::MentionsChanged) || !std::mem::replace(&mut told, true)
         });
-        if !told && !self.mentions_dirty && !self.has_mention_timeout() {
-            return;
-        }
-        self.mentions_dirty = false;
         let mut visible = HashMap::new();
         let shown: Vec<MessageId> = self
             .windows
@@ -105,18 +101,6 @@ impl State {
         if !told {
             events.push(StoreEvent::MentionsChanged);
         }
-    }
-
-    fn has_mention_timeout(&self) -> bool {
-        self.windows.mention_messages().any(|row| {
-            self.entities
-                .channels
-                .get(&row.channel_id)
-                .filter(|channel| channel.kind == ChannelType::PrivateThread)
-                .and_then(|channel| channel.guild_id)
-                .and_then(|guild| self.entities.members.get(&guild))
-                .is_some_and(|member| member.communication_disabled_until.is_some())
-        })
     }
 
     // Module 713024 draws no row for a channel it doesn't know, nor where module 874850's `$v`
@@ -211,7 +195,6 @@ impl State {
                 .collect();
             self.reconcile_reacting_after_mentions(channel, &wire, &took, events);
         }
-        self.mentions_dirty = true;
         self.settle(self.now_millis(), events);
     }
 
@@ -224,7 +207,6 @@ impl State {
     }
 
     pub(crate) fn remove_mention(&mut self, message: MessageId, events: &mut Vec<StoreEvent>) {
-        self.mentions_dirty = true;
         self.windows.remove_mention(message, events);
     }
 
@@ -233,7 +215,6 @@ impl State {
         filter: MentionsFilter,
         events: &mut Vec<StoreEvent>,
     ) {
-        self.mentions_dirty = true;
         let entities = &self.entities;
         self.windows.set_mentions_filter(
             filter,
@@ -255,7 +236,6 @@ impl State {
     }
 
     pub(crate) fn set_inbox_open(&mut self, open: bool, events: &mut Vec<StoreEvent>) {
-        self.mentions_dirty = true;
         self.windows.set_inbox_open(open, events);
     }
 

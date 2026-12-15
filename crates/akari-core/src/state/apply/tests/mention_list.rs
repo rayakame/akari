@@ -2011,16 +2011,14 @@ fn a_new_session_keeps_an_unjoined_archived_thread_that_has_a_mention_row() {
     assert_eq!(listed(&state), [400_000_000_000_000_299]);
 }
 
+// The store merges an available GUILD_CREATE through `add_guild`, not `State::apply`.
 #[test]
-fn a_guild_returning_through_the_store_or_a_private_thread_join_reveals_its_mentions() {
-    const G3_CHAN: u64 = 300_000_000_000_000_031;
-    const PRIVATE: u64 = 300_000_000_000_000_098;
+fn a_server_back_through_the_store_shows_its_rows_with_an_event() {
+    const G3_CHANNEL: u64 = 300_000_000_000_000_031;
     let mut state = inbox();
     apply(&mut state, "GUILD_CREATE", guild_create(G3));
-    create(&mut state, message(400_000_000_000_000_103, G3_CHAN));
+    create(&mut state, message(400_000_000_000_000_103, G3_CHANNEL));
     state.note_mentions(&mut Vec::new());
-
-    // 1. Outage, then available GUILD_CREATE through `Store`'s `add_guild` path.
     let down = written(
         &mut state,
         "GUILD_DELETE",
@@ -2042,13 +2040,23 @@ fn a_guild_returning_through_the_store_or_a_private_thread_join_reveals_its_ment
     );
     state.note_mentions(&mut events);
     let back: Vec<String> = events.iter().map(describe).collect();
-    assert!(
-        told(&back),
-        "add_guild must refresh mention visibility: {back:?}"
-    );
-    assert_eq!(listed(&state), [400_000_000_000_000_103]);
 
-    // 2. Unjoined private thread (without MANAGE_THREADS) joined via THREAD_MEMBER_UPDATE.
+    assert!(told(&back), "{back:?}");
+    assert_eq!(listed(&state), [400_000_000_000_000_103]);
+}
+
+fn own_membership(state: &mut State, thread: u64, joined: bool) -> Vec<String> {
+    let mut events = Vec::new();
+    let now = Timestamp::from_unix_millis(state.now_millis());
+    state.set_own_membership(id(thread), joined.then_some(now), &mut events);
+    state.note_mentions(&mut events);
+    events.iter().map(describe).collect()
+}
+
+// Without MANAGE_THREADS the user sees a private thread only while they're in it.
+#[test]
+fn joining_or_leaving_a_private_thread_shows_or_hides_its_rows_with_an_event() {
+    const PRIVATE: u64 = 300_000_000_000_000_098;
     let mut state = ready_where(|ready| {
         not_the_owner(ready);
         ready["merged_members"][0][0]["roles"] = json!([]);
@@ -2063,12 +2071,9 @@ fn a_guild_returning_through_the_store_or_a_private_thread_join_reveals_its_ment
         &[message(400_000_000_000_000_204, PRIVATE)],
     );
     state.note_mentions(&mut Vec::new());
-    assert!(
-        listed(&state).is_empty(),
-        "unjoined private thread is hidden"
-    );
+    assert!(listed(&state).is_empty());
 
-    let join = written(
+    let joined = written(
         &mut state,
         "THREAD_MEMBER_UPDATE",
         json!({
@@ -2079,10 +2084,15 @@ fn a_guild_returning_through_the_store_or_a_private_thread_join_reveals_its_ment
             "join_timestamp": "2026-01-01T00:00:00.000000+00:00",
         }),
     );
-    assert!(
-        told(&join),
-        "joining a private thread must refresh mention visibility: {join:?}"
-    );
+    assert!(told(&joined), "{joined:?}");
+    assert_eq!(listed(&state), [400_000_000_000_000_204]);
+
+    let left = own_membership(&mut state, PRIVATE, false);
+    assert!(told(&left), "Leave Thread's answer: {left:?}");
+    assert!(listed(&state).is_empty());
+
+    let back = own_membership(&mut state, PRIVATE, true);
+    assert!(told(&back), "Join Thread's answer: {back:?}");
     assert_eq!(listed(&state), [400_000_000_000_000_204]);
 }
 
