@@ -96,6 +96,7 @@ final class InboxPopoutTests {
     let fake = FakeBrowserStore()
     var shift = false
     private var shown: ShownView?
+    private var scrollers = NSScroller.preferredScrollerStyle
     let windows = ShownWindows()
 
     init() {
@@ -112,10 +113,13 @@ final class InboxPopoutTests {
         return (session, inbox)
     }
 
-    func host(_ inbox: InboxModel, height: CGFloat = 700) -> ShownView {
+    func host(
+        _ inbox: InboxModel, height: CGFloat = 700, scrollers: NSScroller.Style = NSScroller.preferredScrollerStyle
+    ) -> ShownView {
         let size = CGSize(width: InboxLayout.width, height: height)
+        self.scrollers = scrollers
         let view = ShownView(
-            InboxPanel(inbox: inbox, size: size)
+            InboxPanel(inbox: inbox, size: size, scrollers: scrollers)
                 .environment(\.clickModifiers) { [unowned self] in shift ? .shift : [] },
             size: size)
         shown?.close()
@@ -136,7 +140,7 @@ final class InboxPopoutTests {
         let frame = view.host.convert(preview.bounds, from: preview)
         let top = 1 + InboxLayout.channelTop + InboxLayout.channelRow + InboxLayout.messageMargin
         return NSRect(
-            x: frame.minX - 1, y: frame.minY - top, width: InboxLayout.cardWidth,
+            x: frame.minX - 1, y: frame.minY - top, width: InboxLayout.cardWidth(for: InboxLayout.listWidth(scrollers)),
             height: InboxLayout.cardHeight(preview: frame.height))
     }
 
@@ -407,7 +411,35 @@ final class InboxPopoutTests {
         let last = try card(2, in: view)
         let more = try #require(view.hands().first { $0.minY > last.maxY })
 
-        #expect(abs(more.width - InboxLayout.cardWidth) <= 4, "\(more)")
+        #expect(abs(more.width - last.width) <= 4, "\(more)")
+        try await click(more, in: view)
+
+        try await waitUntil("the button's page") { mores() == 2 }
+        close(session)
+    }
+
+    // The next page's spinner overflows the list and a legacy scroller shows; the cards keep its room
+    // once it goes, so Load more stays where it is and takes its click.
+    @Test
+    func besideALegacyScrollerLoadMoreTakesItsClickAfterTheSpinner() async throws {
+        fake.mentionsMore = true
+        let (session, inbox) = try await opened()
+        let height = InboxLayout.contentHeight(inbox, upTo: 2000, scrollers: .legacy) + InboxLayout.headerHeight
+        let page = try #require(fake.account?.store() as? BrowserStore).mentionsPage
+        page.withLock { $0.state = .loading }
+        let view = host(inbox, height: height, scrollers: .legacy)
+        let scroll = try #require(descendantViews(NSScrollView.self, in: view.host).first)
+        scroll.scrollerStyle = .legacy
+        try await waitUntil("the scroller beside the spinner") {
+            inbox.loadingMore && scroll.verticalScroller?.isHidden == false
+        }
+        let mores = { self.calls.filter { $0 == "more" }.count }
+        page.withLock { $0.state = .loaded }
+        await inbox.open()
+        try await waitUntil("the end's page") { mores() == 1 && inbox.offersMore }
+        let last = try card(2, in: view)
+        let more = try #require(view.hands().first { $0.minY > last.maxY })
+
         try await click(more, in: view)
 
         try await waitUntil("the button's page") { mores() == 2 }

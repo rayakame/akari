@@ -177,9 +177,10 @@ struct InboxPanel: View {
     let inbox: InboxModel
     let size: CGSize
     var heights: PinHeightCache?
+    var scrollers = NSScroller.preferredScrollerStyle
 
     var body: some View {
-        InboxPopoutView(inbox: inbox, heights: heights)
+        InboxPopoutView(inbox: inbox, heights: heights, scrollers: scrollers)
             .frame(width: size.width, height: size.height)
             .background(Color(nsColor: Palette.surfaceHigh))
             .clipShape(RoundedRectangle(cornerRadius: InboxLayout.radius))
@@ -196,6 +197,7 @@ struct InboxPanel: View {
 struct InboxPopoutView: View {
     let inbox: InboxModel
     var heights: PinHeightCache?
+    var scrollers = NSScroller.preferredScrollerStyle
 
     var body: some View {
         VStack(spacing: 0) {
@@ -221,7 +223,7 @@ struct InboxPopoutView: View {
         case .empty:
             InboxEmptyState(title: InboxModel.emptyTitle, protip: InboxModel.protip)
         case .list:
-            InboxList(inbox: inbox, heights: heights)
+            InboxList(inbox: inbox, heights: heights, scrollers: scrollers)
         }
     }
 }
@@ -335,10 +337,11 @@ struct InboxFilterButton: View {
 struct InboxList: View {
     let inbox: InboxModel
     var heights: PinHeightCache?
-    @State private var contentWidth = InboxLayout.width
+    var scrollers = NSScroller.preferredScrollerStyle
 
     var body: some View {
-        let cardWidth = InboxLayout.cardWidth(for: contentWidth)
+        let width = InboxLayout.listWidth(scrollers)
+        let cardWidth = InboxLayout.cardWidth(for: width)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: InboxLayout.cardGap) {
                 ForEach(inbox.rows) { row in
@@ -371,15 +374,12 @@ struct InboxList: View {
             .padding(.top, InboxLayout.listTop)
             .padding(.bottom, InboxLayout.cardGap)
             .padding(.horizontal, InboxLayout.inset)
+            // Clear of a legacy scroller whether it shows or not, as the popout is measured: a list
+            // that widened whenever the scroller hid would bring it back and never settle.
+            .frame(width: width)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background {
-                ScrollEnd(
-                    distance: InboxLayout.loadDistance,
-                    onContentWidth: { width in
-                        if width != contentWidth {
-                            contentWidth = width
-                        }
-                    }
-                ) {
+                ScrollEnd(distance: InboxLayout.loadDistance) {
                     Task { await inbox.reachedEnd() }
                 }
             }
