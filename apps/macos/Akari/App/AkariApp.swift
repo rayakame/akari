@@ -37,10 +37,7 @@ private struct WindowOpener: View {
 
     var body: some View {
         Color.clear.onAppear {
-            attach {
-                openWindow(id: "main")
-                NSApp.activate()
-            }
+            attach { openWindow(id: "main") }
         }
     }
 }

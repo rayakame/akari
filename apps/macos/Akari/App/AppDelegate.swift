@@ -49,10 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // Before the window's content attached, SwiftUI's own reopen shows it.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        let mainHidden = sender.windows.contains {
-            $0.identifier?.rawValue == "main" && (!$0.isVisible || $0.isMiniaturized)
-        }
-        guard !hasVisibleWindows || mainHidden, let showWindow else {
+        guard !hasVisibleWindows, let showWindow else {
             return true
         }
         showWindow()

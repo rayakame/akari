@@ -28,11 +28,6 @@ final class MainWindowClose: NSObject, NSWindowDelegate {
     }
 
     func windowShouldClose(_ window: NSWindow) -> Bool {
-        if let key = NSApp.keyWindow, key !== window, key.sheetParent != nil,
-            key.isFamily(of: window)
-        {
-            return false
-        }
         if !leaveFullScreen(window) {
             hide()
         }

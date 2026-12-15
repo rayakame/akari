@@ -116,26 +116,6 @@ struct AppDelegateTests {
         #expect(shown == 1)
     }
 
-    // A minimized main window still reopens from the Dock even when an auxiliary panel is visible.
-    @Test
-    func theDockReopensAMinimizedMainWindowEvenWhenAPanelShows() {
-        final class MinimizedMainWindow: OutOfSightWindow {
-            override var isMiniaturized: Bool { true }
-        }
-        let main = TestWindow.hide(
-            MinimizedMainWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
-                styleMask: [.titled, .closable], backing: .buffered, defer: false))
-        main.identifier = NSUserInterfaceItemIdentifier("main")
-        defer { main.close() }
-        let delegate = AppDelegate()
-        var shown = 0
-        delegate.attach(nil) { shown += 1 }
-
-        #expect(!delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: true))
-        #expect(shown == 1)
-    }
-
     // Before the window's content attached, SwiftUI's own reopen shows the window.
     @Test
     func theDockLeavesTheReopenToSwiftUIUntilTheWindowAttached() {
