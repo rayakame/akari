@@ -510,7 +510,6 @@ public final class SessionModel {
         }
         pendingNotification = nil
         spotToRestore = nil
-        closeInbox()
         if let found = store.channel(id: route.channel), !found.opensPage, let guild = found.guildId {
             open(.guild(guild))
         } else {

@@ -262,11 +262,6 @@ final class InboxSessionTests {
         #expect(inboxCalls.last == .setInboxOpen(false))
 
         _ = try await opened(first)
-        first.openNotified(NotificationRoute(account: id(1), channel: id(12), guild: id(1), message: id(500)))
-        #expect(first.inbox == nil)
-        #expect(inboxCalls.last == .setInboxOpen(false))
-
-        _ = try await opened(first)
         first.apply(EventBatch([.connection(state: .closed(error: .Stopped))]))
         #expect(first.inbox == nil)
         #expect(inboxCalls.last == .setInboxOpen(false))
@@ -277,6 +272,20 @@ final class InboxSessionTests {
         second.close()
         #expect(second.inbox == nil)
         #expect(inboxCalls.last == .setInboxOpen(false))
+    }
+
+    // The official click only opens the channel (module 534765); the inbox isn't the channel's.
+    @Test
+    func aNotificationsClickLeavesTheInboxOpen() async throws {
+        let session = session()
+        let inbox = try await opened(session)
+
+        session.openNotified(NotificationRoute(account: id(1), channel: id(12), guild: id(1), message: id(500)))
+
+        #expect(session.messages?.channelId == id(12))
+        #expect(session.inbox === inbox)
+        #expect(!inboxCalls.contains(.setInboxOpen(false)))
+        session.close()
     }
 
     @Test
