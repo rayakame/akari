@@ -178,6 +178,10 @@ public final class NotificationsModel {
             }
             return nil
         }
+        // Undecided after asking: the prompt was dismissed, and the centre refuses every post.
+        guard status != .notDetermined || !asked else {
+            return nil
+        }
         guard isPosted(message, in: channel) else {
             return nil
         }

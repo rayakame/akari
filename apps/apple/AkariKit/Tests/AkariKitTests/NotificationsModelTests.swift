@@ -513,6 +513,37 @@ final class NotificationsModelTests {
         session.close()
     }
 
+    // The centre refuses every post until macOS has a decision; a refusal would log an error.
+    @Test
+    func aDismissedPromptPostsNothingAndIsNotAskedAgain() async {
+        presenter.answer.withLock { $0 = .notDetermined }
+        let model = makeModel { _ in nil }
+        model.askPermissionOnce()
+        await finished(model.asking)
+
+        await deliver([notification(500)], to: model)
+        await deliver([notification(501)], to: model)
+
+        #expect(presenter.statusAtPosts.current.isEmpty, "never handed to the centre")
+        #expect(presenter.requests.current == 1)
+        #expect(model.authorization == .notDetermined)
+    }
+
+    @Test(arguments: [NotificationAuthorization.authorized, .provisional])
+    func aDecisionAfterADismissedPromptPostsTheNextNotification(_ decided: NotificationAuthorization) async {
+        presenter.answer.withLock { $0 = .notDetermined }
+        let model = makeModel { _ in nil }
+        model.askPermissionOnce()
+        await finished(model.asking)
+        await deliver([notification(500)], to: model)
+
+        presenter.status.withLock { $0 = decided }
+        await deliver([notification(501)], to: model)
+
+        #expect(postedIds == ["501"])
+        #expect(model.authorization == decided)
+    }
+
     @Test
     func aLogOutTakesBackWhatTheSessionPosted() async throws {
         let (app, session, core) = try await restored()

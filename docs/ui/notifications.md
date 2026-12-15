@@ -130,10 +130,14 @@ else "Uploaded {name}", else the title alone. Only "none" posts nothing.
   nothing posts and one line is logged (subsystem `app.akari`, category `notifications`). Akari
   still sets the Dock's badge; whether it shows is macOS's own badge setting for Akari, which
   hasn't been checked with notifications denied.
+- A prompt dismissed without an answer leaves macOS undecided: nothing posts and nothing is
+  logged, as with desktop notifications off, and the session doesn't ask again. Allowed later in
+  System Settings, the next banner shows; one that came while undecided never does.
 - macOS's own settings for Akari (banner or alert, sounds, previews, Focus) apply on top.
 
 *Akari:* an explicit request; the client asks for provisional authorization, which delivers
-quietly to Notification Center until the user decides (module 119622).
+quietly to Notification Center until the user decides (module 119622), so it has no prompt to
+dismiss and its notifications show there meanwhile.
 
 ## Preferences
 
