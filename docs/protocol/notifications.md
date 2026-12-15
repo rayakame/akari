@@ -284,17 +284,19 @@ keeps `recentMentionFilterSettings` in its local storage, and sets it with
   later page (*Akari:* also one a page left out, which the client's list keeps);
   `guild_id` only with "Include all servers" off; `roles` and `everyone` false when "Include
   @role mentions" or "Include @everyone mentions" is off. The client's request library writes
-  the booleans as `true` and `false` (**unverified**). The answer is a list of messages, the
-  newest first. One that doesn't decode is skipped and still counts: 25 entries mean more (the
-  client's `length >= 25`). *Akari:* a later page that goes back no further ends the list, so it
-  never asks for the same rows again.
+  the booleans as `true` and `false`, as read in its code and not seen on the wire: module
+  378939 puts them in the query (lines 24 and 29), module 620632 drops the null values and hands
+  it to superagent (lines 133-141), whose module 333405 writes each with `encodeURIComponent`
+  (line 119). The answer is a list of messages, the newest first. One that doesn't decode is
+  skipped and still counts: 25 entries mean more (the client's `length >= 25`). *Akari:* a later
+  page that goes back no further ends the list, so it never asks for the same rows again.
 - **Pages:** `Account::load_mentions` asks for the first page when the list reads `NotLoaded` or
   its first page failed, and returns at once otherwise; the first page replaces the list.
   `load_more_mentions` asks for the next one while the inbox is open and `has_more` says so,
-  also after a failed one, and appends it, each message once; while closed it asks nothing,
-  since closing keeps 25 rows. A failed first page reads `Failed` and keeps the rows the list
-  showed (those a new session or a wider filter left); without rows it isn't an empty list. A
-  failed later page keeps the rows and `has_more`.
+  also after a failed one, and merges it in by ID, each message once; while closed it asks
+  nothing, since closing keeps 25 rows. A failed first page reads `Failed` and keeps the rows
+  the list showed (those a new session or a wider filter left); without rows it isn't an empty
+  list. A failed later page keeps the rows and `has_more`.
 - **The ✓:** `DELETE /users/@me/mentions/{message}` (`Account::remove_mention`). The row goes at
   once and nothing comes back on a refusal, as in the client; the call returns Discord's answer.
   Nothing is acked.
@@ -347,6 +349,7 @@ keeps `recentMentionFilterSettings` in its local storage, and sets it with
   while closed, live mentions keep it at 25 (*Akari:* the client's list grows), and a later page
   on its way when closing cut rows is dropped.
 - **A new session** reads `NotLoaded` and keeps the rows until the first page replaces them,
+  with the threads they're in that READY doesn't list (an archived one the user never joined),
   but for those of authors READY names as blocked or ignored (*Akari:* the client empties the
   list at CONNECTION_OPEN); an answer to a page asked before it is dropped.
 - **While a page loads**, the edits, reactions, deletes and ✓ heard meanwhile reach its rows, a

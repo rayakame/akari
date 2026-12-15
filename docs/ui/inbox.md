@@ -31,7 +31,9 @@ popout is open, as the pins button.*
 - A click on the button toggles the popout, and so does **⌘I** (Ctrl+I on Windows) from
   anywhere; the shortcut list calls it "Toggle inbox popout". While a modal or a layer is open,
   ⌘I does nothing: it neither opens the popout over it nor closes one under it.
-- Escape and a click outside close it; so does Jump, unless Shift is held.
+- Escape and a click outside close it; so does Jump, unless Shift is held, and so does opening
+  the New Thread form (module 747926). A notification's click leaves it open: the click only
+  opens the channel behind it (module 534765).
 - Each opening shows the list the core has and asks for the first page where the list needs
   one: on the first opening, after a new session, and after a filter change.
 
@@ -145,7 +147,8 @@ The filter button's menu has three checkable items:
   open from the list, after Jump, as in the pins popout. The cards show no reactions. The
   official cards are as interactive as the list's and show the reactions.*
 - *The next page also loads when the list's end is within 250 without a scroll, as when a short
-  list ends in view; the official client asks only as the list scrolls.*
+  list ends in view, also once the ✓ took enough cards; the official client asks only as the list
+  scrolls.*
 - *The empty state has no stars beside the @'s circle: they are Discord's illustration.*
 - *The cards a new session or a wider filter left stay until the next first page replaces them;
   the official client empties the list. Closing keeps the newest 25.*

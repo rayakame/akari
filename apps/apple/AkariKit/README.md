@@ -476,9 +476,10 @@ open popout's `PinsModel` rereads its list on `pinsChanged` (also its pinned rep
 `replyTargetsChanged`), asks for a list a new session left unloaded, and acks again on
 `pinsUnreadChanged`, asking the core for the list then too (a pin the gateway couldn't place).
 The open inbox's `InboxModel` rereads its list on `mentionsChanged`, a new session, an age gate,
-the display settings, a reply's target or a change to a row's channel, server, author or the
-user's roles there, and asks for a list left unloaded; `pendingLoad` is the load a change asked
-for, which tests wait on.
+the display settings, a reply's target, a change to a channel of a row's server (or of the DMs),
+the server or the user's roles there, and any user's change (a row's text and reply line name
+people), and asks for a list left unloaded; `pendingLoad` is the load a change asked for, which
+tests wait on.
 
 Swift cancellation doesn't reach Rust, so the loop closes the subscription when its task is
 cancelled: by `close()`, or by releasing the session without calling it.
