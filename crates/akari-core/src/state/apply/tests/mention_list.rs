@@ -2130,6 +2130,56 @@ fn a_reaction_already_counted_on_a_live_or_reloaded_mention_isnt_added_twice_by_
     assert_eq!(reactions[0].normal, 1);
 }
 
+// A row from before READY may have missed reactions while Akari was offline.
+#[test]
+fn a_row_from_an_earlier_session_doesnt_stand_for_the_page() {
+    let mut state = ready_state();
+    let mut fire = message(400_000_000_000_000_105, GENERAL);
+    fire["reactions"] = json!([{
+        "emoji": {"id": null, "name": "🔥"}, "count": 1, "me": false, "me_burst": false,
+        "burst_count": 0, "count_details": {"normal": 1, "burst": 0},
+    }]);
+    load(&mut state, MentionsLoad::First, std::slice::from_ref(&fire));
+    apply(&mut state, "READY", ready_value());
+    let ask = begin(&mut state, MentionsLoad::First).0.unwrap();
+    apply(
+        &mut state,
+        "MESSAGE_REACTION_ADD",
+        json!({
+            "user_id": MIRA.to_string(),
+            "channel_id": GENERAL.to_string(),
+            "message_id": "400000000000000105",
+            "guild_id": G1.to_string(),
+            "emoji": {"id": null, "name": "🔥"},
+            "type": 0,
+        }),
+    );
+    let mut page = fire.clone();
+    page["reactions"] = json!([
+        {"emoji": {"id": null, "name": "🔥"}, "count": 1, "me": false, "me_burst": false,
+         "burst_count": 0, "count_details": {"normal": 1, "burst": 0}},
+        {"emoji": {"id": null, "name": "👍"}, "count": 1, "me": false, "me_burst": false,
+         "burst_count": 0, "count_details": {"normal": 1, "burst": 0}},
+    ]);
+    finish(&mut state, ask, &[page], 1);
+
+    let counts: Vec<(Option<String>, u32)> = state.mentions().items[0]
+        .reactions()
+        .iter()
+        .map(|reaction| {
+            (
+                reaction.emoji.name.as_deref().map(str::to_owned),
+                reaction.normal,
+            )
+        })
+        .collect();
+    assert_eq!(
+        counts,
+        [(Some("🔥".to_owned()), 2), (Some("👍".to_owned()), 1)],
+        "the offline 👍 the page brings stays"
+    );
+}
+
 #[test]
 fn a_row_only_the_mentions_list_holds_starts_threads_and_fills_replies() {
     let mut state = ready_state();
