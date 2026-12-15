@@ -166,6 +166,74 @@ async fn an_ack_while_marking_unread_still_clears_notifications() {
     marking.await.unwrap();
 }
 
+// Module 534765 clears on every MESSAGE_ACK, the echo of the user's own Mark Unread too.
+#[tokio::test]
+async fn the_echo_of_the_users_own_mark_clears_notifications() {
+    let mut fake = FakeGateway::start().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path_regex(r"^/api/v9/channels/\d+/messages/\d+/ack$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"token": null})))
+        .mount(&server)
+        .await;
+    let account = start_with(&fake, &server);
+    let subscription = account.store().subscribe();
+    account.connect().unwrap();
+    let mut connection = fake.accept().await;
+    assert_eq!(connection.handshake(60_000).await["op"], 2);
+    let ready = ready_payload(1, &fake, |ready| {
+        ready["user_guild_settings"]["entries"][0]["channel_overrides"][1]["message_notifications"] =
+            3.into();
+    });
+    connection.send(ready).await;
+    events_until(&subscription, "Online").await;
+    account.set_window_focused(false);
+    let general = Snowflake::new(GENERAL);
+    account.view_channel(general);
+    connection.send(mention(2, NEW + 1, GENERAL)).await;
+    events_until(&subscription, &added(GENERAL, NEW + 1)).await;
+
+    account
+        .mark_unread(general, Snowflake::new(NEW + 1))
+        .await
+        .unwrap();
+    let marked = account.store().read_state(general).unwrap().acked.unwrap();
+    assert!(marked.get() < NEW + 1);
+    assert_eq!(account.store().notification_ids(general).len(), 1);
+
+    connection
+        .send(json!({
+            "op": 0,
+            "s": 3,
+            "t": "MESSAGE_ACK",
+            "d": {
+                "channel_id": GENERAL.to_string(),
+                "message_id": marked.get().to_string(),
+                "version": 2,
+                "ack_type": 0,
+                "manual": true,
+                "mention_count": 1
+            }
+        }))
+        .await;
+    connection.send(mention(4, NEW + 2, VOICE)).await;
+    let events = events_until(&subscription, &added(VOICE, NEW + 2)).await;
+
+    let cleared = format!(
+        "{:?}",
+        StoreEvent::NotificationsCleared {
+            channel_id: general
+        }
+    );
+    assert!(events.contains(&cleared), "{events:?}");
+    assert!(account.store().notification_ids(general).is_empty());
+    assert_eq!(
+        account.store().read_state(general).unwrap().acked,
+        Some(marked),
+        "the echo is left out of the store"
+    );
+}
+
 #[tokio::test]
 async fn disconnecting_as_ready_lands_still_coalesces_the_next_resume() {
     let mut fake = FakeGateway::start().await;
