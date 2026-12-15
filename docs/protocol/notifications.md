@@ -125,6 +125,11 @@ isolates (U+2068 … U+2069) as the client's `az` wraps them (module 551639):
 - a DM, a stage chat, a forum or a media channel: `Name`;
 - a new post: `Server (#forum)` (`2IGVl5`, without isolates).
 
+A channel or category Discord sent obfuscated (`OBFUSCATED`, 1 << 17, without a name) is
+named "No Access" (`/YzI63`, module 47167) in these titles, without `#`. *Akari:* it is the one
+word of the client's that the core writes into a title, in English, where the client writes the
+user's language.
+
 `Name` is the author's display name (the global name, else the username); server nicknames
 wait for a member cache. *Akari:* group recipients are named by display name (the store has no
 friend nicknames), and a nameless group whose recipients the store doesn't know gets the bare
@@ -219,10 +224,14 @@ settings, as the client does at the end (module 562518), and no event says the s
 
 *Akari:* the official client has no guard against a resume's replay. Akari doesn't want a wake
 after a short sleep to fire a stack of banners, so from the connection's loss to RESUMED it
-keeps only the newest notification per channel, and at RESUMED judges each again by the rule as
-things are then (Do Not Disturb, quiet mode, focus, mutes; a post by the post rule) and delivers
-those that pass. An ack, an opened channel or focus regained in between drops that channel's;
-a new session (READY) drops them all.
+holds what would notify, up to twenty per channel, and at RESUMED delivers at most one per
+channel: the newest held one that still passes the rule as things are then (Do Not Disturb,
+quiet mode, focus, mutes; a post by the post rule) and is past the channel's read position. The
+older ones go, and so does every one at or before the read position, so the user's own later
+message, or any read past them, ends them. In between, a delete drops that message's; an ack,
+an opened channel or focus regained drops the channel's; a new session (READY) drops them all.
+A new post's notification is held under the post, as a thread's message is under the thread, so
+new posts in one forum each get theirs; the client, with no replay of its own, shows every one.
 
 ## The app badge
 
