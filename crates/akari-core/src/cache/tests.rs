@@ -1238,6 +1238,63 @@ async fn a_restart_with_the_same_settings_writes_nothing() {
     assert_eq!(flushed, Flushed::default());
 }
 
+// The forums' "New Posts Created" choice isn't cached: the file never holds it.
+#[tokio::test]
+async fn a_restart_with_a_forums_new_posts_choice_writes_nothing() {
+    let dir = TempDir::new();
+    let thread = started(&dir).await;
+    let mut state = with_settings(entities());
+    let guild = Some(Snowflake::new(100));
+    let mut settings = (*state.settings.guilds[&guild]).clone();
+    let mut channels = (*settings.channels).clone();
+    for (channel, posts) in [(10, true), (11, false)] {
+        let channel = channels.get_mut(&Snowflake::new(channel)).unwrap();
+        channel.new_forum_threads = Some(posts);
+    }
+    settings.channels = Arc::new(channels);
+    state.settings.guilds.insert(guild, Arc::new(settings));
+    thread
+        .flush(Snapshot {
+            entities: state.clone(),
+            ..Snapshot::default()
+        })
+        .await
+        .unwrap();
+    drop(thread);
+
+    let thread = started(&dir).await;
+    let flushed = thread
+        .flush(Snapshot {
+            entities: rebuilt(&state),
+            ..Snapshot::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(flushed, Flushed::default());
+
+    let mut next = rebuilt(&state);
+    let mut settings = (*next.settings.guilds[&guild]).clone();
+    let mut channels = (*settings.channels).clone();
+    channels.get_mut(&Snowflake::new(11)).unwrap().muted = true;
+    settings.channels = Arc::new(channels);
+    next.settings.guilds.insert(guild, Arc::new(settings));
+    let flushed = thread
+        .flush(Snapshot {
+            entities: next,
+            ..Snapshot::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        flushed,
+        Flushed {
+            other: 1,
+            ..Flushed::default()
+        },
+        "a channel's mute beside it"
+    );
+}
+
 #[tokio::test]
 async fn a_changed_setting_writes_only_its_row() {
     let dir = TempDir::new();

@@ -109,32 +109,27 @@ fn diff<'w, K: Copy + Eq + Hash, T: PartialEq>(
     Ok(counts)
 }
 
-fn same_channel_settings(a: &ChannelSettings, b: &ChannelSettings) -> bool {
-    a.muted == b.muted
-        && a.mute_ends == b.mute_ends
-        && a.level == b.level
-        && a.unreads == b.unreads
-        && a.opted_in == b.opted_in
-}
-
-// Excludes `new_forum_threads`, which isn't cached (docs/protocol/cache.md).
+// The forums' "New Posts Created" choice isn't cached (docs/protocol/cache.md).
 fn same_guild_settings(a: &Arc<GuildSettings>, b: &Arc<GuildSettings>) -> bool {
-    Arc::ptr_eq(a, b)
-        || (a.muted == b.muted
-            && a.mute_ends == b.mute_ends
-            && a.level == b.level
-            && a.unreads == b.unreads
-            && a.suppress_everyone == b.suppress_everyone
-            && a.suppress_roles == b.suppress_roles
-            && a.hide_muted_channels == b.hide_muted_channels
-            && a.opt_in == b.opt_in
-            && (Arc::ptr_eq(&a.channels, &b.channels)
-                || (a.channels.len() == b.channels.len()
-                    && a.channels.iter().all(|(id, channel)| {
-                        b.channels
-                            .get(id)
-                            .is_some_and(|other| same_channel_settings(channel, other))
-                    }))))
+    if Arc::ptr_eq(a, b) {
+        return true;
+    }
+    let cached = |channel: &ChannelSettings| ChannelSettings {
+        new_forum_threads: None,
+        ..*channel
+    };
+    let same_channels = Arc::ptr_eq(&a.channels, &b.channels)
+        || (a.channels.len() == b.channels.len()
+            && a.channels.iter().all(|(id, channel)| {
+                b.channels
+                    .get(id)
+                    .is_some_and(|other| cached(channel) == cached(other))
+            }));
+    same_channels
+        && GuildSettings {
+            channels: Arc::clone(&b.channels),
+            ..(**a).clone()
+        } == **b
 }
 
 fn settings_changes(

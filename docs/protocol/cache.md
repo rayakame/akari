@@ -133,7 +133,8 @@ never touches it: it only bumps a change counter in the store.
   same content writes nothing. The first comparison is against what the file held at open.
 - **Settings** are diffed the same way: one row per guild whose settings changed, the folders
   and the notification flags only when they did. Category collapse isn't cached (the official
-  clients don't sync it; Akari keeps it in the app).
+  clients don't sync it; Akari keeps it in the app). Nor is a forum's "New Posts Created"
+  choice, and the comparison leaves it out, so a launch that brings it back writes nothing.
 - **Caps:** the newest 50 messages of the 50 most recently viewed channels. A window that
   drops out of memory keeps its rows in the file; past the 50th channel the least recently
   viewed lose theirs, and so do channels that are gone. Free pages past 256 go back to the
