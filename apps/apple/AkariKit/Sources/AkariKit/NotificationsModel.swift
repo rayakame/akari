@@ -181,13 +181,8 @@ public final class NotificationsModel {
         guard isPosted(message, in: channel) else {
             return nil
         }
-        let file = await avatarFile(author)
-        guard isPosted(message, in: channel) else {
-            file.map { try? FileManager.default.removeItem(at: $0) }
-            return nil
-        }
         var notification = notification
-        notification.avatar = file
+        notification.avatar = await avatarFile(author)
         return notification
     }
 
@@ -201,7 +196,6 @@ public final class NotificationsModel {
         do {
             try await presenter.post(notification)
         } catch {
-            notification.avatar.map { try? FileManager.default.removeItem(at: $0) }
             Self.log.error(
                 "A notification couldn't be shown: \(String(describing: error), privacy: .public)")
             return
