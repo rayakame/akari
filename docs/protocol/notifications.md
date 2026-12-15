@@ -170,9 +170,9 @@ client writes them:
   too;
 - a role as "@" and its name, a channel as `#name` (`#"name"` for threads, voice channels and
   categories, "@name" for a DM, a group DM's name bare), both in isolates; unknown ones as
-  written, in isolates too; a channel the user can't view by its name too, as the client doesn't
-  ask, and one Discord sent obfuscated (`OBFUSCATED`, 1 << 17) as "No Access" (`/YzI63`, module
-  47167);
+  written, in isolates too, but a DM whose recipient the store doesn't have as "???" (module
+  47167); a channel the user can't view by its name too, as the client doesn't ask, and one
+  Discord sent obfuscated (`OBFUSCATED`, 1 << 17) as "No Access" (`/YzI63`, module 47167);
 - a custom emoji as `:name:`; a timestamp formatted, style `f` when it has none;
 - `<id:…>` with its name only (a linked role's ID goes);
 - each spoiler, whatever is inside, as "<spoiler>" (`F+x38C` lowercased).

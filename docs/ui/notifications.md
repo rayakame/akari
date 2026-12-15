@@ -82,9 +82,13 @@ else "Uploaded {name}", else the title alone. Only "none" posts nothing.
   answers badge, banner, list and sound; Akari's notifications carry no badge number, the Dock's
   badge is set on its own). The channel open in the window doesn't notify while the window has
   focus: that is the core's rule.
-- **Focus** is the main window being key (an attached panel such as the Threads browser counts)
-  with Akari active. The core hears every change, also the first before connecting, so Identify
-  says "focused" or "unfocused" ([client-properties.md](../protocol/client-properties.md#fields)).
+- **Focus** is the main window being key with Akari active. A panel attached above it, such as
+  the Threads browser, and a sheet on it, such as a link's confirmation or a Save panel, count as
+  the window, as the client's modals are part of its page. The core hears every change, also the
+  first before connecting, so Identify says "focused" or "unfocused"
+  ([client-properties.md](../protocol/client-properties.md#fields)). *Akari:* switching the Mac
+  to another user's session unfocuses Akari until the user is back; the client's focus is only
+  its window's (module 531685).
 
 ## Twenty per channel, and taking back
 
@@ -110,11 +114,12 @@ else "Uploaded {name}", else the title alone. Only "none" posts nothing.
 - *Akari:* a voice or stage chat's notification opens the channel's server: the client opens the
   chat, which Akari doesn't have yet.
 - A click on a banner left from before Akari quit launches it, and the channel opens once the
-  last account's session is there, also before the cache is read (the click is then where the
-  restored cache or READY places the session). The client opens such a banner through its
-  `fallbackDeepLink` (modules 534765 and 119622), a link to the channel at the message;
-  *Akari:* the channel opens without the jump to the message, as for a banner of the running
-  session. A kept click goes when the login screen shows instead.
+  last account's session is there: from the restored cache when the cache has it, else at READY,
+  which fetches a thread or post Akari doesn't have first; the last place doesn't load
+  meanwhile. The client opens such a banner through its `fallbackDeepLink` (modules 534765 and
+  119622), a link to the channel at the message; *Akari:* the channel opens without the jump to
+  the message, as for a banner of the running session. A kept click goes when the login screen
+  shows instead.
 
 ## Permission
 
