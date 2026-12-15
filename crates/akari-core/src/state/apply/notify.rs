@@ -243,7 +243,7 @@ impl State {
             || concern.ignored_author
             || (self.focused && self.open.contains(&judged))
             || message.kind == MessageType::Changelog
-            || (!message.kind.is_user_message() && !self.has_system_text(channel, message));
+            || (!message.kind.is_user_message() && !self.has_system_text(message));
         if held_back {
             return false;
         }
@@ -281,8 +281,8 @@ impl State {
     }
 
     // Module 411238 throws and posts nothing when SystemMessageUtils.stringify (module 779014)
-    // has no text for a system message.
-    fn has_system_text(&self, channel: &Channel, message: &model::Message) -> bool {
+    // has no text; incident alerts and AutoMod's need only the guild, which a stored one has.
+    fn has_system_text(&self, message: &model::Message) -> bool {
         match message.kind {
             MessageType::RecipientAdd | MessageType::RecipientRemove => {
                 !message.mentions.is_empty()
@@ -297,20 +297,6 @@ impl State {
                 .as_ref()
                 .and_then(|purchase| purchase.guild_product_purchase.as_ref())
                 .is_some(),
-            MessageType::GuildIncidentAlertModeEnabled
-            | MessageType::GuildIncidentAlertModeDisabled => channel
-                .guild_id
-                .is_some_and(|guild| self.entities.guilds.contains_key(&guild)),
-            MessageType::AutoModerationAction
-                if message
-                    .embeds
-                    .iter()
-                    .any(|embed| embed.kind.as_deref() == Some("auto_moderation_notification")) =>
-            {
-                channel
-                    .guild_id
-                    .is_some_and(|guild| self.entities.guilds.contains_key(&guild))
-            }
             _ => true,
         }
     }

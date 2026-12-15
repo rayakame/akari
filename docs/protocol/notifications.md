@@ -54,6 +54,7 @@ the first "no" ends it:
 | The channel open in the window while the window has focus ([below](#window-focus)) | `$` |
 | A CHANGELOG message (type 47): the official client notifies only its latest changelog, which Akari doesn't know | module 534765 |
 | A message request or a spam DM, one-to-one or a group (module 380335 checks every private channel); a group's "recipient removed" line | `$` |
+| A system message the client has no line for (module 779014): a call the user is in, a recipient added or removed without the user it names, a purchase without its product | module 411238 throws and posts nothing |
 
 What passes then notifies:
 
