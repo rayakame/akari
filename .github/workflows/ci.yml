@@ -345,9 +345,14 @@ jobs:
       - name: Icon files match the master
         if: ${{ !cancelled() }}
         run: |
-          swift apps/macos/make-icons.swift
-          git status --porcelain -- apps/macos/Akari
-          test -z "$(git status --porcelain -- apps/macos/Akari)"
+          # The files it lists as written would read like a mismatch in a failed job's log.
+          swift apps/macos/make-icons.swift > /dev/null
+          changed=$(git status --porcelain -- apps/macos/Akari | cut -c4- | paste -sd ' ' -)
+          if [ -n "$changed" ]; then
+            echo "::error::Icon files differ from assets/app-icon.svg; run swift apps/macos/make-icons.swift and commit them: $changed"
+            exit 1
+          fi
+          echo "Icon files match assets/app-icon.svg."
 
   fuzz:
     name: fuzz akari-markdown
