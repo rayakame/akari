@@ -123,8 +123,7 @@ impl Concern {
                 own: Some(level), ..
             } => level == NotificationLevel::AllMessages,
             Place::Thread { own: None, .. } => {
-                !self.orphan
-                    && !self.muted.parent
+                !self.muted.parent
                     && !self.muted.grandparent
                     && self.level == NotificationLevel::AllMessages
             }

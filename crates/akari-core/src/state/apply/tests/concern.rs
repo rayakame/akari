@@ -587,4 +587,10 @@ fn every_message_in_a_thread_follows_its_own_level_and_its_parents_mutes() {
         }),
         "inheriting stops under a muted category"
     );
+    assert!(
+        !counts(|ready| {
+            ready["guilds"][0]["threads"][0]["parent_id"] = "300000000000000099".into();
+        }),
+        "a thread without its channel in the store: no permissions, so nothing counts"
+    );
 }
