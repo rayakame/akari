@@ -254,6 +254,31 @@ final class ReadingSignalsTests {
         NSApp.sendEvent(try rightClick(in: window))
         #expect(session.reading.isEmpty)
     }
+
+    // A link's confirmation, a Save panel or an alert leaves the window focused and read.
+    @Test
+    func aSheetCountsAsTheWindowAndItsEndKeepsReading() throws {
+        window.orderFrontRegardless()
+        let sheet = TestWindow.make(size: NSSize(width: 200, height: 120))
+        window.beginSheet(sheet)
+        defer {
+            window.endSheet(sheet)
+            sheet.close()
+        }
+        #expect(sheet.parent == nil && sheet.sheetParent === window)
+        #expect(sheet.isFamily(of: window))
+        let signals = signals()
+        _ = signals
+        let channel = try #require(session.messages?.channelId)
+
+        // A sheet's end resigns it while no window is key; the window takes the key in the same turn.
+        key = false
+        center.post(name: NSWindow.didResignKeyNotification, object: sheet)
+        key = true
+        center.post(name: NSWindow.didBecomeKeyNotification, object: window)
+
+        #expect(session.reading == [channel])
+    }
 }
 
 // The Threads browser is a panel attached above the session's window, key while it shows: the
@@ -322,51 +347,6 @@ struct ReadingBesideTheBrowserTests {
         #expect(tests.session.reading.isEmpty, "not before a click or a key")
 
         signals.handle(try tests.rightClick(in: panel))
-
-        #expect(tests.session.reading == [channel])
-    }
-
-    final class SheetWindow: OutOfSightWindow {
-        weak var owner: NSWindow?
-        override var sheetParent: NSWindow? { owner }
-    }
-
-    @Test
-    func sheetsAndAttachedPanelTransitionsKeepFocusAndReading() throws {
-        let tests = ReadingSignalsTests()
-        let (window, shield, panel) = windows()
-        let sheet = TestWindow.hide(
-            SheetWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 100, height: 80), styleMask: [.borderless],
-                backing: .buffered, defer: false))
-        sheet.owner = window
-        defer {
-            sheet.close()
-            panel.close()
-            shield.close()
-            window.close()
-        }
-
-        #expect(sheet.isFamily(of: window))
-
-        let center = NotificationCenter()
-        final class KeyState {
-            var key = true
-        }
-        let state = KeyState()
-        let signals = ReadingSignals(
-            session: tests.session, window: window, center: center, workspace: NotificationCenter(),
-            isActive: { true }, isKey: { _ in state.key }, isVisible: { _ in true })
-        _ = signals
-        let channel = try #require(tests.session.messages?.channelId)
-        #expect(tests.session.reading == [channel])
-
-        // AppKit resigns the outgoing window while NSApp.keyWindow is transiently nil before making
-        // the attached panel key in the same turn.
-        state.key = false
-        center.post(name: NSWindow.didResignKeyNotification, object: window)
-        state.key = true
-        center.post(name: NSWindow.didBecomeKeyNotification, object: panel)
 
         #expect(tests.session.reading == [channel])
     }

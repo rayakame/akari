@@ -4,7 +4,7 @@ import SwiftUI
 
 // What the session's reading needs from AppKit: the app active, the window key and on screen,
 // and the user's clicks and key presses in that window. The Threads browser's panel, attached
-// above it and key while it shows, counts as the window.
+// above it and key while it shows, and a sheet on it count as the window.
 final class ReadingSignals: NSObject {
     // Scrolling isn't an interaction: the official client doesn't ack on it (D88).
     static let mask: NSEvent.EventTypeMask = [
@@ -20,7 +20,7 @@ final class ReadingSignals: NSObject {
     private let monitors: Bool
     // False while fast user switching shows another user's session.
     private var sessionActive = true
-    // Set on `didResignKey` while active and visible until the incoming key window settles.
+    // A sheet ends by resigning while no window is key; the window takes the key in the same turn.
     private var resigningKey = false
     nonisolated(unsafe) private var monitor: Any?
 

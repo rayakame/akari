@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 extension NSWindow {
-    /// This window or one attached above it, as the browser's panel is to the session's.
+    /// This window or one attached above it, as the browser's panel or a sheet is to the session's.
     func isFamily(of window: NSWindow) -> Bool {
         var current: NSWindow? = self
         while let next = current {
@@ -19,13 +19,10 @@ extension NSWindow {
         NSApp.keyWindow?.isFamily(of: self) ?? isKeyWindow
     }
 
-    func keyPanelAbove(excluding: NSWindow? = nil) -> NSWindow? {
+    var keyPanelAbove: NSWindow? {
         (NSWindow.windowNumbers(options: []) ?? []).lazy
             .compactMap { NSApp.window(withWindowNumber: $0.intValue) }
-            .first {
-                $0 !== self && $0 !== excluding && $0 is ContainerPanel && $0.canBecomeKey
-                    && $0.isVisible && $0.isFamily(of: self)
-            }
+            .first { $0 !== self && $0 is ContainerPanel && $0.canBecomeKey && $0.isVisible && $0.isFamily(of: self) }
     }
 }
 
@@ -416,12 +413,6 @@ final class ChildWindows {
             center.removeObserver(observer)
         }
         observers = []
-        let restore = (refocus && hadKey) ? parent.flatMap { $0.isVisible && !$0.isMiniaturized ? $0 : nil } : nil
-        let above = restore?.keyPanelAbove(excluding: panel)
-        // Hand the key over before detaching `panel`, so the window's family never drops it in between.
-        if let restore {
-            focus.makeKey(above ?? restore)
-        }
         if let panel {
             panel.parent?.removeChildWindow(panel)
             panel.orderOut(nil)
@@ -435,10 +426,16 @@ final class ChildWindows {
         panel = nil
         shield = nil
         host = nil
-        if let restore, above == nil,
-            !restoresFocus || (restore.firstResponder as? NSView)?.window !== restore
-        {
-            self.refocus()
+        guard refocus, hadKey, let parent, parent.isVisible, !parent.isMiniaturized else {
+            return
+        }
+        if let above = parent.keyPanelAbove {
+            focus.makeKey(above)
+        } else {
+            focus.makeKey(parent)
+            if !restoresFocus || (parent.firstResponder as? NSView)?.window !== parent {
+                self.refocus()
+            }
         }
     }
 }
