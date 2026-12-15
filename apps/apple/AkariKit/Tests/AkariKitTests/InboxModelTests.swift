@@ -467,6 +467,25 @@ final class InboxModelTests {
         inbox.close()
     }
 
+    // The FFI writes the names a reply line's text mentions as it reads the line.
+    @Test
+    func aRenamedPersonRenamesThemInARowsReplyLine() async throws {
+        store.update { state in
+            state.mentions = mentioned([reply(104, to: 1, in: 11, by: self.ray)])
+            state.answer(preview(content: "ask @Sam"), message: 1, in: 11)
+        }
+        let inbox = await opened()
+
+        store.update { state in
+            state.users[id(3)] = user(3, name: "Samuel")
+            state.answer(preview(content: "ask @Samuel"), message: 1, in: 11)
+        }
+        inbox.apply(EventBatch([.userUpdated(userId: id(3))]))
+
+        #expect(inbox.rows.first?.row.reply?.target == preview(content: "ask @Samuel"))
+        inbox.close()
+    }
+
     @Test
     func aRenamedChannelOrServerRenamesItsHeader() async throws {
         store.update { $0.mentions = self.mentions([103]) }
