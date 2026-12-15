@@ -183,6 +183,81 @@ final class InboxModelTests {
         inbox.close()
     }
 
+    // The core's batch can bring the page before its call returns, and a click then would ask nothing.
+    @Test
+    func theButtonShowsOnlyOnceTheNextPagesCallReturned() async throws {
+        store.update { $0.mentions = self.mentions([125, 124], more: true) }
+        let inbox = await opened()
+        account.holdMentionLoads.withLock { $0 = true }
+        let paging = Task { await inbox.loadMore() }
+        try await eventually { self.count(.loadMoreMentions) == 1 }
+
+        store.update { $0.mentions = self.mentions([125, 124, 123], more: true) }
+        inbox.apply(EventBatch([.mentionsChanged]))
+        #expect(shown(inbox) == [125, 124, 123])
+        #expect(inbox.loadingMore && !inbox.offersMore)
+        account.mentionLoadReplies.send(())
+        await paging.value
+        #expect(!inbox.loadingMore && inbox.offersMore)
+
+        account.holdMentionLoads.withLock { $0 = false }
+        account.mentionsAfterMore.withLock { $0 = self.mentions([125, 124, 123, 122]) }
+        await inbox.loadMore()
+
+        #expect(count(.loadMoreMentions) == 2)
+        #expect(shown(inbox) == [125, 124, 123, 122])
+        inbox.close()
+    }
+
+    // An earlier session's cards: their first page is on its way from the start, until its call returned.
+    @Test
+    func cardsWaitingForTheirFirstPageShowTheSpinnerUntilItsCallReturned() async throws {
+        store.update { $0.mentions = self.mentions([103], more: true, state: .notLoaded) }
+        account.holdMentionLoads.withLock { $0 = true }
+        let inbox = model()
+        #expect(inbox.loadingMore && !inbox.offersMore)
+
+        let opening = Task { await inbox.open() }
+        try await eventually { self.count(.loadMentions) == 1 }
+        store.update { $0.mentions = self.mentions([104, 103], more: true) }
+        inbox.apply(EventBatch([.mentionsChanged]))
+        #expect(shown(inbox) == [104, 103])
+        #expect(inbox.loadingMore && !inbox.offersMore)
+        account.mentionLoadReplies.send(())
+        await opening.value
+
+        #expect(!inbox.loadingMore && inbox.offersMore)
+        inbox.close()
+    }
+
+    // Every card ✓'d: Try Again asks for the next page, which it can't while the failed one's call is out.
+    @Test
+    func aFailedLaterPageWithoutCardsOffersTryAgainOnlyOnceItsCallReturned() async throws {
+        store.update { $0.mentions = self.mentions([], more: true) }
+        let inbox = await opened()
+        #expect(inbox.phase == .list && inbox.offersMore)
+        account.holdMentionLoads.withLock { $0 = true }
+        account.mentionLoadError.withLock { $0 = .Network(kind: .connect) }
+        let paging = Task { await inbox.loadMore() }
+        try await eventually { self.count(.loadMoreMentions) == 1 }
+
+        store.update { $0.mentions.state = .failed }
+        inbox.apply(EventBatch([.mentionsChanged]))
+        #expect(inbox.phase == .loading)
+        account.mentionLoadReplies.send(())
+        await paging.value
+        #expect(inbox.phase == .failed)
+
+        account.holdMentionLoads.withLock { $0 = false }
+        account.mentionLoadError.withLock { $0 = nil }
+        account.mentionsAfterMore.withLock { $0 = self.mentions([123]) }
+        await inbox.retry()
+
+        #expect(count(.loadMoreMentions) == 2)
+        #expect(shown(inbox) == [123])
+        inbox.close()
+    }
+
     // The view can report the end before the popout's opening reached the core.
     @Test
     func pagingBeforeOpeningAsksNothing() async throws {
@@ -360,6 +435,25 @@ final class InboxModelTests {
 
         #expect(count(.loadMentions) == 2)
         #expect(shown(inbox) == [126])
+        inbox.close()
+    }
+
+    // A batch during the call kept the spinner for it.
+    @Test
+    func aCancelledLaterPageLeavesNoSpinner() async throws {
+        store.update { $0.mentions = self.mentions([125, 124], more: true) }
+        let inbox = await opened()
+        account.holdMentionLoads.withLock { $0 = true }
+        let paging = Task { await inbox.loadMore() }
+        try await eventually { self.count(.loadMoreMentions) == 1 }
+        store.update { $0.mentions = self.mentions([125, 124, 123], more: true) }
+        inbox.apply(EventBatch([.mentionsChanged]))
+
+        paging.cancel()
+        account.mentionLoadReplies.send(())
+        await paging.value
+
+        #expect(!inbox.loadingMore && inbox.offersMore)
         inbox.close()
     }
 

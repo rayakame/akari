@@ -104,7 +104,8 @@ public final class InboxModel {
     public private(set) var phase = Phase.loading
     /// Discord has mentions after `rows`.
     public private(set) var hasMore = false
-    /// A later page is on its way: the spinner under the rows.
+    /// A page is on its way under the rows, until the call that asked for it returned: the spinner
+    /// under them.
     public private(set) var loadingMore = false
     public private(set) var filter: InboxFilter
     /// "Include all servers" is in the filter menu only while a server is open.
@@ -240,20 +241,22 @@ public final class InboxModel {
         loadingMore = true
         asking = true
         defer {
-            asking = false
             if askAgain, !retired {
                 askAgain = false
                 loadLater()
             }
         }
         try? await account.loadMoreMentions()
-        guard !retired, !Task.isCancelled else {
+        asking = false
+        guard !retired else {
             return
         }
         reread()
+        guard !Task.isCancelled else {
+            return
+        }
         endSpent = rows.map(\.id) == shown
-        if askAgain, !retired, !Task.isCancelled {
-            asking = false
+        if askAgain {
             await load()
         }
     }
@@ -366,9 +369,7 @@ public final class InboxModel {
             askAgain = true
             return
         }
-        asking = true
         defer {
-            asking = false
             if askAgain, !retired {
                 askAgain = false
                 loadLater()
@@ -378,13 +379,18 @@ public final class InboxModel {
             askAgain = false
             // Until the core's word comes, other batches would read the list not loaded.
             state = .loading
+            asking = true
             try? await account.loadMentions()
-            guard !retired, !Task.isCancelled else {
+            asking = false
+            guard !retired else {
                 return
             }
             reread()
+            guard !Task.isCancelled else {
+                return
+            }
             endSpent = false
-        } while askAgain && !retired && !Task.isCancelled
+        } while askAgain
     }
 
     private func reread() {
@@ -427,17 +433,17 @@ public final class InboxModel {
         if page.hasMore != hasMore {
             hasMore = page.hasMore
         }
-        let loadingMore = page.state == .loading && !rows.isEmpty
-        if loadingMore != self.loadingMore {
-            self.loadingMore = loadingMore
-        }
         let offersRetry = page.state == .failed && !rows.isEmpty && !page.hasMore
         if offersRetry != self.offersRetry {
             self.offersRetry = offersRetry
         }
+        // A page can come before the call that asked for it returns, and a list not loaded is asked
+        // for at once: a click meanwhile would ask nothing.
         let phase: Phase =
             if !rows.isEmpty || (page.hasMore && page.state == .loaded) {
                 .list
+            } else if asking {
+                .loading
             } else {
                 switch page.state {
                 case .loaded: .empty
@@ -447,6 +453,10 @@ public final class InboxModel {
             }
         if phase != self.phase {
             self.phase = phase
+        }
+        let loadingMore = phase == .list && (asking || page.state == .loading || page.state == .notLoaded)
+        if loadingMore != self.loadingMore {
+            self.loadingMore = loadingMore
         }
     }
 
