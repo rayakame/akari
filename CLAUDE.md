@@ -153,7 +153,7 @@ timeline, the reading signal (what tells the core which channel the user reads, 
 main window has focus), notifications on the system's centre behind a presenter protocol (each one
 the core keeps posted once, in its order, with the official client's words for the body and the
 author's round avatar, taken back when the core drops it or the account ends, none while desktop
-notifications are off or permission is denied, permission asked once a session is first online),
+notifications are off, permission is denied or its prompt was dismissed, permission asked once a session is first online),
 the Dock's badge behind a tile protocol (the number, else a dot), a notification's click (the
 window forward and the channel opened, also for a click that launched Akari), and the
 image tier (`ImageCache`: the core's files decoded at the box's pixels off the main actor in
