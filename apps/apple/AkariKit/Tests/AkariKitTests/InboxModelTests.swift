@@ -258,6 +258,51 @@ final class InboxModelTests {
         inbox.close()
     }
 
+    // Opening over a loaded list asks the core for nothing, but the call is out a moment while Load
+    // more shows; its click or the list's end then is asked for once the call returned, as nothing
+    // changed for the view to report again.
+    @Test(arguments: [false, true])
+    func theNextPageAskedForWhileTheFirstPagesCallIsOutIsAskedOnceItReturned(click: Bool) async throws {
+        store.update { $0.mentions = self.mentions([125, 124], more: true) }
+        let inbox = await opened()
+        account.holdUnaskedMentionLoads.withLock { $0 = true }
+        let opening = Task { await inbox.open() }
+        try await eventually { self.count(.loadMentions) == 2 }
+        #expect(inbox.offersMore)
+
+        if click {
+            await inbox.loadMore()
+        } else {
+            await inbox.reachedEnd()
+        }
+        #expect(count(.loadMoreMentions) == 0)
+        account.mentionLoadReplies.send(())
+        await opening.value
+
+        #expect(count(.loadMoreMentions) == 1)
+        inbox.close()
+    }
+
+    // Cards that changed meanwhile are the view's to measure again.
+    @Test
+    func theListsEndReportedBeforeTheCardsChangedAsksNothingOnceTheCallReturned() async throws {
+        store.update { $0.mentions = self.mentions([125, 124], more: true) }
+        let inbox = await opened()
+        account.holdUnaskedMentionLoads.withLock { $0 = true }
+        let opening = Task { await inbox.open() }
+        try await eventually { self.count(.loadMentions) == 2 }
+        await inbox.reachedEnd()
+
+        store.update { $0.mentions = self.mentions([126, 125, 124], more: true) }
+        inbox.apply(EventBatch([.mentionsChanged]))
+        account.mentionLoadReplies.send(())
+        await opening.value
+
+        #expect(shown(inbox) == [126, 125, 124])
+        #expect(count(.loadMoreMentions) == 0)
+        inbox.close()
+    }
+
     // The view can report the end before the popout's opening reached the core.
     @Test
     func pagingBeforeOpeningAsksNothing() async throws {

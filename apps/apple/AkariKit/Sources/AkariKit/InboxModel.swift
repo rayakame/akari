@@ -137,6 +137,8 @@ public final class InboxModel {
     @ObservationIgnored private var retired = false
     // The view reports the end on every update: after a page that moved no row, only the button asks.
     @ObservationIgnored private var endSpent = false
+    // The next page, asked for while the first page's call was out under the button.
+    @ObservationIgnored private var moreWaiting = false
     // The load a filter, a server or a batch asked for last; tests wait on it.
     @ObservationIgnored private(set) var pendingLoad: Task<Void, Never>?
 
@@ -225,7 +227,7 @@ public final class InboxModel {
 
     /// The list's end came near: the next page, while Discord has more and the last page came.
     public func reachedEnd() async {
-        guard !retired, state == .loaded, !endSpent else {
+        guard !retired, state == .loaded || asking && offersMore, !endSpent else {
             return
         }
         await loadMore()
@@ -233,7 +235,15 @@ public final class InboxModel {
 
     /// "Load more messages"; nothing before `open()`, as the core takes no later page while closed.
     public func loadMore() async {
-        guard opened, !retired, hasMore, state != .loading, !asking else {
+        guard opened, !retired, hasMore else {
+            return
+        }
+        // The first page's call over a loaded list returns at once, but the button shows meanwhile.
+        if asking, offersMore {
+            moreWaiting = true
+            return
+        }
+        guard state != .loading, !asking else {
             return
         }
         let shown = rows.map(\.id)
@@ -369,6 +379,7 @@ public final class InboxModel {
             askAgain = true
             return
         }
+        let shown = rows.map(\.id)
         defer {
             if askAgain, !retired {
                 askAgain = false
@@ -391,6 +402,13 @@ public final class InboxModel {
             }
             endSpent = false
         } while askAgain
+        // With the cards as they were, nothing changes for the view to report its end again.
+        if moreWaiting {
+            moreWaiting = false
+            if rows.map(\.id) == shown {
+                await loadMore()
+            }
+        }
     }
 
     private func reread() {

@@ -843,6 +843,9 @@ final class FakeAccount: Account, @unchecked Sendable {
     let mentionLoadError = Locked<RequestError?>(nil)
     // While set, each mentions load waits for a reply before its answer.
     let holdMentionLoads = Locked(false)
+    // While set, a load that asks nothing waits for a reply too, as the core's answer still crosses
+    // Akari's runtime.
+    let holdUnaskedMentionLoads = Locked(false)
     let mentionLoadReplies = AsyncQueue<Void>()
     // The ✓'s answer from Discord, after the row went.
     let mentionRemovalError = Locked<RequestError?>(nil)
@@ -906,6 +909,9 @@ final class FakeAccount: Account, @unchecked Sendable {
             }
         }
         guard let before else {
+            if holdUnaskedMentionLoads.current {
+                _ = await mentionLoadReplies.next()
+            }
             return
         }
         let ticket = mentionTicket.withLock {
