@@ -86,8 +86,6 @@ struct Slot {
     docked: u32,
     // A thread its guild's channel list shows.
     listed: bool,
-    // The user may view the channel (always true for private channels).
-    visible: bool,
     // A joined, open thread's inactivity window end, and its own timed mute's end.
     window_end: Option<Timestamp>,
     mute_end: Option<Timestamp>,
@@ -141,10 +139,6 @@ impl Dirty {
 
     pub(crate) fn is_empty(&self) -> bool {
         !self.all && self.channels.is_empty() && self.guilds.is_empty()
-    }
-
-    pub(crate) fn touches(&self, channel: ChannelId, guild: Option<GuildId>) -> bool {
-        self.all || self.channels.contains(&channel) || self.guilds.contains(&guild)
     }
 }
 
@@ -213,10 +207,6 @@ impl Badges {
 
     pub(crate) fn listed(&self, channel: ChannelId) -> bool {
         self.channels.get(&channel).is_some_and(|slot| slot.listed)
-    }
-
-    pub(crate) fn visible(&self, channel: ChannelId) -> Option<bool> {
-        self.channels.get(&channel).map(|slot| slot.visible)
     }
 
     pub(crate) fn next_window_end(&self, after: Timestamp) -> Option<Timestamp> {
@@ -540,14 +530,10 @@ fn compute(
             },
             docked: 0,
             listed: false,
-            visible: true,
             window_end: None,
             mute_end: None,
         });
     };
-    let visible = entities
-        .permissions(channel.id, now_millis)
-        .is_some_and(|permissions| permissions.contains(Permissions::VIEW_CHANNEL));
     let hidden = Slot {
         badge: Badge::default(),
         read_state,
@@ -556,10 +542,12 @@ fn compute(
         mentions: 0,
         docked: 0,
         listed: false,
-        visible,
         window_end: None,
         mute_end: None,
     };
+    let visible = entities
+        .permissions(channel.id, now_millis)
+        .is_some_and(|permissions| permissions.contains(Permissions::VIEW_CHANNEL));
     // The official client tracks no unreads in Server Guide resource channels, in any server.
     if !visible || channel.is_guild_resource() {
         return Some(hidden);
@@ -618,7 +606,6 @@ fn compute(
             0
         },
         listed,
-        visible: true,
         window_end: channel
             .thread
             .as_deref()

@@ -159,25 +159,11 @@ impl Concern {
 
 impl State {
     pub(super) fn channel_visible(&self, channel: &Channel, now_millis: i64) -> bool {
-        let Some(guild) = channel.guild_id else {
-            return true;
-        };
-        let timeout_sensitive = channel.kind == ChannelType::PrivateThread
-            && !channel.thread.as_deref().is_some_and(|info| info.joined())
-            && self
+        channel.guild_id.is_none()
+            || self
                 .entities
-                .members
-                .get(&guild)
-                .is_some_and(|member| member.communication_disabled_until.is_some());
-        if !timeout_sensitive
-            && !self.dirty.touches(channel.id, Some(guild))
-            && let Some(visible) = self.badges.visible(channel.id)
-        {
-            return visible;
-        }
-        self.entities
-            .permissions(channel.id, now_millis)
-            .is_some_and(|permissions| permissions.contains(Permissions::VIEW_CHANNEL))
+                .permissions(channel.id, now_millis)
+                .is_some_and(|permissions| permissions.contains(Permissions::VIEW_CHANNEL))
     }
 
     // `None` without the current user, whom a message would concern.
