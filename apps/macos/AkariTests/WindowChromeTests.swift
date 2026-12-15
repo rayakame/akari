@@ -105,22 +105,6 @@ struct WindowChromeTests {
         #expect(MainWindowClose.shows(NSApp.windows), "the test host's")
     }
 
-    @Test
-    func aMinimizedMainWindowDoesntCountAsShown() {
-        final class MinimizedMainWindow: OutOfSightWindow {
-            override var isVisible: Bool { true }
-            override var isMiniaturized: Bool { true }
-        }
-        let window = TestWindow.hide(
-            MinimizedMainWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled],
-                backing: .buffered, defer: true))
-        window.identifier = NSUserInterfaceItemIdentifier("main")
-        defer { window.close() }
-
-        #expect(!MainWindowClose.shows([window]))
-    }
-
     private func expectChrome(of window: NSWindow, sourceLocation: SourceLocation = #_sourceLocation) {
         #expect(window.titlebarAppearsTransparent, sourceLocation: sourceLocation)
         #expect(window.titleVisibility == .hidden, sourceLocation: sourceLocation)

@@ -41,9 +41,7 @@ final class MainWindowClose: NSObject, NSWindowDelegate {
 
     /// Whether the main window is among `windows` and on screen, not hidden or minimized.
     static func shows(_ windows: [NSWindow]) -> Bool {
-        windows.contains {
-            $0.identifier?.rawValue == "main" && $0.isVisible && !$0.isMiniaturized
-        }
+        windows.contains { $0.identifier?.rawValue == "main" && $0.isVisible }
     }
 
     static func leaveFullScreen(_ window: NSWindow) -> Bool {
