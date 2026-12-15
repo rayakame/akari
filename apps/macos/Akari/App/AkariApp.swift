@@ -38,7 +38,8 @@ private struct WindowOpener: View {
     var body: some View {
         Color.clear.onAppear {
             attach {
-                AppDelegate.bringMainWindowForward { openWindow(id: "main") }
+                openWindow(id: "main")
+                NSApp.activate()
             }
         }
     }
