@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 use super::events::StoreEvent;
+use super::read_states::ReadStates;
 use super::types::{Message, User};
 use crate::model::{self, ChannelId, GuildId, MessageId};
 
@@ -157,10 +158,22 @@ impl Notifications {
             .unwrap_or_default()
     }
 
-    // A new session notifies nothing it missed.
-    pub(crate) fn new_session(&mut self) {
+    // A new session notifies nothing it missed, and takes back what was read meanwhile.
+    pub(crate) fn new_session(&mut self, read_states: &ReadStates, events: &mut Vec<StoreEvent>) {
         self.replay = None;
         self.posts.clear();
+        self.channels.retain(|channel, kept| {
+            let read = read_states
+                .get(*channel)
+                .and_then(|state| state.acked)
+                .is_some_and(|acked| kept.iter().all(|record| record.message_id <= acked));
+            if read {
+                events.push(StoreEvent::NotificationsCleared {
+                    channel_id: *channel,
+                });
+            }
+            !read
+        });
     }
 
     pub(crate) fn deliver(

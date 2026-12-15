@@ -89,10 +89,10 @@ messages notify by the official client's rule (@silent, mutes over mentions, Do 
 quiet mode, the open channels while the window has focus, joined threads by their own level,
 voice chats only on a mention, message requests and spam DMs never) and keeps up to twenty
 records per channel with the client's title and body rule, cleared when the channel is opened,
-acked anywhere or focused again, a resume's replay notifying once per channel after RESUMED and
-new forum and media posts named by their first message; and computes the app badge (Discord's
-Dock number: the rail's mentions but those of low importance, the DMs' unread messages and
-friend requests, else a dot);
+acked anywhere, found read past them by a new session or focused again, a resume's replay
+notifying once per channel after RESUMED and new forum and media posts named by their first
+message; and computes the app badge (Discord's Dock number: the rail's mentions but those of low
+importance, the DMs' unread messages and friend requests, else a dot);
 `akari_core::media` gets images: keys by Discord's
 IDs, the size and form each box asks for (never fewer pixels than it covers on screen), downloads
 without the token on a client of their own (eight at a time, newest first, one per image however

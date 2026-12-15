@@ -722,7 +722,8 @@ impl State {
         self.place_waiting_threads(events);
         // A guild READY doesn't list won't come in this session.
         self.unplaced_threads.clear();
-        self.notifications.new_session();
+        self.notifications
+            .new_session(&self.entities.read_states, events);
         self.refresh_badges(self.now_millis(), events);
         self.forget_gone_scans();
         old

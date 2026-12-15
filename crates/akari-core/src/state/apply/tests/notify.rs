@@ -75,6 +75,16 @@ pub(super) fn chat(n: u64, channel: u64) -> Value {
     message
 }
 
+// READY's read state for the channel, at `message`.
+pub(super) fn read_to(ready: &mut Value, channel: u64, message: u64) {
+    let entries = ready["read_state"]["entries"].as_array_mut().unwrap();
+    let id = channel.to_string();
+    match entries.iter_mut().find(|entry| entry["id"] == id.as_str()) {
+        Some(entry) => entry["last_message_id"] = message.to_string().into(),
+        None => entries.push(json!({"id": id, "last_message_id": message.to_string()})),
+    }
+}
+
 pub(super) fn kept(state: &State, channel: u64) -> Vec<u64> {
     state
         .notification_ids(Snowflake::new(channel))

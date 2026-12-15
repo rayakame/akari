@@ -1,4 +1,4 @@
-use super::notify::{NEW, added, chat, cleared, kept, mention, notified, notifying};
+use super::notify::{NEW, added, chat, cleared, kept, mention, notified, notifying, read_to};
 use super::*;
 
 fn open(state: &mut State, channels: &[u64]) -> Vec<String> {
@@ -16,6 +16,17 @@ fn focus(state: &mut State, focused: bool) -> Vec<String> {
 
 fn create(state: &mut State, message: Value) -> Vec<String> {
     notified(state, "MESSAGE_CREATE", message)
+}
+
+// A new session whose read states have the channels read up to the messages given.
+fn new_session(state: &mut State, read: &[(u64, u64)]) -> Vec<String> {
+    let mut ready = ready_value();
+    for &(channel, message) in read {
+        read_to(&mut ready, channel, message);
+    }
+    let mut events = notified(state, "READY", ready);
+    events.sort();
+    events
 }
 
 #[test]
@@ -107,6 +118,46 @@ fn focus_regained_with_the_channel_open_clears_it() {
     create(&mut state, starter);
     assert!(focus(&mut state, true).is_empty(), "focused already");
     assert_eq!(kept(&state, THREAD), [NEW + 2]);
+}
+
+#[test]
+fn a_new_session_clears_the_channels_read_past_their_notifications_meanwhile() {
+    let mut state = notifying(|_| {});
+    create(&mut state, mention(1, GENERAL));
+    create(&mut state, mention(2, GENERAL));
+    create(&mut state, mention(1, DM));
+
+    let events = new_session(&mut state, &[(GENERAL, NEW + 2), (DM, NEW + 5)]);
+
+    assert_eq!(events, [cleared(GENERAL), cleared(DM)]);
+    assert!(kept(&state, GENERAL).is_empty(), "read up to its newest");
+    assert!(kept(&state, DM).is_empty(), "read past it");
+    assert!(
+        state
+            .notification(Snowflake::new(GENERAL), Snowflake::new(NEW + 2))
+            .is_none()
+    );
+}
+
+#[test]
+fn a_new_session_keeps_the_channels_not_read_past_every_notification() {
+    let mut state = notifying(|_| {});
+    create(&mut state, mention(1, DM));
+    create(&mut state, mention(3, DM));
+    create(&mut state, chat(1, THREAD));
+    create(&mut state, mention(1, VOICE));
+
+    let events = new_session(&mut state, &[(DM, NEW + 2)]);
+
+    assert!(events.is_empty(), "{events:?}");
+    // The event clears a whole channel, so one read partly keeps all of its.
+    assert_eq!(kept(&state, DM), [NEW + 1, NEW + 3], "read partly");
+    assert_eq!(kept(&state, THREAD), [NEW + 1], "not read further");
+    assert_eq!(kept(&state, VOICE), [NEW + 1], "no read state");
+
+    let mut nothing_kept = notifying(|_| {});
+    let events = new_session(&mut nothing_kept, &[(GENERAL, NEW + 9), (DM, NEW + 9)]);
+    assert!(events.is_empty(), "nothing was kept: {events:?}");
 }
 
 #[test]

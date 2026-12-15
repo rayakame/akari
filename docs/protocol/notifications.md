@@ -191,9 +191,16 @@ rule, the author (whose avatar is the icon) and the message as it arrived.
 - **Cleared** with `NotificationsCleared { channel_id }`, only when the channel had some, when
   the channel enters the open channels, when a MESSAGE_ACK of type 0 for it comes from any
   session (whether or not it moves the read state; Akari's own ack clears when Discord's echo
-  arrives, as in the client), or when the window regains focus with it open. Nothing clears on
-  an edit, a delete or the channel's removal; the client's banners stay too.
-- The records last for the session; a host removes what it showed at launch, as the client does.
+  arrives, as in the client), when the window regains focus with it open, or when a new
+  session's read states (READY, not a resume) have the channel read at or past every record it
+  keeps. Nothing clears on an edit, a delete or the channel's removal; the client's banners stay
+  too.
+- The records live in memory only; a host removes what it showed at launch, as the client does.
+
+*Akari:* the official client keeps the banners of what the user read on another device while it
+was away: READY (its CONNECTION_OPEN) clears none (module 534765). Akari takes them back by the
+new read states, a post's record by the post's own. The event clears a whole channel, so a
+channel read only partway keeps all its records.
 
 ## Window focus
 

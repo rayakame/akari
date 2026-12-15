@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use super::notify::{NEW, added, notified, notifying, overrides};
+use super::notify::{NEW, added, cleared, kept, notified, notifying, overrides, read_to};
 use super::status::{proto, quiet_field, status_field};
 use super::*;
 use crate::state::{NotificationBody, NotificationKind};
@@ -11,19 +11,23 @@ const JUN: u64 = 100_000_000_000_000_003;
 const SPAMMER: u64 = 1 << 20;
 
 // A forum in the category that notifies every message, so every new post.
+fn with_forum(ready: &mut Value) {
+    ready["guilds"][0]["channels"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": FORUM.to_string(), "type": 15, "name": "ideas", "position": 4,
+            "parent_id": "300000000000000001", "permission_overwrites": [],
+        }));
+    overrides(ready).as_array_mut().unwrap().push(json!({
+        "channel_id": FORUM.to_string(), "message_notifications": 0, "muted": false,
+        "mute_config": null, "flags": 0, "collapsed": false,
+    }));
+}
+
 fn forum_state(edit: impl FnOnce(&mut Value)) -> State {
     notifying(|ready| {
-        ready["guilds"][0]["channels"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({
-                "id": FORUM.to_string(), "type": 15, "name": "ideas", "position": 4,
-                "parent_id": "300000000000000001", "permission_overwrites": [],
-            }));
-        overrides(ready).as_array_mut().unwrap().push(json!({
-            "channel_id": FORUM.to_string(), "message_notifications": 0, "muted": false,
-            "mute_config": null, "flags": 0, "collapsed": false,
-        }));
+        with_forum(ready);
         edit(ready);
     })
 }
@@ -348,6 +352,23 @@ fn a_new_session_forgets_a_waiting_post() {
     let first = notified(&mut state, "MESSAGE_CREATE", first_message());
 
     assert!(first.is_empty(), "{first:?}");
+}
+
+#[test]
+fn a_new_session_clears_a_post_by_the_posts_own_read_state() {
+    let mut state = forum_state(|_| {});
+    assert!(post_notifies(&mut state, MIRA, first_message()));
+    let mut ready = ready_value();
+    with_forum(&mut ready);
+    read_to(&mut ready, FORUM, POST);
+
+    let forum_read = notified(&mut state, "READY", ready.clone());
+    read_to(&mut ready, POST, POST);
+    let post_read = notified(&mut state, "READY", ready);
+
+    assert!(forum_read.is_empty(), "the forum's: {forum_read:?}");
+    assert_eq!(post_read, [cleared(POST)]);
+    assert!(kept(&state, POST).is_empty());
 }
 
 #[test]
