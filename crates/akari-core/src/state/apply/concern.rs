@@ -1,6 +1,6 @@
 use super::State;
 use crate::model::{self, ChannelId, ChannelType, GuildId, MessageType, Permissions, Timestamp};
-use crate::state::badges::{opt_in_enabled, opted_in};
+use crate::state::badges::{opt_in_chosen, opted_in};
 use crate::state::settings::NotificationLevel;
 use crate::state::types::{Channel, User};
 
@@ -22,7 +22,8 @@ pub(crate) struct Concern {
     pub(crate) likely_spammer: bool,
     /// The user may view the channel; always in DMs.
     pub(crate) visible: bool,
-    /// Opt-in channels are on and neither the channel nor its parent is picked (module 543465).
+    /// The user's opt-in setting is on, with or without COMMUNITY, and neither the channel nor its
+    /// parent is picked (module 543465).
     pub(crate) unpicked: bool,
     /// A group's RECIPIENT_REMOVE line.
     pub(crate) removal: bool,
@@ -255,7 +256,7 @@ impl State {
             visible,
             unpicked: channel
                 .guild_id
-                .is_some_and(|guild| opt_in_enabled(entities, guild))
+                .is_some_and(|guild| opt_in_chosen(entities, guild))
                 && !opted_in(entities, channel),
             removal: message.kind == MessageType::RecipientRemove,
             orphan: thread.is_some()

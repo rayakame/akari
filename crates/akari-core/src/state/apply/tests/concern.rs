@@ -376,7 +376,11 @@ fn an_unpicked_channel_lets_no_message_through() {
     let not_community = opt_in(|ready| {
         ready["guilds"][0]["properties"]["features"] = json!(["NEWS"]);
     });
-    assert_eq!(gates(&not_community, GENERAL), (false, false, true));
+    assert_eq!(
+        gates(&not_community, GENERAL),
+        (true, true, false),
+        "the setting alone, as in module 543465"
+    );
     assert_eq!(
         gates(&ready_state(), DM),
         (false, true, false),

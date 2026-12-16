@@ -565,6 +565,33 @@ fn opt_in_servers_notify_only_in_picked_channels() {
     assert!(notifies(&mut opt_in(1 << 12), chat(1, GENERAL)), "picked");
 }
 
+// The client's notification rule asks the user's setting alone, where its unread rule also needs
+// the COMMUNITY feature (modules 543465 and 395504).
+#[test]
+fn a_server_that_left_community_still_notifies_only_in_picked_channels() {
+    let opt_in = |flags: u64| {
+        notifying(move |ready| {
+            ready["guilds"][0]["properties"]["features"] = json!([]);
+            ready["user_guild_settings"]["entries"][0]["flags"] = (4096 | 1 << 14).into();
+            overrides(ready)[1]["message_notifications"] = 0.into();
+            overrides(ready)[1]["flags"] = flags.into();
+        })
+    };
+
+    let mut unpicked = opt_in(0);
+    let before = mentions(&unpicked, GENERAL);
+    assert!(
+        !notifies(&mut unpicked, mention(1, GENERAL)),
+        "not picked, mentioned"
+    );
+    assert_eq!(mentions(&unpicked, GENERAL), before + 1, "the badge");
+    assert!(
+        !notifies(&mut unpicked, chat(2, GENERAL)),
+        "not picked, plain"
+    );
+    assert!(notifies(&mut opt_in(1 << 12), chat(1, GENERAL)), "picked");
+}
+
 #[test]
 fn a_changelog_message_never_notifies() {
     let mut state = notifying(|_| {});

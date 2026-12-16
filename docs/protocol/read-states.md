@@ -465,7 +465,8 @@ over the DMs; none computes permissions.
   whose newest message is over 7 days old shows neither unread nor mentions, and one that
   neither it nor its category is picked in (`OPT_IN_ENABLED`) shows unread only with mentions
   ([user-settings.md](user-settings.md#opt-in-channels-community-onboarding)). Without opt-in
-  the age doesn't matter: an old mention still shows.
+  the age doesn't matter: an old mention still shows. Notifications ask the setting alone
+  ([notifications.md](notifications.md)).
 - **Server Guide resource channels** (the channel flag `IS_GUILD_RESOURCE_CHANNEL`, 1 << 7) show
   neither unread nor mentions and add nothing to their server, in every server: the official
   client tracks no unreads there. Discord still reports them: on 2026-10-15 READY sent one as

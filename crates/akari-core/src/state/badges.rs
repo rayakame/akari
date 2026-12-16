@@ -674,15 +674,20 @@ fn post_count(
     }
 }
 
-pub(crate) fn opt_in_enabled(entities: &Entities, guild: GuildId) -> bool {
+fn opt_in_enabled(entities: &Entities, guild: GuildId) -> bool {
     entities
         .guilds
         .get(&guild)
         .is_some_and(|stored| stored.community)
-        && entities
-            .settings
-            .guild(Some(guild))
-            .is_some_and(|settings| settings.opt_in)
+        && opt_in_chosen(entities, guild)
+}
+
+/// The user's OPT_IN_CHANNELS_ON, whatever the server's features: the notification rule's gate.
+pub(crate) fn opt_in_chosen(entities: &Entities, guild: GuildId) -> bool {
+    entities
+        .settings
+        .guild(Some(guild))
+        .is_some_and(|settings| settings.opt_in)
 }
 
 pub(crate) fn opted_in(entities: &Entities, channel: &Channel) -> bool {

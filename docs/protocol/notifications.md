@@ -27,7 +27,9 @@ notifications both read, so the red counts and the banners can't drift apart:
 - The guild's suppress settings, whether the author, or the user who ran the command an app's
   message answers (`interaction_metadata.user`), is blocked or ignored (module 994500), whether
   the author has Discord's SPAMMER flag, whether the user may view the channel, and whether it
-  is an opt-in channel the user didn't pick.
+  is an opt-in channel the user didn't pick. For that the user's `OPT_IN_CHANNELS_ON` alone
+  counts, also in a server without the `COMMUNITY` feature (module 543465:252-265,287-292); the
+  client's unread rule needs both (module 395504:15-25), and so do Akari's badges.
 
 The badges keep their own rules on top of it ([read-states.md](read-states.md#mentions)); a
 THREAD_STARTER_MESSAGE is classified again by its parent for the rule.
