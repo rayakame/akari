@@ -4,7 +4,7 @@ import SwiftUI
 
 // What the session's reading needs from AppKit: the app active, the window key and on screen,
 // and the user's clicks and key presses in that window. The Threads browser's panel, attached
-// above it and key while it shows, counts as the window.
+// above it and key while it shows, and a sheet on it count as the window.
 final class ReadingSignals: NSObject {
     // Scrolling isn't an interaction: the official client doesn't ack on it (D88).
     static let mask: NSEvent.EventTypeMask = [
@@ -20,6 +20,8 @@ final class ReadingSignals: NSObject {
     private let monitors: Bool
     // False while fast user switching shows another user's session.
     private var sessionActive = true
+    // A sheet ends by resigning while no window is key; the window takes the key in the same turn.
+    private var resigningKey = false
     nonisolated(unsafe) private var monitor: Any?
 
     init(
@@ -110,10 +112,11 @@ final class ReadingSignals: NSObject {
     }
 
     @objc private func changed() {
+        resigningKey = false
         guard let window else {
             return
         }
-        session.setAppActive(isActive())
+        session.setAppActive(sessionActive && isActive())
         session.setWindowKey(isKey(window))
         session.setWindowVisible(sessionActive && isVisible(window))
         // A closed window can come back with this view still in it.
@@ -123,7 +126,26 @@ final class ReadingSignals: NSObject {
     }
 
     @objc private func keyChanged(_ notification: Notification) {
-        if let window, (notification.object as? NSWindow)?.isFamily(of: window) == true {
+        guard let window else {
+            return
+        }
+        let family = (notification.object as? NSWindow)?.isFamily(of: window) == true
+        if notification.name == NSWindow.didResignKeyNotification {
+            guard family else {
+                return
+            }
+            if !isActive() || !isVisible(window) {
+                changed()
+            } else {
+                resigningKey = true
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.resigningKey else {
+                        return
+                    }
+                    self.changed()
+                }
+            }
+        } else if family || resigningKey {
             changed()
         }
     }

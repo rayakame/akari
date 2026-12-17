@@ -1,5 +1,6 @@
 import AkariKit
 import Foundation
+import os
 
 // An online account with more of everything than a window shows: 40 servers, 60 channels in
 // server 1, 60 DMs, and 100 messages in each conversation.
@@ -25,6 +26,14 @@ nonisolated final class CrowdedAccount: Account, @unchecked Sendable {
     override func connect() throws {}
     override func close() {}
 
+    let cacheFlushes = OSAllocatedUnfairLock(initialState: 0)
+
+    override func flushCache() async {
+        cacheFlushes.withLock { $0 += 1 }
+    }
+
+    override func flushSettings() async {}
+
     override func loadMessages(channelId: ChannelId, load: MessageLoad, placing: UInt64?)
         async throws -> LoadReport?
     { nil }
@@ -34,6 +43,11 @@ nonisolated final class CrowdedAccount: Account, @unchecked Sendable {
     override func supersedeAroundLoads(channelId: ChannelId) {}
     override func setReading(channelIds: [ChannelId]) {}
 
+    let windowFocused = OSAllocatedUnfairLock(initialState: [Bool]())
+
+    override func setWindowFocused(focused: Bool) {
+        windowFocused.withLock { $0.append(focused) }
+    }
     override func setOpenChannels(channelIds: [ChannelId]) {}
     override func markRead(channelId: ChannelId) {}
     override func markGuildsRead(guildIds: [GuildId]) {}

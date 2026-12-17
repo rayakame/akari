@@ -32,9 +32,16 @@ public final class AppModel {
     public private(set) var warning: Warning?
     /// Why the last log out didn't happen; the session stays open.
     public private(set) var logoutError: TokenStoreError?
+    /// Brings the main window forward; the host sets it.
+    @ObservationIgnored public var bringForward: @MainActor () -> Void = {}
+    /// What the main window's focus is right now; a starting or reconnecting session tells the
+    /// core before Identify.
+    @ObservationIgnored public var windowFocus: (@MainActor () -> (active: Bool, key: Bool))?
 
     @ObservationIgnored private let client: DiscordClient
     @ObservationIgnored private let memory: AccountMemory
+    @ObservationIgnored private let presenter: NotificationPresenter
+    @ObservationIgnored private let dockTile: DockTile?
     @ObservationIgnored private var started = false
     // The open session's token, so a reconnect needs no Keychain read and a log out can end
     // the session on Discord after the Keychain item is gone.
@@ -44,19 +51,30 @@ public final class AppModel {
     // gets them only if it's the same account.
     @ObservationIgnored private var keptDrafts: (userId: UserId, drafts: Drafts)?
     @ObservationIgnored var endingSession: Task<Void, Never>?
+    // A click that launched Akari: its session opens it.
+    @ObservationIgnored private var clickedWhileStarting: NotificationRoute?
 
-    public init(client: DiscordClient, memory: AccountMemory = AccountMemory()) {
+    /// Notifications go to `presenter` and the app badge to `dockTile`; with the defaults
+    /// nothing shows.
+    public init(
+        client: DiscordClient, memory: AccountMemory = AccountMemory(),
+        presenter: NotificationPresenter = SilentPresenter(), dockTile: DockTile? = nil
+    ) {
         self.client = client
         self.memory = memory
+        self.presenter = presenter
+        self.dockTile = dockTile
     }
 
-    /// Restores the last account, or shows the login screen.
+    /// Removes the last launch's notifications, then restores the last account or shows the
+    /// login screen.
     public func start() async {
         // Set before the token load awaits, which can wait on a Keychain dialog.
         guard !started else {
             return
         }
         started = true
+        presenter.removeAll()
         guard let userId = memory.lastAccount else {
             // Files a crash between forgetting a token and deleting its cache left behind.
             Task { [client] in await client.clearCaches() }
@@ -100,7 +118,7 @@ public final class AppModel {
         guard case .session(let current) = screen, current === session else {
             return
         }
-        session.close()
+        end(session)
         forget(session.userId)
         warning = nil
         showLogin(nil)
@@ -126,7 +144,7 @@ public final class AppModel {
             return
         }
         old.keepUnsentAsDrafts()
-        old.close()
+        end(old)
         if !open(old.userId, token, drafts: old.drafts, failure: .reconnectFailed) {
             self.token = nil
             keptDrafts = (old.userId, old.drafts)
@@ -174,6 +192,21 @@ public final class AppModel {
         }
     }
 
+    /// A notification's click: the window comes forward and, for the open account's
+    /// notification, its channel opens, not the message, as in the official client. A click
+    /// while the last account is being restored opens once its session is there.
+    public func openNotification(_ route: NotificationRoute) {
+        bringForward()
+        if case .starting = screen {
+            clickedWhileStarting = route
+            return
+        }
+        guard case .session(let session) = screen, session.userId == route.account else {
+            return
+        }
+        session.openNotified(route)
+    }
+
     public func dismissWarning() {
         warning = nil
     }
@@ -183,6 +216,7 @@ public final class AppModel {
     }
 
     private func showLogin(_ notice: LoginNotice?) {
+        clickedWhileStarting = nil
         screen = .login(
             LoginModel(client: client, notice: notice) { [weak self] success in
                 await self?.loggedIn(success)
@@ -215,11 +249,21 @@ public final class AppModel {
         let kept = keptDrafts?.userId == userId ? keptDrafts?.drafts : nil
         keptDrafts = nil
         let session = SessionModel(
-            userId: userId, account: account, memory: memory, drafts: drafts ?? kept ?? Drafts()
+            userId: userId, account: account, memory: memory, drafts: drafts ?? kept ?? Drafts(),
+            presenter: presenter, dockTile: dockTile
         ) { [weak self] error in
             self?.closed(userId, error)
         }
         screen = .session(session)
+        if let focus = windowFocus?() {
+            session.setAppActive(focus.active)
+            session.setWindowKey(focus.key)
+        }
+        let clicked = clickedWhileStarting
+        clickedWhileStarting = nil
+        if let clicked, clicked.account == userId {
+            session.openNotified(clicked)
+        }
         session.start()
         return true
     }
@@ -230,12 +274,19 @@ public final class AppModel {
         else {
             return
         }
-        session.close()
+        end(session)
         forget(userId)
         showLogin(.sessionExpired)
         Task { [client] in
             try? await client.forgetAccount(account: userId)
         }
+    }
+
+    // Its notifications and badge go with it: the next session's core has no records of them.
+    private func end(_ session: SessionModel) {
+        session.close()
+        session.notifications.end()
+        session.appBadge.end()
     }
 
     private func forget(_ userId: UserId) {

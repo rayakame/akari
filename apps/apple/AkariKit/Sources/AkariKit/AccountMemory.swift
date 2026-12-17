@@ -14,6 +14,7 @@ public struct AccountMemory: Sendable {
     }
 
     private static let key = "lastAccount"
+    private static let notificationsKey = "notificationPreferences"
     // Thread-safe per Apple's documentation, but not marked Sendable.
     nonisolated(unsafe) private let defaults: UserDefaults
 
@@ -31,6 +32,23 @@ public struct AccountMemory: Sendable {
             } else {
                 defaults.removeObject(forKey: Self.key)
             }
+        }
+    }
+
+    /// For every account on this device, as the official client keeps them.
+    public var notificationPreferences: NotificationPreferences {
+        get {
+            let stored = defaults.dictionary(forKey: Self.notificationsKey) as? [String: Bool] ?? [:]
+            return NotificationPreferences(
+                desktopNotifications: stored["desktop"] ?? true, sounds: stored["sounds"] ?? true,
+                unreadBadge: stored["unreadBadge"] ?? true)
+        }
+        nonmutating set {
+            let stored = [
+                "desktop": newValue.desktopNotifications, "sounds": newValue.sounds,
+                "unreadBadge": newValue.unreadBadge,
+            ]
+            defaults.set(stored, forKey: Self.notificationsKey)
         }
     }
 

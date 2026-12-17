@@ -1,7 +1,8 @@
 # Notifications
 
 Which messages Akari tells the user about, in which words, and the number on the app's icon.
-The core decides all of it and keeps what it decided as records; a host only presents them.
+The core decides all of it and keeps what it decided as records; a host only presents them
+([ui/notifications.md](../ui/notifications.md)).
 The rules are the official desktop client's, read from its code (desktop 0.0.427, web build
 693686; every module below is that build's). None of it has been compared with real banners
 yet: it is **unverified** against traffic unless a line says otherwise.
@@ -147,7 +148,7 @@ always is.
 | A sticker | "Sent a sticker: {name}", the first sticker (`zY4v1B`) |
 | A poll | "[poll] {question}" (`ImizdM`) |
 | A poll's result | "The poll {question} has closed", the question from the result's embed (`9WrecI`) |
-| A system message | Its line as the message list words it (`System`, worded by the host from the record's message) |
+| A system message | The client's own text for it, not the message list's line (`SystemMessageUtils.stringify`, module 779014); none where it has none. Worded by the host from the record's message (`System`); [ui/notifications.md](../ui/notifications.md#a-banner) has the words |
 | Content | The content by the notification rules ([below](#the-content)) |
 | An embed, without content | The first embed's "title description", its description, its title, or its first field's "name value" |
 | A voice message | "Sent a voice message" (`slFYgi`) |
@@ -169,9 +170,9 @@ client writes them:
   too;
 - a role as "@" and its name, a channel as `#name` (`#"name"` for threads, voice channels and
   categories, "@name" for a DM, a group DM's name bare), both in isolates; unknown ones as
-  written, in isolates too; a channel the user can't view by its name too, as the client doesn't
-  ask, and one Discord sent obfuscated (`OBFUSCATED`, 1 << 17) as "No Access" (`/YzI63`, module
-  47167);
+  written, in isolates too, but a DM whose recipient the store doesn't have as "???" (module
+  47167); a channel the user can't view by its name too, as the client doesn't ask, and one
+  Discord sent obfuscated (`OBFUSCATED`, 1 << 17) as "No Access" (`/YzI63`, module 47167);
 - a custom emoji as `:name:`; a timestamp formatted, style `f` when it has none;
 - `<id:…>` with its name only (a linked role's ID goes);
 - each spoiler, whatever is inside, as "<spoiler>" (`F+x38C` lowercased).

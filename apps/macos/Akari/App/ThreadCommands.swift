@@ -30,12 +30,14 @@ struct ThreadCommands: Commands {
         return session.canCreateThreadHere && !session.showsModal
     }
 
-    // AppKit still hands ⌘⇧⌥N to the menu under a sheet or media viewer.
+    // AppKit still hands ⌘⇧⌥N to the menu under a sheet or media viewer, and with the window in
+    // the Dock, where the client's shortcuts do nothing.
     static func create(
         _ session: SessionModel?,
-        keyWindow: () -> NSWindow? = { NSApp.keyWindow }
+        keyWindow: () -> NSWindow? = { NSApp.keyWindow },
+        mainWindowShown: () -> Bool = { MainWindowClose.shows(NSApp.windows) }
     ) {
-        guard NSApp.modalWindow == nil,
+        guard mainWindowShown(), NSApp.modalWindow == nil,
             !NSApp.windows.contains(where: { $0.attachedSheet != nil }),
             !(keyWindow()?.contentView is ViewerView)
         else {
