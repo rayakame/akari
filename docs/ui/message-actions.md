@@ -12,9 +12,10 @@ The core answers in one read, `Store::message_actions(channel, message)`, a `Mes
 booleans; the hover bar, the message menu and every shortcut ask it and decide nothing
 themselves. `Store::message_actions_of(&message)` answers the same for a message the caller
 holds and the store may not: a pinned message of the pins list, a reply's target, a row a jump
-trimmed away. The answer changes with the message, its channel (a thread archived or locked),
-the user's roles and the end of a timeout, so it is read when the bar or the menu opens, not
-kept.
+trimmed away. `message_actions` itself answers for a message only the pins list or the recent
+mentions have, by its own IDs. The answer changes with the message, its channel (a thread
+archived or locked), the user's roles and the end of a timeout, so it is read when the bar or the
+menu opens, not kept.
 
 ### The terms
 

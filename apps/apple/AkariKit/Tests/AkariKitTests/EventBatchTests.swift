@@ -182,6 +182,16 @@ struct EventBatchTests {
     }
 
     @Test
+    func theRecentMentionsChangeAsOneList() {
+        let batch = EventBatch([.mentionsChanged, .pinsChanged(channelId: id(20))])
+
+        #expect(batch.mentionsChanged)
+        #expect(batch.pinsChanged == [id(20)])
+        #expect(batch.windowsChanged.isEmpty && batch.updatedMessages.isEmpty)
+        #expect(!EventBatch([.pinsChanged(channelId: id(20))]).mentionsChanged)
+    }
+
+    @Test
     func theLastConnectionStateWins() {
         let batch = EventBatch([
             .connection(state: .connecting), .ready, .connection(state: .online),

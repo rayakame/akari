@@ -316,8 +316,8 @@ list itself is in [Pins](#pins).
 `MessageActions`: `reply`, `reply_pings`, `mention_toggle`, `edit`, `delete`, `pin`, `unpin`,
 `react`, `toggle_reaction`, `remove_reactions`, `mark_unread`, `copy_link`, `create_thread`
 and `view_thread`, all false for a message the store doesn't have. A message only the pins list
-has is asked about with its own IDs, and one the list has is pinned there whatever an older
-copy says. The rules are akari-core's
+or the recent mentions have is asked about with its own IDs, and one the pins list has is pinned
+there whatever an older copy says. The rules are akari-core's
 ([message-actions.md](../../docs/ui/message-actions.md)); a host asks when its bar or menu
 opens and decides nothing itself. No event of its own reports a change: the answer moves with
 the message, its channel, the user's roles, the end of a timeout and, for `reply`, the
@@ -559,6 +559,48 @@ way), a new session or a pin the list couldn't place left it `NotLoaded`, or the
   while the dot shows, and `pins_unread` turns false at once.
 - A pinned message's reactions, actions, edit and delete are read and changed by its IDs, as a
   list's row's ([messages.md](../../docs/protocol/messages.md#pins)).
+
+## Recent mentions
+
+`Store.mentions()` is the inbox's list as loaded: a `MentionsPage` with `items` (each a `Message`
+record, formatted like a list's, the newest first, only of channels the store has and none behind
+the age gate unless the user may see NSFW content), `has_more`,
+`state` (a `MentionsState`: `NotLoaded`, `Loading`, `Loaded` or `Failed`, as the pins list's, so
+`Failed` without items isn't an empty list) and the `filter` it was asked or kept with.
+`MentionsChanged` (no IDs: there is one list, and one event per change) says to read it again: a
+page began, came or failed, a mention came or went, a listed message changed (its text, its
+reactions, a delete on its way), a row showed or hid (its channel became known or went with a
+server's outage, or the age gate's inputs changed), the filter changed, the inbox closed with more
+than a page, or a new session began
+([notifications.md](../../docs/protocol/notifications.md#recent-mentions)).
+
+- `Account.load_mentions()` asks for the first page (25) when the list reads `NotLoaded` or its
+  first page failed, and returns at once otherwise: call it whenever the inbox shows the list
+  `NotLoaded`, on opening and after `MentionsChanged`. `load_more_mentions()` asks for the next
+  page while the inbox is open and `has_more`, also after a failed one, and returns at once
+  while it is closed, which would cut the page away; a host calls `set_inbox_open(true)` first,
+  then asks near the list's end and from its button. Both throw a `RequestError` on failure:
+  Discord's refusal or a broken connection leaves the list `Failed`, but a closed account throws
+  `Closed` without changing it, and a request a new filter or session made stale throws while
+  the list reads what they left (`NotLoaded`, or `Loading` for the next one). A host takes the
+  phase from the page, never from the error.
+- `remove_mention(message_id)` is the ✓: the row goes as soon as the call runs, and the call
+  returns Discord's answer; a refusal brings nothing back, and the request goes on if the host
+  stops waiting.
+- `set_mentions_filter(filter)` takes a `MentionsFilter` (`everyone`, `roles`, and `guild_id`,
+  `None` for all servers), which the host keeps on the device and sets before the first load.
+  A change reads `NotLoaded` until the next first page; narrowing takes out the rows it refuses
+  at once, widening keeps them.
+- `set_inbox_open(open)` when the inbox opens and closes: closing keeps the newest 25 rows and,
+  when it cut rows, says `has_more`; while closed, live mentions keep it at 25.
+- A row whose channel `age_gate(channel_id)` reads `Ask` (the user may see NSFW content but hasn't
+  agreed for that server) shows only its text, without what goes under it (attachments, embeds,
+  stickers, reactions), as the official client's inbox draws it; the host leaves them out, and
+  `AgeGateChanged` says to look again.
+- The list takes live mentions only once a page was asked for. A row's reactions, actions, edit
+  and delete are read and changed by its IDs, also where only the list has the message (the
+  official client's inbox reacts there), and its images by its record's keys, as a list's row's,
+  also where only the list has the message.
 
 ## The emoji picker
 

@@ -49,6 +49,11 @@ final class CallLog: Sendable {
         case pin(ChannelId, MessageId)
         case unpin(ChannelId, MessageId)
         case ackPins(ChannelId)
+        case setInboxOpen(Bool)
+        case setMentionsFilter(MentionsFilter)
+        case loadMentions
+        case loadMoreMentions
+        case removeMention(MessageId)
         case flushCache
         case flushSettings
     }
@@ -78,6 +83,7 @@ final class CallLog: Sendable {
         case replyTargets(ChannelId, [MessageId])
         case pinsUnread(ChannelId)
         case pins(ChannelId)
+        case mentions
         case messageActions(ChannelId, MessageId)
         case messageLink(ChannelId, MessageId)
         case starterMessage(ChannelId)

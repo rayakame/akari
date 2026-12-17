@@ -1,5 +1,7 @@
-use super::State;
-use crate::model::{self, ChannelId, ChannelType, GuildId, MessageType, Permissions, Timestamp};
+use super::{Entities, State};
+use crate::model::{
+    self, ChannelId, ChannelType, GuildId, MessageType, Permissions, RoleId, Timestamp, UserId,
+};
 use crate::state::badges::{opt_in_chosen, opted_in};
 use crate::state::settings::NotificationLevel;
 use crate::state::types::{Channel, User};
@@ -157,6 +159,21 @@ impl Concern {
     }
 }
 
+// The author and the user who ran the app's command, whom module 994500 checks for a block.
+pub(super) fn senders(message: &model::Message) -> impl Iterator<Item = UserId> + '_ {
+    std::iter::once(message.author.id)
+        .chain(message.interaction_metadata.as_ref().map(|ran| ran.user.id))
+}
+
+impl Entities {
+    // One of the user's roles in the guild, by their member.
+    pub(super) fn mentions_my_role(&self, guild: Option<GuildId>, roles: &[RoleId]) -> bool {
+        guild
+            .and_then(|guild| self.members.get(&guild))
+            .is_some_and(|member| member.roles.iter().any(|role| roles.contains(role)))
+    }
+}
+
 impl State {
     pub(super) fn channel_visible(&self, channel: &Channel, now_millis: i64) -> bool {
         channel.guild_id.is_none()
@@ -216,15 +233,7 @@ impl State {
                 .as_ref()
                 .and_then(Option::as_deref)
                 .is_some_and(|replied| replied.author.id == me);
-        let role = channel
-            .guild_id
-            .and_then(|guild| entities.members.get(&guild))
-            .is_some_and(|member| {
-                member
-                    .roles
-                    .iter()
-                    .any(|role| message.mention_roles.contains(role))
-            });
+        let role = entities.mentions_my_role(channel.guild_id, &message.mention_roles);
         let visible = self.channel_visible(channel, now.unix_millis());
         Some(Concern {
             mentions: Mentions {
@@ -247,11 +256,7 @@ impl State {
                 everyone: settings.suppress_everyone,
                 roles: settings.suppress_roles,
             }),
-            ignored_author: entities.read_states.ignores(message.author.id)
-                || message
-                    .interaction_metadata
-                    .as_ref()
-                    .is_some_and(|ran| entities.read_states.ignores(ran.user.id)),
+            ignored_author: senders(message).any(|user| entities.read_states.ignores(user)),
             likely_spammer: message.author.public_flags & User::SPAMMER != 0,
             visible,
             unpicked: channel

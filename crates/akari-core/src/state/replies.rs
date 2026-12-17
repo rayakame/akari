@@ -358,6 +358,7 @@ impl ReplyTargets {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn drop_channel(&mut self, channel: ChannelId) {
         self.channels.remove(&channel);
     }

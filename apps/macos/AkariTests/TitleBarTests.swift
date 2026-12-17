@@ -49,14 +49,15 @@ struct TitleBarTests {
         return session
     }
 
-    // The ink in the title bar, in points: the official client centers it on the window, not on
-    // the area right of the sidebar.
+    // The ink in the title bar left of the Inbox button, in points: the official client centers
+    // it on the window, not on the area right of the sidebar.
     @Test(arguments: [false, true])
     func theTitleIsCenteredOnTheWindow(atHome: Bool) throws {
         let image = try Rendered(
             SessionView(session: session(atHome: atHome)) { _, _ in Color.clear })
         let background = try #require(image.color(4, 4))
-        let columns = (0..<image.rep.pixelsWide).filter { x in
+        let inbox = Int((image.width - InboxButton.trailing - InboxButton.size) * image.scale)
+        let columns = (0..<inbox).filter { x in
             (0..<Int(TitleBar.height * image.scale)).contains { y in
                 !same(image.pixel(x, y), background)
             }

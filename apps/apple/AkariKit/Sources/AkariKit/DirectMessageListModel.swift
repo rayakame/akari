@@ -123,7 +123,7 @@ public final class DirectMessageListModel {
             channel: channel, recipients: recipients, name: Self.name(channel, recipients))
     }
 
-    private static func name(_ channel: Channel, _ recipients: [User]) -> String {
+    static func name(_ channel: Channel, _ recipients: [User]) -> String {
         guard channel.kind == .groupDm else {
             return recipients.first?.displayName ?? "Unknown user"
         }

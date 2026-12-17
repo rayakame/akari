@@ -297,7 +297,7 @@ impl State {
     }
 
     // An unjoined archived thread shows in its own messages, its box, its "started a thread"
-    // line or its parent's open Threads browser.
+    // line, its parent's open Threads browser, or a kept mention row.
     pub(super) fn shows(&self, thread: &Channel) -> bool {
         let Some(parent) = thread.parent_id else {
             return false;
@@ -306,6 +306,10 @@ impl State {
             || self.windows.has(thread.id)
             || self.windows.box_row(parent, thread.id).is_some()
             || self.windows.names_thread(parent, thread.id)
+            || self
+                .windows
+                .mention_messages()
+                .any(|row| row.channel_id == thread.id)
     }
 
     // GUILD_CREATE lists a guild's joined, active threads as READY does: what it lists is

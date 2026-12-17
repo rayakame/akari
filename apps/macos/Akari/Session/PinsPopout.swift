@@ -12,16 +12,16 @@ final class PinHeightCache {
     private struct Entry {
         let shown: Message
         let hasReply: Bool
+        let notice: [Message.NoticePart]?
         let height: CGFloat
     }
 
     private var entries: [Key: Entry] = [:]
-    private let measure: @MainActor (Message, ReplyLine?, CGFloat) -> CGFloat
+    private let measure: @MainActor (MessageListModel.Row, CGFloat) -> CGFloat
 
     init(
-        measure: @escaping @MainActor (Message, ReplyLine?, CGFloat) -> CGFloat = {
-            shown, reply, width in
-            MessagePreview.height(of: shown, reply: reply, spaced: false, width: width)
+        measure: @escaping @MainActor (MessageListModel.Row, CGFloat) -> CGFloat = { row, width in
+            MessagePreview.height(of: row, width: width)
         }
     ) {
         self.measure = measure
@@ -30,11 +30,14 @@ final class PinHeightCache {
     func height(for row: MessageListModel.Row, width: CGFloat) -> CGFloat {
         let key = Key(id: row.message.id, width: width)
         let hasReply = row.reply != nil
-        if let entry = entries[key], entry.shown == row.shown, entry.hasReply == hasReply {
+        let notice = row.noticeParts
+        if let entry = entries[key], entry.shown == row.shown, entry.hasReply == hasReply,
+            entry.notice == notice
+        {
             return entry.height
         }
-        let height = measure(row.shown, row.reply, width)
-        entries[key] = Entry(shown: row.shown, hasReply: hasReply, height: height)
+        let height = measure(row, width)
+        entries[key] = Entry(shown: row.shown, hasReply: hasReply, notice: notice, height: height)
         return height
     }
 
@@ -163,7 +166,7 @@ enum PinsLayout {
         if let heights {
             return heights.height(for: row, width: width)
         }
-        return MessagePreview.height(of: row.shown, reply: row.reply, spaced: false, width: width)
+        return MessagePreview.height(of: row, width: width)
     }
 
     static func cardHeight(preview: CGFloat) -> CGFloat {
@@ -455,12 +458,7 @@ struct PinnedCard: View {
                     unpins: unpins, busy: busy, hoveredLook: hoveredLook,
                     jump: jump, unpin: unpin)
             }
-            .background(Color(nsColor: Palette.surfaceHigher))
-            .clipShape(RoundedRectangle(cornerRadius: PinsLayout.cardRadius))
-            .overlay {
-                RoundedRectangle(cornerRadius: PinsLayout.cardRadius)
-                    .strokeBorder(Color(nsColor: Palette.borderSubtle), lineWidth: 1)
-            }
+            .cardChrome()
             .accessibilityElement(children: .contain)
             .accessibilityAction(named: PinsModel.jump) { jump(false) }
             .accessibilityActions {
@@ -501,7 +499,7 @@ private struct PinnedCardHover: View {
             }
             .background(Color(nsColor: Palette.surfaceHigh), in: RoundedRectangle(cornerRadius: 8))
             if unpins {
-                UnpinButton(busy: busy) {
+                CardIconButton(symbol: "xmark", label: PinsModel.unpin, busy: busy) {
                     unpin(modifiers().contains(.shift))
                 }
                 .background(Color(nsColor: Palette.surfaceHigh), in: RoundedRectangle(cornerRadius: 8))
@@ -510,48 +508,74 @@ private struct PinnedCardHover: View {
     }
 }
 
-struct UnpinButton: View {
-    let busy: Bool
+/// Discord's small secondary icon button, 32 square: a card's Jump, ✓ and ✕, the inbox's filter.
+struct SecondaryIconFace: View {
+    let symbol: String
+    var busy = false
+    var hovered = false
+
+    var body: some View {
+        Group {
+            if busy {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(nsColor: Palette.textStrong))
+            }
+        }
+        .frame(width: PinsLayout.buttonHeight, height: PinsLayout.buttonHeight)
+        .background(
+            Color(nsColor: hovered && !busy ? Palette.backgroundModStrong : Palette.backgroundModNormal),
+            in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct CardIconButton: View {
+    let symbol: String
+    let label: String
+    var busy = false
     let action: () -> Void
     @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
-            Group {
-                if busy {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color(nsColor: Palette.textStrong))
-                }
-            }
-            .frame(width: PinsLayout.buttonHeight, height: PinsLayout.buttonHeight)
-            .background(
-                Color(nsColor: hovered && !busy ? Palette.backgroundModStrong : Palette.backgroundModNormal),
-                in: RoundedRectangle(cornerRadius: 8))
-            .overlay {
-                RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 8))
+            SecondaryIconFace(symbol: symbol, busy: busy, hovered: hovered)
         }
         .buttonStyle(.plain)
         .disabled(busy)
         .onHover { hovered = $0 }
         .background(CursorArea(busy ? .arrow : .pointingHand))
-        .help(PinsModel.unpin)
-        .accessibilityLabel(PinsModel.unpin)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
+extension View {
+    func cardChrome() -> some View {
+        background(Color(nsColor: Palette.surfaceHigher))
+            .clipShape(RoundedRectangle(cornerRadius: PinsLayout.cardRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: PinsLayout.cardRadius)
+                    .strokeBorder(Color(nsColor: Palette.borderSubtle), lineWidth: 1)
+            }
     }
 }
 
 // Links, spoilers and media open from the list, after Jump.
 struct PinnedPreview: NSViewRepresentable {
     let row: MessageListModel.Row
+    var highlightsMention = true
     var now: Date?
     @Environment(\.imageCache) private var images
 
     final class Coordinator {
         var row: MessageListModel.Row?
+        var highlightsMention: Bool?
         weak var images: ImageCache?
         // "Today at …" holds until the day changes.
         var day: Date?
@@ -569,16 +593,16 @@ struct PinnedPreview: NSViewRepresentable {
         let coordinator = context.coordinator
         let time = now ?? Date()
         let day = Calendar.current.startOfDay(for: time)
-        if coordinator.day == day, coordinator.row == row, coordinator.images === images {
+        if coordinator.day == day, coordinator.row == row,
+            coordinator.highlightsMention == highlightsMention, coordinator.images === images
+        {
             return
         }
         coordinator.row = row
+        coordinator.highlightsMention = highlightsMention
         coordinator.images = images
         coordinator.day = day
-        view.cell.images = images
-        MessagePreview.configure(
-            view.cell, with: row.shown, reply: row.reply, authorName: row.authorName, menu: false,
-            spaced: false, now: time)
+        view.show(row, images: images, highlightsMention: highlightsMention, now: time)
     }
 }
 

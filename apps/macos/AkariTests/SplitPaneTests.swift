@@ -849,11 +849,13 @@ extension SessionScreenTests {
         let color = { (x: CGFloat, y: CGFloat) in rendered.color(x, y) }
         let frameColor = try Rendered.token(Palette.frame)
 
-        // Above and below the centered title across the window, through it above the split.
+        // Above and below the centered title across the window, through it above the split up to
+        // the Inbox button.
         let splitLeft = split.minX - 1 - SplitWidth.gap
+        let inbox = width - InboxButton.trailing - InboxButton.size
         let strip = [0.25, 31.75].flatMap { y in
             stride(from: 0.25, to: width, by: 0.5).map { (x: $0, y: y) }
-        } + stride(from: splitLeft, to: width, by: 0.5).map { (x: $0, y: 16) }
+        } + stride(from: splitLeft, to: inbox, by: 0.5).map { (x: $0, y: 16) }
         let off = strip.filter { !same(color($0.x, $0.y), frameColor) }
         #expect(
             off.isEmpty, "\(off.count) points aren't the frame's, from \(String(describing: off.first))")

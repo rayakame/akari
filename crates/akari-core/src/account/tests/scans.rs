@@ -292,3 +292,125 @@ async fn pinned_unscanned_media_is_scanned_without_viewing_the_channel_and_does_
     let asked_ids: Vec<Vec<String>> = scans(&server).await.iter().map(asked).collect();
     assert_eq!(asked_ids, [["9"], ["10"]]);
 }
+
+// A mention in a group no window shows is the inbox's row, whose media is asked for too.
+#[tokio::test]
+async fn a_listed_mentions_media_is_asked_for() {
+    const GROUP_SCAN: &str = "/api/v9/channels/300000000000000011/explicit-media";
+    let mut fake = FakeGateway::start().await;
+    let server = MockServer::start().await;
+    Mock::given(method("PATCH"))
+        .and(path(GROUP_SCAN))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v9/users/@me/mentions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    let account = start_with(&fake, &server);
+    let subscription = account.store().subscribe();
+    let mut connection = online(&mut fake, &account).await;
+    events_until(&subscription, "Online").await;
+    account.load_mentions().await.unwrap();
+    let mut mention = dm_message(2, 12, false);
+    mention["d"]["channel_id"] = "300000000000000011".into();
+
+    connection.send(mention).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut asked_ids = Vec::new();
+    while asked_ids.is_empty() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        asked_ids = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.url.path() == GROUP_SCAN)
+            .map(asked)
+            .collect();
+    }
+
+    assert_eq!(asked_ids, [["12"]]);
+}
+
+#[tokio::test]
+async fn hidden_mention_rows_wait_to_scan_until_the_user_may_view_the_channel() {
+    const CHANNEL_SCAN: &str = "/api/v9/channels/300000000000000002/explicit-media";
+    let mut fake = FakeGateway::start().await;
+    let server = MockServer::start().await;
+    Mock::given(method("PATCH"))
+        .and(path(CHANNEL_SCAN))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    let mut hidden_mention = dm_message(0, 12, false)["d"].clone();
+    hidden_mention["channel_id"] = GENERAL.to_string().into();
+    hidden_mention["guild_id"] = "200000000000000001".into();
+    Mock::given(method("GET"))
+        .and(path("/api/v9/users/@me/mentions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([hidden_mention])))
+        .mount(&server)
+        .await;
+
+    let account = start_with(&fake, &server);
+    let subscription = account.store().subscribe();
+    account.connect().unwrap();
+    let mut connection = fake.accept().await;
+    assert_eq!(connection.handshake(60_000).await["op"], 2);
+    connection
+        .send(ready_payload(1, &fake, |ready| {
+            ready["user"]["nsfw_allowed"] = false.into();
+            ready["guilds"][0]["properties"]["owner_id"] = STRANGER.to_string().into();
+            ready["merged_members"][0][0]["roles"] = json!([]);
+            ready["guilds"][0]["channels"][1]["permission_overwrites"] = json!([{
+                "id": "200000000000000001", "type": 0, "allow": "0", "deny": "1024",
+            }]);
+        }))
+        .await;
+    events_until(&subscription, "Online").await;
+
+    account.load_mentions().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(account.store().mentions().items.is_empty());
+    let while_hidden: Vec<Vec<String>> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path() == CHANNEL_SCAN)
+        .map(asked)
+        .collect();
+    assert!(
+        while_hidden.is_empty(),
+        "must not scan a hidden mention row: {while_hidden:?}"
+    );
+
+    connection
+        .send(json!({
+            "op": 0, "s": 2, "t": "CHANNEL_UPDATE",
+            "d": {
+                "id": GENERAL.to_string(),
+                "guild_id": "200000000000000001",
+                "type": 0,
+                "name": "general",
+                "permission_overwrites": [],
+            }
+        }))
+        .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut asked_ids = Vec::new();
+    while asked_ids.is_empty() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        asked_ids = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.url.path() == CHANNEL_SCAN)
+            .map(asked)
+            .collect();
+    }
+    assert_eq!(asked_ids, [["12"]]);
+}

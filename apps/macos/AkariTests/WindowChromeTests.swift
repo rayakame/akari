@@ -27,7 +27,8 @@ struct WindowChromeTests {
         // The rail is `frame`.
         let rail = image.color(20, 300)
         #expect(!same(image.color(right, 300), rail), "the page has its own color")
-        #expect(same(image.color(right, 10), rail), "over the page")
+        // Left of the Inbox button at the strip's right end.
+        #expect(same(image.color(right - InboxButton.size - InboxButton.trailing, 10), rail), "over the page")
         #expect(same(image.color(20, 10), rail), "over the rail")
     }
 

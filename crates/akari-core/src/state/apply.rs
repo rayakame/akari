@@ -467,6 +467,8 @@ pub(crate) struct State {
     notifications: super::notifications::Notifications,
     // The app badge as `AppBadgeChanged` last announced it.
     announced_badge: AppBadge,
+    // The rows `mentions` showed at the end of the last write.
+    shown_mentions: Vec<MessageId>,
     clock: Arc<Clock>,
 }
 
@@ -527,6 +529,7 @@ impl State {
             chosen_status: None,
             notifications: super::notifications::Notifications::default(),
             announced_badge: AppBadge::default(),
+            shown_mentions: Vec::new(),
             clock,
         }
     }
@@ -708,6 +711,8 @@ impl State {
             late: Vec::new(),
         };
         let old = (std::mem::replace(&mut self.entities, next), old);
+        // Blocked or ignored while Akari was away.
+        self.drop_ignored_mentions(events);
         // Before READY's reading acks the forum at "now".
         if first {
             self.begin_forum_visit(events);
@@ -970,6 +975,9 @@ impl State {
                     .and_then(|stored| self.concern(stored, &message, now));
                 let read = self.read_message(&message, concern);
                 applied.read_by_message = read.by_message;
+                let listed = self
+                    .live_mention(&message, concern)
+                    .then(|| message.clone());
                 // Before the message's own rule, whose notification would have the same IDs.
                 self.notify_post(&message, events);
                 if read.fresh {
@@ -978,6 +986,9 @@ impl State {
                 self.dirty.channel(channel);
                 let forced = self.forced_through(&message);
                 self.windows.live(message, &self.entities.users, events);
+                if let Some(listed) = listed {
+                    self.insert_mention(listed, events);
+                }
                 let moved = self.note_message(channel, id, events);
                 if moved && !forced {
                     self.stale_cursors.remove(&channel);
@@ -1053,18 +1064,25 @@ impl State {
                 let was = self.entities.read_states.is_friend(user);
                 self.entities.read_states.relate(relationship);
                 self.friendship_changed(user, was, events);
+                self.relationship_changed(user, events);
             }
             E::RelationshipUpdate(update) => {
                 let user = update.id;
                 let was = self.entities.read_states.is_friend(user);
                 self.entities.read_states.update_relationship(update);
                 self.friendship_changed(user, was, events);
+                self.relationship_changed(user, events);
             }
             E::RelationshipRemove(removed) => {
                 let user = removed.id;
                 let was = self.entities.read_states.is_friend(user);
                 self.entities.read_states.unrelate(removed);
                 self.friendship_changed(user, was, events);
+                // The client filters its list again on every relationship dispatch (module 849171).
+                self.drop_ignored_mentions(events);
+            }
+            E::RecentMentionDelete(delete) => {
+                self.windows.remove_mention(delete.message_id, events);
             }
             E::ThreadMemberUpdate(update) => self.thread_member_update(*update, events),
             E::ThreadMembersUpdate(update) => self.thread_members_update(*update, events),
@@ -1470,7 +1488,8 @@ impl State {
         self.forget_post_count(channel);
     }
 
-    fn forget_gone_channel(&mut self, channel: ChannelId) {
+    fn forget_gone_channel(&mut self, channel: ChannelId, events: &mut Vec<StoreEvent>) {
+        self.windows.forget_mentions_in(channel, events);
         self.entities.read_states.forget(channel);
         self.release(channel);
         self.edits.forget_channel(channel);
@@ -1485,7 +1504,7 @@ impl State {
             return;
         };
         self.forget_channel_state(removed.id);
-        self.forget_gone_channel(removed.id);
+        self.forget_gone_channel(removed.id, events);
         self.dirty.channel(removed.id);
         // Gone from the store, a post no longer leads the badges to its forum.
         if let Some(parent) = removed.parent_id {
@@ -1503,7 +1522,7 @@ impl State {
                 self.threads.remove(&gone);
             }
             self.forget_channel_state(thread);
-            self.forget_gone_channel(thread);
+            self.forget_gone_channel(thread, events);
             self.dirty.channel(thread);
             events.push(StoreEvent::ChannelRemoved {
                 channel_id: thread,
@@ -1552,7 +1571,7 @@ impl State {
         self.follow_guild_threads(id, &mut next, events);
         for channel in down {
             if !next.channels.contains_key(&channel) {
-                self.forget_gone_channel(channel);
+                self.forget_gone_channel(channel, events);
             }
         }
         // A pin time alone is no `ChannelUpdated`: the dots of the channels that stay say so.
@@ -1582,7 +1601,7 @@ impl State {
                 for (id, channel) in old.iter().filter(|(id, _)| !next.channels.contains_key(id)) {
                     self.entities.channels.remove(id);
                     self.threads.remove(channel);
-                    self.forget_gone_channel(*id);
+                    self.forget_gone_channel(*id, events);
                     self.forget_channel_state(*id);
                 }
             }
@@ -1639,7 +1658,7 @@ impl State {
                 .chain(down)
                 .collect();
             for channel in channels {
-                self.forget_gone_channel(channel);
+                self.forget_gone_channel(channel, events);
             }
             self.outage_members
                 .retain(|_, (guild, _)| *guild != delete.id);
@@ -2617,6 +2636,7 @@ mod creating;
 mod edits;
 mod forum;
 mod media;
+mod mentions;
 mod notify;
 mod picker;
 mod pins;

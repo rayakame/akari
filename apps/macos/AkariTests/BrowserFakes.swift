@@ -46,6 +46,12 @@ nonisolated final class FakeBrowserStore: @unchecked Sendable {
     var pinText: String?
     var holdsUnpins = false
     var ageGated = false
+    /// Ray's mentions of the user in #new, the newest first: `pinTexts`, then numbered ones.
+    var mentions = 0
+    var mentionsState = MentionsState.loaded
+    var mentionsMore = false
+    /// The newest mention is the result of Ray's poll "Lunch?".
+    var mentionsPoll = false
     private(set) var account: BrowserAccount?
 
     @MainActor
@@ -60,7 +66,14 @@ nonisolated final class FakeBrowserStore: @unchecked Sendable {
                 },
                 hasMore: pinsMore, state: pinsState),
             pinsDot: pinsDot, pinsLines: pinsLines, unpinnable: unpinnable, pinLine: pinLine,
-            ageGated: ageGated)
+            ageGated: ageGated,
+            mentions: MentionsPage(
+                items: (0..<mentions).map {
+                    let message = Self.pinned($0).message.unpinned
+                    return mentionsPoll && $0 == 0 ? Self.pollResult(message) : message
+                },
+                hasMore: mentionsMore, state: mentionsState,
+                filter: MentionsFilter(everyone: true, roles: true, guildId: nil)))
         let account = BrowserAccount(store: store, holdsLoads: holdsLoads, holdsUnpins: holdsUnpins)
         self.account = account
         let session = SessionModel(
@@ -103,6 +116,16 @@ nonisolated final class FakeBrowserStore: @unchecked Sendable {
         return PinnedMessage(message: message, pinnedAt: date)
     }
 
+    nonisolated static func pollResult(_ message: Message) -> Message {
+        var result = message
+        result.kind = .pollResult
+        result.content = ""
+        result.formatted = cachedFormattedText("")
+        result.reference = MessageReference(messageId: BrowserStore.lineIds[0], channelId: parent, guildId: guild)
+        result.embedFields = [EmbedField(name: "poll_question_text", value: "Lunch?")]
+        return result
+    }
+
     // A snowflake at `date`, and back.
     nonisolated static func snowflake(_ date: Date) -> UInt64 {
         (UInt64(date.timeIntervalSince1970 * 1000) - 1_420_070_400_000) << 22
@@ -110,6 +133,14 @@ nonisolated final class FakeBrowserStore: @unchecked Sendable {
 
     nonisolated static func date(_ raw: UInt64) -> Date {
         Date(timeIntervalSince1970: Double((raw >> 22) + 1_420_070_400_000) / 1000)
+    }
+}
+
+extension Message {
+    nonisolated var unpinned: Message {
+        var message = self
+        message.pinned = false
+        return message
     }
 }
 
@@ -195,6 +226,34 @@ nonisolated final class BrowserAccount: Account, @unchecked Sendable {
             try await Task.sleep(for: .seconds(60))
         }
     }
+
+    // "open", "close", "filter <server or all> <everyone> <roles>", "load", "more" and
+    // "remove <message>", as asked.
+    let mentionCalls = OSAllocatedUnfairLock<[String]>(initialState: [])
+
+    override func setInboxOpen(open: Bool) {
+        mentionCalls.withLock { $0.append(open ? "open" : "close") }
+    }
+
+    override func setMentionsFilter(filter: MentionsFilter) {
+        let server = filter.guildId.map { String($0.rawValue) } ?? "all"
+        mentionCalls.withLock { $0.append("filter \(server) \(filter.everyone) \(filter.roles)") }
+        browserStore.mentionsPage.withLock { $0.filter = filter }
+    }
+
+    override func loadMentions() async throws {
+        mentionCalls.withLock { $0.append("load") }
+    }
+
+    override func loadMoreMentions() async throws {
+        mentionCalls.withLock { $0.append("more") }
+    }
+
+    // As the core: the row goes at once.
+    override func removeMention(messageId: MessageId) async throws {
+        mentionCalls.withLock { $0.append("remove \(messageId.rawValue)") }
+        browserStore.mentionsPage.withLock { $0.items.removeAll { $0.id == messageId } }
+    }
 }
 
 nonisolated final class BrowserStore: Store, @unchecked Sendable {
@@ -219,6 +278,7 @@ nonisolated final class BrowserStore: Store, @unchecked Sendable {
     private let unpinnable: Bool
     private let pinLine: Bool
     private let ageGated: Bool
+    let mentionsPage: OSAllocatedUnfairLock<MentionsPage>
     static let lineIds = (1...3).map {
         MessageId(rawValue: FakeBrowserStore.snowflake(FakeBrowserStore.now - 3600) + $0)
     }
@@ -229,9 +289,13 @@ nonisolated final class BrowserStore: Store, @unchecked Sendable {
         threadSlowmode: Slowmode? = nil, longFirstLine: Int = 1, firstLineWraps: Bool = false,
         firstLineEmoji: Bool = false,
         pins: PinsPage = PinsPage(items: [], hasMore: false, state: .loaded), pinsDot: Bool = false,
-        pinsLines: Bool = false, unpinnable: Bool = true, pinLine: Bool = false, ageGated: Bool = false
+        pinsLines: Bool = false, unpinnable: Bool = true, pinLine: Bool = false, ageGated: Bool = false,
+        mentions: MentionsPage = MentionsPage(
+            items: [], hasMore: false, state: .notLoaded,
+            filter: MentionsFilter(everyone: true, roles: true, guildId: nil))
     ) {
         self.ageGated = ageGated
+        mentionsPage = OSAllocatedUnfairLock(initialState: mentions)
         pinsPage = pins
         self.pinsDot = pinsDot
         self.pinsLines = pinsLines
@@ -294,6 +358,12 @@ nonisolated final class BrowserStore: Store, @unchecked Sendable {
     override func pins(channelId: ChannelId) -> PinsPage {
         channelId == FakeBrowserStore.parent
             ? pinsPage : PinsPage(items: [], hasMore: false, state: .notLoaded)
+    }
+
+    override func mentions() -> MentionsPage { mentionsPage.withLock { $0 } }
+
+    override func guild(id: GuildId) -> Guild? {
+        id == FakeBrowserStore.guild ? Guild(id: id, name: "Akari Lab", icon: nil) : nil
     }
 
     override func pinsUnread(channelId: ChannelId) -> Bool {

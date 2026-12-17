@@ -4257,6 +4257,8 @@ mod preparer {
         pub(super) ids: Vec<u64>,
         // The window's messages while the preparer ran: none of the batch may be in it yet.
         pub(super) window_before: Vec<u64>,
+        // The same for the recent mentions.
+        pub(super) mentions_before: Vec<u64>,
     }
 
     pub(super) struct Batches {
@@ -4295,7 +4297,19 @@ mod preparer {
                         .collect()
                 })
                 .unwrap_or_default();
-            self.seen.lock().unwrap().push(Batch { ids, window_before });
+            let mentions_before = self
+                .store
+                .mentions()
+                .items
+                .iter()
+                .map(|message| message.id.get())
+                .filter(|id| ids.contains(id))
+                .collect();
+            self.seen.lock().unwrap().push(Batch {
+                ids,
+                window_before,
+                mentions_before,
+            });
             messages.len() as u32
         }
     }
@@ -4525,6 +4539,7 @@ mod expressions;
 mod forum_posts;
 mod forum_unreads;
 mod images;
+mod mentions;
 mod notifications;
 mod pins;
 mod post_create;

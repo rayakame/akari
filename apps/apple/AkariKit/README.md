@@ -382,6 +382,27 @@ came near) loads the next page while Discord has more and the last page came and
 spinner under the rows. `jump(to:shift:)` jumps in the channel's list and closes the popout unless
 Shift is held; `unpin(_:shift:)` is a row's ✕ (`canUnpin(_:)`: the core's `unpin`), the question
 or at once with Shift, `unpinning` the rows whose ✕ is busy until Discord answers.
+`toggleInbox()` (the title bar's Inbox button, ⌘I) opens `inbox`, its `InboxModel`, or closes it
+(neither while `showsModal`); the inbox, the pins popout and the Threads browser take each other's
+place, and the core hears the inbox close (`Account.setInboxOpen`), which keeps a page's worth of
+rows. A new `InboxModel` tells the core its filter at once, so no frame shows another server's
+cards; `open()` tells the core the inbox shows and leaves the first page to the core
+(`Account.loadMentions`), and no later page is asked before it. `phase`, `rows` (each a
+`MessageListModel.Row` with the list's notice context, so a poll's result reads as the list's
+line, and the channel's `Header`: its name, the server and the category or parent, "N Members"
+for a group, the server's icon, the avatar or the group's icon), `hasMore`, `loadingMore`,
+`offersMore`, `offersRetry`, `reachedEnd()`, `loadMore()` and `retry()` work as the pins popout's,
+with the official empty state (`emptyTitle`, `protip`) and, *Akari*, a failed page told apart
+from it; while Discord has more, "Try Again" asks for the next page. A row behind an age gate the
+user hasn't agreed to (`hidesAccessories`) keeps its text alone, a lone link's included.
+`jump(to:shift:)` goes to the message where it lives (`SessionModel.jump(to:in:)`; a voice or
+stage chat's opens its server) and closes the inbox unless Shift is held; `remove(_:)` is the ✓,
+which takes the row at once, before the core hears of it, and keeps it out until Discord
+answered; neither marks anything read. `setFilter(_:)` keeps an `InboxFilter` (@everyone, roles,
+all servers) in `AccountMemory.inboxFilter`, for every account on the device as the official
+client keeps it, and asks for the new filter's first page; `offersServerFilter` says whether the
+menu has "Include all servers" (only in a server). "This server" follows the open server, and at
+home turns into all servers, saved.
 `threadForm` is the open channel's "New Thread" form (`ThreadFormModel`), in the split view's
 place: `openThreadForm(in:from:location:)` (a message's menu, the browser's Create and its empty
 state's "Create Thread", nothing where `threadCreation(in:)` or `Store.canStartThread` allows
@@ -454,6 +475,11 @@ dot of the header's channel (`pinsUnread`) when the batch names it, a mute or a 
 open popout's `PinsModel` rereads its list on `pinsChanged` (also its pinned replies' lines on
 `replyTargetsChanged`), asks for a list a new session left unloaded, and acks again on
 `pinsUnreadChanged`, asking the core for the list then too (a pin the gateway couldn't place).
+The open inbox's `InboxModel` rereads its list on `mentionsChanged`, a new session, an age gate,
+the display settings, a reply's target, a change to a channel of a row's server (or of the DMs),
+the server or the user's roles there, and any user's change (a row's text and reply line name
+people), and asks for a list left unloaded; `pendingLoad` is the load a change asked for, which
+tests wait on.
 
 Swift cancellation doesn't reach Rust, so the loop closes the subscription when its task is
 cancelled: by `close()`, or by releasing the session without calling it.

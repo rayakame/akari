@@ -92,7 +92,12 @@ records per channel with the client's title and body rule, cleared when the chan
 acked anywhere, found read past them by a new session or focused again, a resume's replay
 notifying once per channel after RESUMED and new forum and media posts named by their first
 message; and computes the app badge (Discord's Dock number: the rail's mentions but those of low
-importance, the DMs' unread messages and friend requests, else a dot);
+importance, the DMs' unread messages and friend requests, else a dot); and it keeps the inbox's
+recent mentions (pages of 25 under the filter the host keeps on the device, the first replacing
+the list, live mentions by the official client's rule once a page was asked for, kept current on
+every copy of a message, the ✓ and RECENT_MENTION_DELETE taking a row at once, the list not loaded
+but its rows kept after a new session or a filter change, a page's worth while the inbox is closed,
+no row of a channel the user may not see, and the age gate's text-only rows left to the host);
 `akari_core::media` gets images: keys by Discord's
 IDs, the size and form each box asks for (never fewer pixels than it covers on screen), downloads
 without the token on a client of their own (eight at a time, newest first, one per image however
@@ -118,8 +123,9 @@ and unpin a message, list what the emoji picker offers in a channel or search it
 channel's unread state, mentions and pins dot come from, get an image as the app would for
 a box of a given size, and print the notifications Akari would show in the official client's
 words, with the Dock badge, the status and quiet mode, for a window with or without focus and
-the channels it has open. `akari-ffi` exposes the client, both logins, `Account`, store reads, change events
-and the message APIs, including the send rules, the read calls and `end_session`, and images
+the channels it has open, and list the recent mentions and take one off (`mentions list|remove`).
+`akari-ffi` exposes the client, both logins, `Account`, store reads, change events and the
+message APIs, including the send rules, the read calls and `end_session`, and images
 (`PendingImage`, placeholders, layout, the records' image keys, a message's stickers and each custom
 emoji span's key, the display settings, the skin tone and its write, attachments with their kind, size, placeholder, key,
 place and cover, embeds with their text formatted by Discord's embed rules, the age gate and the
@@ -131,7 +137,8 @@ the emoji picker's reads, what a reply answers (its preview on one line, formatt
 reply, the pins dot, a channel's pins list, pinning, unpinning and acking pins, what the user may
 do with a message and marking unread from one, notifications (the records with their title, body
 rule and content parsed by the notification rules on read, each channel's IDs), the app badge,
-the status, quiet mode and the window's focus, through
+the status, quiet mode and the window's focus, the inbox's recent mentions (the page with its state
+and filter, the first and the next page, the ✓, the filter and whether the inbox shows), through
 UniFFI, and `apps/apple/AkariKit` is a Swift package around its
 XCFramework and generated bindings, with a Keychain token store, the view models (app,
 login, session, server, channel, DM and message lists, the composer with its pending reply
@@ -155,7 +162,10 @@ the core keeps posted once, in its order, with the official client's words for t
 author's round avatar, taken back when the core drops it or the account ends, none while desktop
 notifications are off, permission is denied or its prompt was dismissed, permission asked once a session is first online),
 the Dock's badge behind a tile protocol (the number, else a dot), a notification's click (the
-window forward and the channel opened, also for a click that launched Akari), and the
+window forward and the channel opened, also for a click that launched Akari), the inbox
+(`InboxModel`: the recent mentions page by page with each row's channel, the official empty state,
+a failed first load told apart, the ✓ taking the row at once, Jump with Shift, nothing marked
+read, the filter on the device for every account following the open server), and the
 image tier (`ImageCache`: the core's files decoded at the box's pixels off the main actor in
 two byte-bounded LRUs; `MotionPolicy`: whether an animation plays; `FramePlayer` and
 `AnimationClock`: Akari's own playback, a long GIF from four frames at a time; `ImageLog`: why
@@ -233,8 +243,10 @@ slowmode, Post); a media channel opens the same page as a gallery of 16:9 tiles;
 notifications show as banners on `UNUserNotificationCenter` (also while Akari is in front, the
 avatar attached, the default sound, grouped by channel, the last launch's removed), the Dock icon
 has the app badge, a banner's click brings the window forward on its channel, and closing the
-window hides Akari as the official client does (in full screen it leaves full screen); it shows
-the
+window hides Akari as the official client does (in full screen it leaves full screen); the title
+bar's Inbox button and ⌘I open the inbox popout (the filter menu, the Mentions tab, cards with the
+channel's header, Jump, which Shift keeps open, and ✓, page by page, the official empty state); it
+shows the
 connection state and reconnects. akari-core also has the SQLite disk
 cache (`akari_core::cache`): one file per account with the last session's state and recent
 messages, which the macOS app restores before the gateway connects. `akari-markdown` parses

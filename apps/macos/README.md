@@ -27,7 +27,9 @@ the header's Threads button and its popout, the "See all threads" modal, and the
 composer (a locked thread's banner), editing a message in its row and deleting one after the
 official question (`docs/ui/edit-delete.md`), pinned messages (`PinsPopout.swift`: the header's
 pins button with its dot, the popout from the button, ⌘P and a pin line's link, its cards with
-Jump and ✕; Pin and Unpin with their questions; `docs/ui/pins.md`), avatars and icons in every
+Jump and ✕; Pin and Unpin with their questions; `docs/ui/pins.md`), the inbox's recent mentions
+(`InboxPopout.swift`: the title bar's Inbox button, ⌘I, the popout with the filter menu and the
+Mentions tab, cards with the channel, Jump and ✓; `docs/ui/inbox.md`), avatars and icons in every
 place (`docs/ui/images.md`), and a
 message's attachments with their covers and the age gate (`docs/ui/attachments.md`), and its
 embeds: cards, media alone, galleries, GIFVs and the video pill, with their covers
@@ -169,12 +171,26 @@ later.
   the empty state with `PinsFooter`'s protip, or Akari's failed state, whose words and Try Again
   also stand under the cards after a failed reload (`PinsWords`). A `PinnedCard` holds a
   `PinnedPreview` (the list's row in a non-interactive `MessagePreviewView`) and, while the
-  pointer is over it, Jump and `UnpinButton` (busy while its unpin runs), also the card's
+  pointer is over it, Jump and the ✕ (a `CardIconButton`, busy while its unpin runs), also the card's
   VoiceOver actions; Shift at the click is read through `clickModifiers`. `ScrollEnd` asks for
   the next page near the list's end. Pin and Unpin come from the bar and the menu through the
   list's `MessageActionsModel`; their question is a `MessageQuestionView` over the popout, and
   `ChildWindows` gives the key back to the popout when it goes (`keyPanelAbove`). `PinsRenders`
   draws the popout, the questions, the button and the bar at 2x with `TEST_RUNNER_AKARI_RENDERS=1`.
+- **Inbox** (`docs/ui/inbox.md`): `InboxButton` at the title bar's trailing edge (`TitleBar`'s
+  trailing slot, 12 from the window's edge; the title bar is transparent, so it takes clicks) is
+  selected while the popout is open; View > Show Inbox (⌘I, `InboxCommands`, with ⌘P's checks)
+  toggles it too. `SessionView` shows `InboxPanel` in a key `ChildWindows` panel under the button,
+  right-aligned, over a clear shield as the pins popout, framed by `InboxLayout` from Discord's
+  numbers. `InboxPopoutView` is `InboxHeader` ("Inbox", `InboxFilterButton`'s menu of checkable
+  items from `InboxFilterButton.items(_:)`, the one `InboxTab`) over the spinner, the list, the
+  empty state or Akari's failed state (`InboxEmptyState`). An `InboxCard` reuses the pins card's
+  chrome and `PinnedPreview` (a system message as the list's line, through
+  `MessagePreviewView.show`) under `InboxChannelHeader` (the server's icon at 30, the avatar or
+  the DM list's `GroupIcon`, the channel's symbol and name, its place, a click that jumps, then
+  Jump and ✓ as `CardIconButton`s); the filter and the cards' buttons share `SecondaryIconFace`,
+  Shift at the click is read through `clickModifiers`, and the list pages as the pins popout's. `InboxRenders` draws the popout at 2x with
+  `TEST_RUNNER_AKARI_RENDERS=1`.
 - **Times** (today's time, "Yesterday at", day dividers) follow midnight, time zone and locale
   changes.
 - **Formatting** (`docs/ui/markdown.md`): `MessageText` builds a message's attributed string

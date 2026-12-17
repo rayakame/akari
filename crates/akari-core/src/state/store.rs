@@ -31,8 +31,9 @@ use super::types::{
 #[cfg(test)]
 use super::windows::DEFAULT_LIMITS;
 use super::windows::{
-    CachedMessages, CachedWindow, LoadKind, LoadTicket, MessageWindow, Outgoing, PinsAsk, PinsLoad,
-    PinsPage, StarterAsk, StarterFetch, WindowLimits,
+    CachedMessages, CachedWindow, LoadKind, LoadTicket, MentionsAsk, MentionsFilter, MentionsLoad,
+    MentionsPage, MessageWindow, Outgoing, PinsAsk, PinsLoad, PinsPage, StarterAsk, StarterFetch,
+    WindowLimits,
 };
 use crate::backlog::Backlog;
 use crate::emoji::{EmojiVersion, Query};
@@ -285,6 +286,7 @@ impl Store {
         let value = write(&mut inner, &mut events);
         let sooner = inner.state.take_sooner_deadline();
         inner.state.note_app_badge(&mut events);
+        inner.state.note_mentions(&mut events);
         #[cfg(test)]
         super::badges::hooks::writing(false);
         self.shared.changes.fetch_add(1, Ordering::Relaxed);
@@ -597,6 +599,57 @@ impl Store {
     pub(crate) fn abandon_pins(&self, ask: PinsAsk) {
         self.write("pins", |inner, events| {
             inner.state.abandon_pins(ask, events);
+        });
+    }
+
+    // Read first: a host asks each time its inbox opens.
+    pub(crate) fn begin_mentions(&self, load: MentionsLoad) -> Option<MentionsAsk> {
+        if !self.read(|inner| inner.state.wants_mentions(load)) {
+            return None;
+        }
+        self.write("mentions", |inner, events| {
+            inner.state.begin_mentions(load, events)
+        })
+    }
+
+    pub(crate) fn finish_mentions(
+        &self,
+        ask: MentionsAsk,
+        messages: Vec<model::Message>,
+        received: usize,
+    ) {
+        self.write("mentions", |inner, events| {
+            inner.state.finish_mentions(ask, messages, received, events);
+        });
+    }
+
+    pub(crate) fn fail_mentions(&self, ask: MentionsAsk) {
+        self.write("mentions", |inner, events| {
+            inner.state.fail_mentions(ask, events);
+        });
+    }
+
+    pub(crate) fn abandon_mentions(&self, ask: MentionsAsk) {
+        self.write("mentions", |inner, events| {
+            inner.state.abandon_mentions(ask, events);
+        });
+    }
+
+    pub(crate) fn remove_mention(&self, message: MessageId) {
+        self.write("mention removed", |inner, events| {
+            inner.state.remove_mention(message, events);
+        });
+    }
+
+    pub(crate) fn set_mentions_filter(&self, filter: MentionsFilter) {
+        self.write("mentions filter", |inner, events| {
+            inner.state.set_mentions_filter(filter, events);
+        });
+    }
+
+    pub(crate) fn set_inbox_open(&self, open: bool) {
+        self.write("inbox", |inner, events| {
+            inner.state.set_inbox_open(open, events);
         });
     }
 
@@ -1849,8 +1902,10 @@ impl Store {
         self.read(|inner| inner.state.starter_message(thread))
     }
 
+    /// A copy of the message the store has: a window's, a post's first message, a pin or a recent
+    /// mention.
     pub fn message(&self, channel: ChannelId, id: MessageId) -> Option<Arc<Message>> {
-        self.read(|inner| inner.state.message(channel, id))
+        self.read(|inner| inner.state.stored_message(channel, id))
     }
 
     /// The user's own edit of the message while Discord hasn't taken it: `Pending` while every
@@ -1910,6 +1965,14 @@ impl Store {
     /// [`Account::load_pins`](crate::Account::load_pins); read it again on `PinsChanged`.
     pub fn pins(&self, channel: ChannelId) -> PinsPage {
         self.read(|inner| inner.state.pins(channel))
+    }
+
+    /// The user's recent mentions, the newest first, as the inbox lists them: pages from
+    /// [`Account::load_mentions`](crate::Account::load_mentions), and live mentions under the
+    /// list's filter once one was asked for. Read it again on `MentionsChanged`. A message's
+    /// reactions are read by its own IDs; where [`Store::age_gate`] asks, only its text shows.
+    pub fn mentions(&self) -> MentionsPage {
+        self.read(|inner| inner.state.mentions())
     }
 
     /// The message a reply answers, by the IDs [`Message::replied_to`] gives (the target's
