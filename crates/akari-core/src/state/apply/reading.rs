@@ -1,17 +1,17 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use super::concern::{Concern, Counted};
 use super::{Derived, Entities, Journal, ReadyDiff, State};
 use crate::gateway::{ChannelUnread, MessageAck};
 use crate::model::{
-    self, ChannelId, ChannelType, GenericMarker, GuildId, MessageId, MessageType, Permissions,
-    RoleId, Snowflake, Timestamp, UserId,
+    self, ChannelId, GenericMarker, GuildId, MessageId, MessageType, Permissions, RoleId,
+    Snowflake, Timestamp, UserId,
 };
 use crate::state::badges::Dirty;
 use crate::state::events::StoreEvent;
 use crate::state::read_states::{Ack, AckBody, ReadState};
-use crate::state::settings::NotificationLevel;
-use crate::state::types::{Channel, Message, ThreadInfo};
+use crate::state::types::{Channel, Message};
 
 const MENTION_ON_ALL_MESSAGES: u64 = 1 << 5;
 // A channel and the thread beside it in the split view.
@@ -25,6 +25,15 @@ pub(super) struct Reading {
     seen: Option<MessageId>,
     // Read since the last READY: setting it again reads nothing.
     read: bool,
+}
+
+// What a live message did to its channel's read state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct ReadMessage {
+    // The user's own message moved the read state to it.
+    pub(super) by_message: Option<(ChannelId, MessageId)>,
+    // Past where the user read, seen for the first time, and not theirs but for a poll's result.
+    pub(super) fresh: bool,
 }
 
 // A channel marked unread locally: where its position went, and the count sent with it.
@@ -120,13 +129,15 @@ impl State {
     }
 
     // Runs before the message raises the channel's newest message, which a DM's start needs.
+    // `concern` is the message's in its channel.
     pub(super) fn read_message(
         &mut self,
         message: &model::Message,
-    ) -> Option<(ChannelId, MessageId)> {
+        concern: Option<Concern>,
+    ) -> ReadMessage {
         let Some(channel) = self.entities.channels.get(&message.channel_id).cloned() else {
             self.note_unknown_mention(message);
-            return None;
+            return ReadMessage::default();
         };
         let joined = self.entities.start_position(&channel);
         let mut position = self.entities.read_position(&channel);
@@ -141,17 +152,24 @@ impl State {
                 .read_states
                 .first_sight(channel.id, message.id)
         {
-            return None;
+            return ReadMessage::default();
         }
-        if Some(message.author.id) == self.entities.me() {
-            if message.kind != MessageType::PollResult
-                && self.entities.read_states.read_up_to(channel.id, message.id)
-            {
+        // The official client judges the user's own poll's result as anyone's (module 448761).
+        if Some(message.author.id) == self.entities.me() && message.kind != MessageType::PollResult
+        {
+            let by_message = self
+                .entities
+                .read_states
+                .read_up_to(channel.id, message.id)
+                .then_some((channel.id, message.id));
+            if by_message.is_some() {
                 self.post_ack_moved(channel.id);
                 self.release(channel.id);
-                return Some((channel.id, message.id));
             }
-            return None;
+            return ReadMessage {
+                by_message,
+                fresh: false,
+            };
         }
         let start = match joined {
             Some(joined) => Some(Snowflake::new(joined)),
@@ -161,10 +179,18 @@ impl State {
         if unstarted {
             self.entities.read_states.start(channel.id, start);
         }
-        if self.counts_as_mention(&channel, message, self.now_millis()) {
-            self.entities.read_states.mention(channel.id, start);
+        let every_message =
+            self.entities.settings.notification_flags & MENTION_ON_ALL_MESSAGES != 0;
+        if let Some(counted) = concern.and_then(|concern| concern.counts(every_message)) {
+            let low_importance = counted == Counted::EveryMessage;
+            self.entities
+                .read_states
+                .mention(channel.id, start, low_importance);
         }
-        None
+        ReadMessage {
+            by_message: None,
+            fresh: true,
+        }
     }
 
     // A mention that adds the user to a thread the store doesn't have yet: its THREAD_CREATE
@@ -174,7 +200,7 @@ impl State {
             return;
         };
         if !self.entities.guilds.contains_key(&guild)
-            || message.author.id == me
+            || (message.author.id == me && message.kind != MessageType::PollResult)
             || !message.mentions.iter().any(|user| user.id == me)
             || self.entities.read_states.ignores(message.author.id)
             || !self
@@ -187,40 +213,7 @@ impl State {
         let start = Snowflake::new(message.channel_id.get().saturating_sub(1));
         self.entities
             .read_states
-            .mention(message.channel_id, Some(start));
-    }
-
-    fn counts_as_mention(
-        &self,
-        channel: &Channel,
-        message: &model::Message,
-        now_millis: i64,
-    ) -> bool {
-        let Some(me) = self.entities.me() else {
-            return false;
-        };
-        if self.entities.read_states.ignores(message.author.id) {
-            return false;
-        }
-        let now = Timestamp::from_unix_millis(now_millis);
-        let mentions_me = message.mentions.iter().any(|user| user.id == me);
-        let Some(guild) = channel.guild_id else {
-            return message.kind != MessageType::RecipientRemove
-                && (mentions_me || !self.channel_muted_at(channel.id, now));
-        };
-        // Only a direct mention adds the user to a thread; nothing reaches one they haven't joined.
-        let member = channel.thread.as_deref().is_none_or(ThreadInfo::joined);
-        let counts = mentions_me
-            || (member
-                && (self.mentions_through_everyone_or_roles(
-                    Some(guild),
-                    message.mention_everyone,
-                    &message.mention_roles,
-                ) || self.counts_every_message(channel, guild, now)));
-        counts
-            && self
-                .permissions(channel.id, now_millis)
-                .is_some_and(|permissions| permissions.contains(Permissions::VIEW_CHANNEL))
+            .mention(message.channel_id, Some(start), false);
     }
 
     fn mentions_through_everyone_or_roles(
@@ -262,17 +255,6 @@ impl State {
                 &message.mention_roles,
             )
             || (channel.guild_id.is_none() && !self.channel_muted_at(channel.id, now))
-    }
-
-    fn counts_every_message(&self, channel: &Channel, guild: GuildId, now: Timestamp) -> bool {
-        self.entities.settings.notification_flags & MENTION_ON_ALL_MESSAGES != 0
-            && !matches!(
-                channel.kind,
-                ChannelType::GuildVoice | ChannelType::GuildStageVoice
-            )
-            && !self.channel_muted_at(channel.id, now)
-            && !self.guild_settings(Some(guild)).muted_now(now)
-            && self.notification_level(channel.id) == NotificationLevel::AllMessages
     }
 
     pub(super) fn apply_ack(&mut self, ack: &MessageAck) {
@@ -410,8 +392,11 @@ impl State {
     }
 
     // A channel that leaves was left by the user: its hold ends, and it is read no longer.
-    pub(crate) fn set_open(&mut self, channels: &[ChannelId]) {
+    pub(crate) fn set_open(&mut self, channels: &[ChannelId], events: &mut Vec<StoreEvent>) {
         let before = std::mem::replace(&mut self.open, channels.to_vec());
+        for channel in channels.iter().filter(|channel| !before.contains(channel)) {
+            self.notifications.clear(*channel, events);
+        }
         let left = |channel: &ChannelId| before.contains(channel) && !channels.contains(channel);
         self.held.retain(|held| channels.contains(held));
         self.reading.retain(|reading| !left(&reading.channel));
@@ -713,7 +698,7 @@ impl State {
             let delta = current.mentions - after.mentions;
             match undo {
                 Some(mut state) => {
-                    state.mentions = state.mentions.saturating_add(delta);
+                    state.count(delta, current.low_importance);
                     Some(state)
                 }
                 None => {
@@ -728,6 +713,7 @@ impl State {
                         acked,
                         mentions: delta,
                         estimated: true,
+                        low_importance: current.low_importance,
                     })
                 }
             }
@@ -840,6 +826,7 @@ impl State {
                     acked: Some(acked),
                     mentions,
                     estimated: false,
+                    low_importance: ready.is_some_and(|state| state.low_importance),
                 },
             );
         }

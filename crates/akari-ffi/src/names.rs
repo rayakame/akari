@@ -11,6 +11,8 @@ pub(crate) struct Names<'a> {
     current: Option<Arc<state::CurrentUser>>,
     guild_id: Option<GuildId>,
     guild: Option<Arc<state::Guild>>,
+    // A notification names channels the user can't view, as the client does (module 451909).
+    notification: bool,
 }
 
 // A message names the users it mentions; a preview without it only its author, not a webhook.
@@ -28,13 +30,34 @@ fn known(name: &str) -> MentionName {
 
 impl<'a> Names<'a> {
     pub(crate) fn new(store: &'a state::Store, channel: ChannelId) -> Self {
-        let guild_id = store.channel(channel).and_then(|channel| channel.guild_id);
+        Self::in_guild(store, channel, None, false)
+    }
+
+    pub(crate) fn in_guild(
+        store: &'a state::Store,
+        channel: ChannelId,
+        guild_id: Option<GuildId>,
+        notification: bool,
+    ) -> Self {
+        let guild_id = store
+            .channel(channel)
+            .and_then(|channel| channel.guild_id)
+            .or(guild_id);
         Self {
             store: Some(store),
             current: store.current_user(),
             guild_id,
             guild: guild_id.and_then(|guild| store.guild(guild)),
+            notification,
         }
+    }
+
+    pub(crate) fn for_notification(
+        store: &'a state::Store,
+        channel: ChannelId,
+        guild_id: Option<GuildId>,
+    ) -> Self {
+        Self::in_guild(store, channel, guild_id, true)
     }
 
     pub(crate) fn none() -> Self {
@@ -43,6 +66,7 @@ impl<'a> Names<'a> {
             current: None,
             guild_id: None,
             guild: None,
+            notification: false,
         }
     }
 
@@ -114,10 +138,14 @@ impl<'a> Names<'a> {
                 None => (MentionName::NotLoaded, None),
             };
         };
-        let viewable = store
-            .permissions(id)
-            .is_none_or(|permissions| permissions.contains(Permissions::VIEW_CHANNEL));
-        let name = if !viewable {
+        let hidden = if self.notification {
+            channel.is_obfuscated()
+        } else {
+            !store
+                .permissions(id)
+                .is_none_or(|permissions| permissions.contains(Permissions::VIEW_CHANNEL))
+        };
+        let name = if hidden {
             MentionName::NoAccess
         } else if let Some(name) = &channel.name {
             known(name)

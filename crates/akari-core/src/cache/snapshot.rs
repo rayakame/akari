@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use super::{Cache, CacheError, Writer};
 use crate::model::ChannelId;
 use crate::state::apply::Entities;
-use crate::state::{CachedWindow, Message, ReadStates, Store, UserSettings};
+use crate::state::{
+    CachedWindow, ChannelSettings, GuildSettings, Message, ReadStates, Store, UserSettings,
+};
 
 pub(crate) const MESSAGES_PER_CHANNEL: usize = 50;
 pub(crate) const CHANNELS_WITH_MESSAGES: usize = 50;
@@ -107,6 +109,29 @@ fn diff<'w, K: Copy + Eq + Hash, T: PartialEq>(
     Ok(counts)
 }
 
+// The forums' "New Posts Created" choice isn't cached (docs/protocol/cache.md).
+fn same_guild_settings(a: &Arc<GuildSettings>, b: &Arc<GuildSettings>) -> bool {
+    if Arc::ptr_eq(a, b) {
+        return true;
+    }
+    let cached = |channel: &ChannelSettings| ChannelSettings {
+        new_forum_threads: None,
+        ..*channel
+    };
+    let same_channels = Arc::ptr_eq(&a.channels, &b.channels)
+        || (a.channels.len() == b.channels.len()
+            && a.channels.iter().all(|(id, channel)| {
+                b.channels
+                    .get(id)
+                    .is_some_and(|other| cached(channel) == cached(other))
+            }));
+    same_channels
+        && GuildSettings {
+            channels: Arc::clone(&b.channels),
+            ..(**a).clone()
+        } == **b
+}
+
 fn settings_changes(
     old: &UserSettings,
     new: &UserSettings,
@@ -117,7 +142,7 @@ fn settings_changes(
         if !old
             .guilds
             .get(guild)
-            .is_some_and(|known| same(known, settings))
+            .is_some_and(|known| same_guild_settings(known, settings))
         {
             writer.put_guild_settings(*guild, settings)?;
             counts.0 += 1;

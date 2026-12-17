@@ -342,7 +342,7 @@ impl Task {
                     self.expire_session(self.wall());
                     let handshake = match self.session.handshake() {
                         Handshake::Identify => {
-                            outgoing::identify(&self.token, self.client.properties())
+                            outgoing::identify(&self.token, &self.client.identify_properties())
                         }
                         Handshake::Resume { session_id, seq } => {
                             outgoing::resume(&self.token, session_id, seq)

@@ -76,6 +76,29 @@ pub struct Message {
     /// The thread started from this message, with the user's thread member when joined.
     #[serde(default, deserialize_with = "default_on_error")]
     pub thread: Option<Box<Channel>>,
+    #[serde(default, deserialize_with = "default_on_error")]
+    pub poll: Option<MessagePoll>,
+    /// On an app's message made by a command or a component.
+    #[serde(default, deserialize_with = "default_on_error")]
+    pub interaction_metadata: Option<InteractionMetadata>,
+}
+
+/// The interaction an app's message answers; Akari reads only who ran it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct InteractionMetadata {
+    pub user: User,
+}
+
+/// A poll on a message; Akari reads only its question.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct MessagePoll {
+    pub question: PollMedia,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct PollMedia {
+    #[serde(default)]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -422,6 +445,14 @@ int_enum! {
     }
 }
 
+impl MessageType {
+    // A person's message, every other type a system line: the official client's USER_MESSAGE
+    // (module 448761, 0.0.427).
+    pub(crate) fn is_user_message(self) -> bool {
+        matches!(u16::from(self), 0 | 19 | 20 | 23 | 26 | 41 | 45 | 47 | 68)
+    }
+}
+
 int_enum! {
     /// Whether a message reference is a reply-like link or a forward.
     #[derive(Default)]
@@ -438,5 +469,19 @@ int_enum! {
         Apng = 2,
         Lottie = 3,
         Gif = 4,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_users_message_is_one_of_the_official_clients_types() {
+        let users: Vec<u16> = (0..=100)
+            .filter(|kind| MessageType::from(*kind).is_user_message())
+            .collect();
+
+        assert_eq!(users, [0, 19, 20, 23, 26, 41, 45, 47, 68]);
     }
 }

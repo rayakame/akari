@@ -792,8 +792,8 @@ What akari-core keeps of an attachment, and the requests behind its covers
   with a network or server error or a rate limit goes again with the next READY or page while the
   media is still unscanned; a READY forgets the asks of messages no window, starter or pins list
   shows.*
-- A DM's covers depend on whether the author is a friend: RELATIONSHIP_ADD and _REMOVE update
-  that author's messages with media.
+- A DM's covers depend on whether the author is a friend: RELATIONSHIP_ADD, _UPDATE and _REMOVE
+  update that author's messages with media.
 - The user's `nsfw_allowed` (READY's user, USER_UPDATE) is `false` for a user Discord knows is
   under 18 and missing while it doesn't know. A guild's `owner_configured_content_level` 1
   (explicit) or 3 (age-restricted) gates every channel; channels and their threads carry `nsfw`.

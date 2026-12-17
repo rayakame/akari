@@ -599,11 +599,13 @@ fn ready_reads_the_relationships() {
                 id: Snowflake::new(100_000_000_000_000_003),
                 kind: RelationshipType::Friend,
                 user_ignored: true,
+                is_spam_request: false,
             },
             Relationship {
                 id: Snowflake::new(100_000_000_000_000_004),
                 kind: RelationshipType::Blocked,
                 user_ignored: false,
+                is_spam_request: false,
             },
         ]
     );
@@ -1849,6 +1851,7 @@ fn relationship_events_decode() {
             id: Snowflake::new(100_000_000_000_000_005),
             kind: RelationshipType::Blocked,
             user_ignored: false,
+            is_spam_request: false,
         }
     );
 
@@ -1862,7 +1865,9 @@ fn relationship_events_decode() {
         updated,
         RelationshipUpdate {
             id: Snowflake::new(100_000_000_000_000_003),
+            kind: Some(RelationshipType::Friend),
             user_ignored: Some(false),
+            is_spam_request: None,
         }
     );
 
@@ -1876,6 +1881,7 @@ fn relationship_events_decode() {
         removed,
         RelationshipRemove {
             id: Snowflake::new(100_000_000_000_000_004),
+            user_ignored: false,
         }
     );
 }
@@ -1889,6 +1895,27 @@ fn a_relationship_update_without_the_ignored_flag_leaves_it_unknown() {
         panic!("expected RELATIONSHIP_UPDATE");
     };
 
+    assert_eq!(updated.user_ignored, None);
+}
+
+#[test]
+fn relationship_events_say_whether_a_request_is_spam() {
+    let DispatchEvent::RelationshipAdd(added) = dispatch(
+        "RELATIONSHIP_ADD",
+        r#"{"id": "100000000000000005", "type": 3, "user_ignored": false, "is_spam_request": true}"#,
+    ) else {
+        panic!("expected RELATIONSHIP_ADD");
+    };
+    let DispatchEvent::RelationshipUpdate(updated) = dispatch(
+        "RELATIONSHIP_UPDATE",
+        r#"{"id": "100000000000000005", "type": 3, "is_spam_request": false}"#,
+    ) else {
+        panic!("expected RELATIONSHIP_UPDATE");
+    };
+
+    assert_eq!(added.kind, RelationshipType::IncomingRequest);
+    assert!(added.is_spam_request);
+    assert_eq!(updated.is_spam_request, Some(false));
     assert_eq!(updated.user_ignored, None);
 }
 

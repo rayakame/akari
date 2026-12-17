@@ -27,11 +27,13 @@ surprises we found.
   reactions, the quick reactions, search
 - [rate-limits.md](rate-limits.md): per-route and global REST limits and how Akari stays
   within them
-- [user-settings.md](user-settings.md): the settings proto (server folders and order) and
-  the user guild settings (mutes, notification levels, suppress settings), and opt-in
-  channels, which Akari doesn't read yet
+- [user-settings.md](user-settings.md): the settings proto (server folders and order, the
+  display settings, the status and quiet mode) and the user guild settings (mutes,
+  notification levels, suppress settings), and opt-in channels
 - [read-states.md](read-states.md): read states, the unread rule, mention counting and the
   badges on channels, servers, folders and DMs
+- [notifications.md](notifications.md): which messages notify and in which words, the records
+  and their events, window focus, a resume's replay, and the app badge
 - [cache.md](cache.md): the SQLite disk cache per account, the cold start from it, and when
   it's written and deleted
 - [cdn.md](cdn.md): images from Discord's CDN and media proxy: URLs, sizes and forms, signed

@@ -16,7 +16,7 @@ use crate::gateway::{Gateway, GatewayError};
 use crate::media::url::Hosts;
 use crate::media::{ImageDirs, MediaClient};
 use crate::model::{Snowflake, UserId, UserMarker};
-use crate::properties::ClientProperties;
+use crate::properties::{ClientProperties, app_state};
 use crate::rest::{BuildError, RequestExtras, RestClient};
 use crate::state::DEFAULT_LIMITS;
 use crate::token_store::{TokenStore, TokenStoreError};
@@ -335,6 +335,17 @@ impl DiscordClient {
 
     pub(crate) fn rest(&self) -> &RestClient {
         &self.inner.rest
+    }
+
+    // Later requests and the next Identify say whether the app has focus.
+    pub(crate) fn set_app_focused(&self, focused: bool) {
+        self.inner.rest.set_app_focused(focused);
+    }
+
+    pub(crate) fn identify_properties(&self) -> ClientProperties {
+        let mut properties = self.inner.properties.clone();
+        properties.client_app_state = app_state(self.inner.rest.app_focused()).to_owned();
+        properties
     }
 
     pub(crate) fn media(&self) -> Arc<MediaClient> {

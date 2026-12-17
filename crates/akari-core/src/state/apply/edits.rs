@@ -289,6 +289,7 @@ impl State {
         counted: bool,
         events: &mut Vec<StoreEvent>,
     ) {
+        self.notifications.forget_replayed(channel, ids);
         let mut boxes = counted && self.count_deleted(channel, ids);
         for id in ids {
             boxes |= self.delete_latest(channel, *id);

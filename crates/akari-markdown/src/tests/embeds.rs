@@ -76,6 +76,24 @@ fn a_title_keeps_styles_but_no_mentions_or_blocks() {
 }
 
 #[test]
+fn a_title_keeps_slash_commands() {
+    for links in [true, false] {
+        let title = parse_embed("run </ping:123456789012345678>", EmbedText::Title { links });
+
+        assert!(
+            has_inline(&title, |kind| matches!(
+                kind,
+                InlineKind::Command {
+                    id: 123_456_789_012_345_678,
+                    ..
+                }
+            )),
+            "{title:?}"
+        );
+    }
+}
+
+#[test]
 fn a_linked_title_has_no_links_of_its_own() {
     let title = parse_embed(MIXED, EmbedText::Title { links: false });
 

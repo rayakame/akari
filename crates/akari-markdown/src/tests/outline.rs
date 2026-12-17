@@ -143,7 +143,7 @@ fn attrs(inline: &Inline) -> String {
     attrs.join(" ")
 }
 
-fn token(kind: &InlineKind, source: &str) -> String {
+pub(crate) fn token(kind: &InlineKind, source: &str) -> String {
     match kind {
         InlineKind::Break => "br".into(),
         InlineKind::UserMention(id) => format!("@user:{id}"),

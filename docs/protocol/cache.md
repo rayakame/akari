@@ -21,6 +21,10 @@ from it at once; READY then brings only what changed. Linux and Android get it w
   which DMs' media is covered as a stranger's; none arrive before READY brings them again, and
   until then a DM's media is covered as a stranger's.
 - Which explicit content scans were asked or given up on: a session's own.
+- Notifications, the synced status and quiet mode, the forums' "New Posts Created" choice and
+  the friend requests the app badge counts: READY brings them before any message notifies, and
+  until then the restored app badge counts no requests
+  ([notifications.md](notifications.md#the-app-badge)).
 
 ## One file per account
 
@@ -129,7 +133,8 @@ never touches it: it only bumps a change counter in the store.
   same content writes nothing. The first comparison is against what the file held at open.
 - **Settings** are diffed the same way: one row per guild whose settings changed, the folders
   and the notification flags only when they did. Category collapse isn't cached (the official
-  clients don't sync it; Akari keeps it in the app).
+  clients don't sync it; Akari keeps it in the app). Nor is a forum's "New Posts Created"
+  choice, and the comparison leaves it out, so a launch that brings it back writes nothing.
 - **Caps:** the newest 50 messages of the 50 most recently viewed channels. A window that
   drops out of memory keeps its rows in the file; past the 50th channel the least recently
   viewed lose theirs, and so do channels that are gone. Free pages past 256 go back to the

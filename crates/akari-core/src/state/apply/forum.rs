@@ -1196,6 +1196,7 @@ impl State {
 
     pub(crate) fn connection_lost(&mut self) {
         self.post_counts.resuming = true;
+        self.notifications.begin_replay();
     }
 
     fn give_up_forum_unreads(&mut self) {

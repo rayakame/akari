@@ -223,7 +223,8 @@ fn an_ack_carries_the_read_state_from_before_it() {
         Some(Some(ReadState {
             acked: Some(Snowflake::new(NEWEST)),
             mentions: 1,
-            estimated: false
+            estimated: false,
+            low_importance: false,
         })),
         "Akari's own position, with the new message's mention"
     );
@@ -1114,6 +1115,7 @@ fn a_refused_ack_restores_the_channel_and_keeps_an_in_flight_mention() {
             acked: before.acked,
             mentions: before.mentions + 1,
             estimated: before.estimated,
+            low_importance: false,
         })
     );
     assert_eq!(
@@ -1204,7 +1206,7 @@ fn a_refused_mark_unread_restores_the_channel_and_keeps_an_in_flight_mention() {
 fn guild_recovery_after_outage_clears_read_states_and_holds_for_omitted_channels() {
     let mut state = general_read();
     showing(&mut state, GENERAL, &[NEWEST - 1, NEWEST]);
-    state.set_open(&[id(GENERAL)]);
+    state.set_open(&[id(GENERAL)], &mut Vec::new());
     reading(&mut state, Some(GENERAL));
     let now = state.now_millis();
     assert!(
@@ -1244,6 +1246,7 @@ fn undo_ack_in_flight_mention_delta_fallback_and_mismatch_guards() {
         acked: Some(Snowflake::new(NEWEST)),
         mentions: 2,
         estimated: false,
+        low_importance: false,
     });
     state.entities.read_states.restore(
         dm,
@@ -1251,6 +1254,7 @@ fn undo_ack_in_flight_mention_delta_fallback_and_mismatch_guards() {
             acked: Some(Snowflake::new(NEWEST)),
             mentions: 5,
             estimated: false,
+            low_importance: false,
         }),
     );
     assert!(state.undo_ack(dm, None, after_dm, false, &mut Vec::new()));
@@ -1260,6 +1264,7 @@ fn undo_ack_in_flight_mention_delta_fallback_and_mismatch_guards() {
             acked: Some(Snowflake::new(NEWEST)),
             mentions: 3,
             estimated: true,
+            low_importance: false,
         })
     );
 
@@ -1268,11 +1273,13 @@ fn undo_ack_in_flight_mention_delta_fallback_and_mismatch_guards() {
         acked: Some(Snowflake::new(NEWEST - 5)),
         mentions: 4,
         estimated: false,
+        low_importance: false,
     });
     let after_gen = Some(ReadState {
         acked: Some(Snowflake::new(NEWEST)),
         mentions: 2,
         estimated: false,
+        low_importance: false,
     });
     state.entities.read_states.restore(
         id(GENERAL),
@@ -1280,6 +1287,7 @@ fn undo_ack_in_flight_mention_delta_fallback_and_mismatch_guards() {
             acked: Some(Snowflake::new(NEWEST)),
             mentions: 5,
             estimated: false,
+            low_importance: false,
         }),
     );
     assert!(state.undo_ack(id(GENERAL), undo_prev, after_gen, false, &mut Vec::new()));
@@ -1289,6 +1297,7 @@ fn undo_ack_in_flight_mention_delta_fallback_and_mismatch_guards() {
             acked: Some(Snowflake::new(NEWEST - 5)),
             mentions: 7,
             estimated: false,
+            low_importance: false,
         })
     );
 
@@ -1297,6 +1306,7 @@ fn undo_ack_in_flight_mention_delta_fallback_and_mismatch_guards() {
         acked: Some(Snowflake::new(NEWEST)),
         mentions: 5,
         estimated: true,
+        low_importance: false,
     });
     state.entities.read_states.restore(id(GENERAL), current_est);
     assert!(!state.undo_ack(id(GENERAL), undo_prev, after_gen, false, &mut Vec::new()));
@@ -1307,6 +1317,7 @@ fn undo_ack_in_flight_mention_delta_fallback_and_mismatch_guards() {
         acked: Some(Snowflake::new(NEWEST)),
         mentions: 1,
         estimated: false,
+        low_importance: false,
     });
     state
         .entities

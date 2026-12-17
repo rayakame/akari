@@ -79,6 +79,26 @@ async fn identify_presents_the_same_client_as_rest() {
 }
 
 #[tokio::test]
+async fn identify_names_the_app_state_the_host_reported() {
+    let mut fake = FakeGateway::start().await;
+    let client = client(&fake);
+    let gateway = Gateway::start(client.clone(), Token::new(TOKEN.to_owned()), timing()).unwrap();
+    gateway.connect().unwrap();
+
+    client.set_app_focused(false);
+    let mut connection = fake.accept().await;
+    let identify = connection.handshake(60_000).await;
+    connection.ready(1, SESSION, &fake.resume_url()).await;
+    next(&gateway).await;
+    client.set_app_focused(true);
+    connection.send(json!({"op": 9, "d": false})).await;
+    let again = fake.accept().await.handshake(60_000).await;
+
+    assert_eq!(identify["d"]["properties"]["client_app_state"], "unfocused");
+    assert_eq!(again["d"]["properties"]["client_app_state"], "focused");
+}
+
+#[tokio::test]
 async fn heartbeats_carry_the_last_sequence() {
     let mut fake = FakeGateway::start().await;
     let gateway = start(&fake);

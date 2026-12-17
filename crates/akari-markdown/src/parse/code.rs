@@ -60,14 +60,20 @@ impl Parser {
         } else {
             input.pieces(code, |span| pieces.push(span));
         }
-        Some(Match::new(
+        let source = input.span(at..close + FENCE.len());
+        let node = if self.rules.line || self.rules.inline_code_first {
+            Node::Code {
+                code: pieces,
+                source,
+            }
+        } else {
             Node::CodeBlock {
                 language: language.map(|l| input.span(l)),
                 code: pieces,
-                source: input.span(at..close + FENCE.len()),
-            },
-            close + FENCE.len(),
-        ))
+                source,
+            }
+        };
+        Some(Match::new(node, close + FENCE.len()))
     }
 
     fn fence_after(&mut self, text: &str, start: usize, frame: &mut Frame) -> Option<usize> {

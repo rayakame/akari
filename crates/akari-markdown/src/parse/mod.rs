@@ -18,28 +18,47 @@ pub(crate) struct Parser {
     pub(crate) rules: Rules,
 }
 
-/// Which of Discord's rules apply: all of them in a message, fewer in an embed's text.
+/// Which of Discord's rules apply: all of them in a message, fewer in an embed's text or a
+/// notification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Rules {
-    /// Code blocks, quotes and subtext.
+    /// Code blocks; without them a fenced block is inline code.
     pub(crate) blocks: bool,
-    /// Users, roles, channels, @everyone and @here, and `<id:…>` navigation.
+    /// Quotes and subtext.
+    pub(crate) quotes: bool,
+    /// Bold, italic, underline and strikethrough.
+    pub(crate) emphasis: bool,
+    /// Users, roles, channels and `<id:…>` navigation.
     pub(crate) mentions: bool,
+    /// @everyone and @here.
+    pub(crate) everyone: bool,
+    /// Slash commands.
+    pub(crate) commands: bool,
     pub(crate) links: bool,
     pub(crate) lists: bool,
     pub(crate) headings: bool,
+    /// A backslash escapes the character after it.
+    pub(crate) escapes: bool,
     /// A reply's one-line preview: no quotes, and a code block is inline code.
     pub(crate) line: bool,
+    /// A notification: inline code first, then a code block, which is inline code too.
+    pub(crate) inline_code_first: bool,
 }
 
 impl Rules {
     pub(crate) const MESSAGE: Rules = Rules {
         blocks: true,
+        quotes: true,
+        emphasis: true,
         mentions: true,
+        everyone: true,
+        commands: true,
         links: true,
         lists: true,
         headings: true,
+        escapes: true,
         line: false,
+        inline_code_first: false,
     };
 }
 
@@ -392,7 +411,7 @@ impl Parser {
         let mut frame = Frame::boxed(range.start);
         while at < range.end {
             self.steps += 1;
-            if ctx.escapes() && bytes[at] == b'\\' && at + 1 < range.end {
+            if self.rules.escapes && ctx.escapes() && bytes[at] == b'\\' && at + 1 < range.end {
                 at += 1 + char_len(&input.text, at + 1);
                 continue;
             }
@@ -434,20 +453,21 @@ impl Parser {
         }
         let nest = ctx.depth < MAX_DEPTH;
         let rules = self.rules;
+        let emphasis = nest && rules.emphasis;
         // Fallback chains live in their own calls: a link check runs inside this frame.
         match input.text.as_bytes()[at] {
             b'`' => self.backtick(input, at, range, ctx, frame),
             b'*' => self.asterisk(input, at, range, ctx, frame),
-            b'_' if nest => self.underscore(input, at, range, ctx, frame),
-            b'~' if nest => self.strike(input, at, range, ctx, frame),
+            b'_' if emphasis => self.underscore(input, at, range, ctx, frame),
+            b'~' if emphasis => self.strike(input, at, range, ctx, frame),
             b'|' if nest => self.spoiler(input, at, range, ctx, frame),
             b'<' => self.angle(input, at, range, frame),
-            b'@' if rules.mentions => self.everyone(input, at, range),
+            b'@' if rules.everyone => self.everyone(input, at, range),
             b'h' | b's' if rules.links => self.plain_url(input, at, range, ctx),
             b'[' if nest && rules.links => self.masked_link(input, at, range, ctx, frame),
             b'-' if nest => self.dash(input, at, range, ctx),
             b'#' => self.hash(input, at, range, ctx),
-            b'>' if nest && rules.blocks && !rules.line => self.quote(input, at, range, ctx),
+            b'>' if nest && rules.quotes && !rules.line => self.quote(input, at, range, ctx),
             b'0'..=b'9' => self.digit(input, at, range, ctx),
             b':' => self.shortcode(input, at, range),
             0x80.. => self.emoji(input, at, range),
@@ -489,24 +509,20 @@ impl Parser {
         ctx: Ctx,
         frame: &mut Frame,
     ) -> Option<Match> {
-        let block = self
-            .rules
-            .blocks
-            .then(|| self.code_block(input, at, range, frame))
-            .flatten();
-        match block {
-            Some(Match {
-                node: Node::CodeBlock { code, source, .. },
-                next,
-                nested,
-            }) if self.rules.line => Some(Match {
-                node: Node::Code { code, source },
-                next,
-                nested,
-            }),
-            Some(block) => Some(block),
-            None => self.inline_code(input, at, range, ctx, frame),
+        let Rules {
+            blocks,
+            inline_code_first,
+            ..
+        } = self.rules;
+        if blocks && inline_code_first {
+            return self
+                .inline_code(input, at, range, ctx, frame)
+                .or_else(|| self.code_block(input, at, range, frame));
         }
+        blocks
+            .then(|| self.code_block(input, at, range, frame))
+            .flatten()
+            .or_else(|| self.inline_code(input, at, range, ctx, frame))
     }
 
     fn asterisk(
@@ -519,7 +535,8 @@ impl Parser {
     ) -> Option<Match> {
         let nest = ctx.depth < MAX_DEPTH;
         let lists = nest && self.rules.lists;
-        nest.then(|| self.star(input, at, range, ctx, frame))
+        (nest && self.rules.emphasis)
+            .then(|| self.star(input, at, range, ctx, frame))
             .flatten()
             .or_else(|| self.emoji(input, at, range))
             .or_else(|| lists.then(|| self.list(input, at, range, ctx)).flatten())
@@ -532,11 +549,9 @@ impl Parser {
         range: &Range<usize>,
         frame: &mut Frame,
     ) -> Option<Match> {
-        let Rules {
-            mentions, links, ..
-        } = self.rules;
+        let links = self.rules.links;
         self.angle_in_link(input, at, range)
-            .or_else(|| self.angle_mention(input, at, range, mentions))
+            .or_else(|| self.angle_mention(input, at, range))
             .or_else(|| {
                 links
                     .then(|| self.angle_link(input, at, range, frame))
@@ -547,8 +562,8 @@ impl Parser {
     }
 
     fn dash(&mut self, input: &Input, at: usize, range: &Range<usize>, ctx: Ctx) -> Option<Match> {
-        let Rules { blocks, lists, .. } = self.rules;
-        blocks
+        let Rules { quotes, lists, .. } = self.rules;
+        quotes
             .then(|| self.subtext(input, at, range, ctx))
             .flatten()
             .or_else(|| lists.then(|| self.list(input, at, range, ctx)).flatten())

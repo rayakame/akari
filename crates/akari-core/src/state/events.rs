@@ -79,6 +79,21 @@ pub enum StoreEvent {
     PinsChanged {
         channel_id: ChannelId,
     },
+    /// A notification for the message arrived: read
+    /// [`Store::notification`](super::Store::notification), and
+    /// [`Store::notification_ids`](super::Store::notification_ids) for the channel's others,
+    /// whose oldest beyond twenty went.
+    NotificationAdded {
+        channel_id: ChannelId,
+        message_id: MessageId,
+    },
+    /// The channel's notifications went: it was opened, read here or elsewhere, or the window
+    /// gained focus with it open.
+    NotificationsCleared {
+        channel_id: ChannelId,
+    },
+    /// [`Store::app_badge`](super::Store::app_badge) changed.
+    AppBadgeChanged,
     /// The thread joined or left its guild's [`channel_list`](super::Store::channel_list) while
     /// it didn't change itself: its inactivity window ended, it was read past it, or a message
     /// came after it.
