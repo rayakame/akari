@@ -1546,45 +1546,6 @@ impl ReadStateRow {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_user_row_from_before_zeros_reads_as_migrated() {
-        let row: UserRow = serde_json::from_str(
-            r#"{"id":7,"username":"hook","discriminator":0,"bot":true,"public_flags":0}"#,
-        )
-        .unwrap();
-
-        assert_eq!(User::from(row).discriminator, Discriminator::Migrated);
-    }
-
-    #[test]
-    fn discriminators_round_trip() {
-        for discriminator in [
-            Discriminator::Migrated,
-            Discriminator::Zeros,
-            Discriminator::Tag(1337),
-        ] {
-            let user = User {
-                id: Snowflake::new(7),
-                username: "hook".into(),
-                global_name: None,
-                discriminator,
-                avatar: None,
-                bot: true,
-                system: false,
-                public_flags: 0,
-            };
-            let json = serde_json::to_string(&UserRow::from(&user)).unwrap();
-            let read: UserRow = serde_json::from_str(&json).unwrap();
-
-            assert_eq!(User::from(read).discriminator, discriminator, "{json}");
-        }
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 pub(super) struct ReactionUseRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1622,6 +1583,45 @@ impl From<ReactionUseRow> for ReactionUse {
             emoji,
             count: row.count,
             last_used: row.last,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_user_row_from_before_zeros_reads_as_migrated() {
+        let row: UserRow = serde_json::from_str(
+            r#"{"id":7,"username":"hook","discriminator":0,"bot":true,"public_flags":0}"#,
+        )
+        .unwrap();
+
+        assert_eq!(User::from(row).discriminator, Discriminator::Migrated);
+    }
+
+    #[test]
+    fn discriminators_round_trip() {
+        for discriminator in [
+            Discriminator::Migrated,
+            Discriminator::Zeros,
+            Discriminator::Tag(1337),
+        ] {
+            let user = User {
+                id: Snowflake::new(7),
+                username: "hook".into(),
+                global_name: None,
+                discriminator,
+                avatar: None,
+                bot: true,
+                system: false,
+                public_flags: 0,
+            };
+            let json = serde_json::to_string(&UserRow::from(&user)).unwrap();
+            let read: UserRow = serde_json::from_str(&json).unwrap();
+
+            assert_eq!(User::from(read).discriminator, discriminator, "{json}");
         }
     }
 }
