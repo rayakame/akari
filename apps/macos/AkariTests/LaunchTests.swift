@@ -1,6 +1,7 @@
 import AkariKit
 import Foundation
 import Testing
+import UserNotifications
 
 @testable import Akari
 
@@ -8,6 +9,14 @@ struct LaunchTests {
     @Test
     func theAppDoesntStartUnderTests() {
         #expect(Launch.isTesting)
+    }
+
+    // CI must never post a notification or ask for permission: no app, no presenter, and the
+    // centre's delegate unset.
+    @Test
+    func theTestHostPostsNothing() {
+        #expect(Launch.start(MemoryDefaults()).app == nil)
+        #expect(UNUserNotificationCenter.current().delegate == nil)
     }
 
     @Test

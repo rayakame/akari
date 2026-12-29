@@ -68,8 +68,13 @@ final class FakeAccount: Account, @unchecked Sendable {
         return FakePendingImage(request: request, answer: imageAnswer.current)
     }
 
+    // What the core had heard of the window's focus when the session first connected.
+    let focusBeforeConnect = Locked<[Bool]?>(nil)
+
     override func connect() throws {
         log.append(.connect)
+        let told = focusCalls.current
+        focusBeforeConnect.withLock { $0 = $0 ?? told }
         if let error = connectError.current {
             throw error
         }
@@ -137,6 +142,12 @@ final class FakeAccount: Account, @unchecked Sendable {
         listCalls.withLock { $0.append("open") }
         openCalls.withLock { $0.append(channelIds) }
         held.withLock { $0.formIntersection(channelIds) }
+    }
+
+    let focusCalls = Locked<[Bool]>([])
+
+    override func setWindowFocused(focused: Bool) {
+        focusCalls.withLock { $0.append(focused) }
     }
 
     override func setReading(channelIds: [ChannelId]) {

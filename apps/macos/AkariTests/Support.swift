@@ -599,8 +599,11 @@ nonisolated func testMessageActions(
 struct ShownWindows {
     private let before = Self.visible()
 
+    // The host's own window is WindowChromeTests'.
     static func visible() -> Set<ObjectIdentifier> {
-        Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
+        Set(
+            NSApp.windows.filter { $0.isVisible && $0.identifier?.rawValue != "main" }
+                .map(ObjectIdentifier.init))
     }
 
     func expectNoneLeft(sourceLocation: SourceLocation = #_sourceLocation) {

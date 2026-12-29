@@ -45,7 +45,7 @@ pub enum NotificationBody {
     Poll { question: Box<str> },
     /// "The poll {question} has closed": a poll's result, its question from the result's embed.
     PollResult { question: Box<str> },
-    /// A system message: its line as the message list words it.
+    /// A system message: the host words it as the official client's notification does.
     System,
     /// The message's content, which isn't empty, as the notification rules parse it.
     Content,

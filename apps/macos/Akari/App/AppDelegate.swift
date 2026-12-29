@@ -1,15 +1,59 @@
+import AkariKit
 import AppKit
+import UserNotifications
 
 // Quitting waits for the session's cache to be written, at most `limit`.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var quit: ((Duration) async -> Void)?
     var limit: Duration = .seconds(1)
     var reply: (Bool) -> Void = { NSApp.reply(toApplicationShouldTerminate: $0) }
+    let notifications = NotificationDelegate()
+    private var showWindow: (@MainActor () -> Void)?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        if Launch.isTesting {
+        launching(testing: Launch.isTesting)
+    }
+
+    // Before launching ends, so the centre hands over a click that launched Akari.
+    func launching(
+        testing: Bool,
+        hear: (NotificationDelegate) -> Void = { UNUserNotificationCenter.current().delegate = $0 }
+    ) {
+        if testing {
             TestHost.start()
+        } else {
+            hear(notifications)
         }
+    }
+
+    /// The window's content hands over what brings the window forward, and the app to quit for,
+    /// bring forward and open clicks in.
+    func attach(_ app: AppModel?, showWindow: @escaping @MainActor () -> Void) {
+        self.showWindow = showWindow
+        guard let app else {
+            return
+        }
+        quit = { limit in await app.prepareToQuit(limit: limit) }
+        app.bringForward = showWindow
+        app.windowFocus = {
+            let main = NSApp.windows.first { $0.identifier?.rawValue == "main" }
+            return (NSApp.isActive, main?.holdsKey ?? false)
+        }
+        notifications.open = { app.openNotification($0) }
+    }
+
+    // The window only hides (MainWindowClose); the session outlives it anyway.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    // Before the window's content attached, SwiftUI's own reopen shows it.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard !hasVisibleWindows, let showWindow else {
+            return true
+        }
+        showWindow()
+        return false
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

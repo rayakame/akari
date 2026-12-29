@@ -333,7 +333,7 @@ public final class MessageListModel {
         self.store = store
         let channel = store.channel(id: channelId)
         guildId = channel?.guildId
-        place = Self.place(of: channel, in: store)
+        place = .init(channel, in: store)
         placed = channel != nil
         ownerId = channel?.thread?.ownerId
         composer = ComposerModel(
@@ -863,7 +863,7 @@ public final class MessageListModel {
         if !placed, let channel = store.channel(id: channelId) {
             guildId = channel.guildId
             ownerId = channel.thread?.ownerId
-            place = Self.place(of: channel, in: store)
+            place = .init(channel, in: store)
             placed = true
             justPlaced = true
         }
@@ -1354,46 +1354,8 @@ public final class MessageListModel {
         user.displayName
     }
 
-    // Reads only what the kind's line needs: most rows are people's messages.
     private func noticeContext(for message: Message) -> Message.NoticeContext {
-        var context = Message.NoticeContext(currentUserId: userId, place: place)
-        context.guildId = guildId
-        if message.noticeParts(in: context) != nil {
-            for user in [message.author] + message.mentions + [message.actor].compactMap({ $0 }) {
-                context.names[user.id] = name(of: user)
-            }
-        }
-        switch message.kind {
-        case .premiumGuildSubscriptionTier1, .premiumGuildSubscriptionTier2,
-            .premiumGuildSubscriptionTier3, .guildDiscoveryDisqualified,
-            .guildDiscoveryGracePeriodInitialWarning, .guildDiscoveryGracePeriodFinalWarning,
-            .roleSubscriptionPurchase, .guildIncidentReportRaid:
-            context.guildName = guildId.flatMap { store.guild(id: $0)?.name }
-        case .threadCreated:
-            context.threadName = message.reference?.channelId.flatMap {
-                store.channel(id: $0)?.name
-            }
-        case .autoModerationAction:
-            let field = message.embedFields.first { $0.name == "channel_id" }
-            if let alerted = field.flatMap({ UInt64($0.value) }).map(ChannelId.init(rawValue:)) {
-                context.alertChannelName = store.channel(id: alerted)?.name
-                // Discord links it only while the user can see it.
-                if store.permissions(channelId: alerted)?.contains(.viewChannel) == true {
-                    context.alertChannelId = alerted
-                }
-            }
-        case .friendRequestAccepted:
-            context.recipientName = store.channel(id: channelId)?.recipientIds.first.flatMap {
-                store.user(id: $0)?.displayName
-            }
-        case .voiceSession:
-            context.participantNames = (message.call?.participants ?? [])
-                .filter { $0 != message.author.id }
-                .compactMap { store.user(id: $0).map(name(of:)) }
-        default:
-            break
-        }
-        return context
+        .reading(message, by: userId, in: place, guild: guildId, store: store, name: name(of:))
     }
 
     private func starter(of message: Message) -> Row.Starter? {
@@ -1427,20 +1389,6 @@ public final class MessageListModel {
             .first { $0.author.id == ownerId }?.author.displayName
         if owner != threadOwner {
             threadOwner = owner
-        }
-    }
-}
-
-extension MessageListModel {
-    fileprivate static func place(of channel: Channel?, in store: Store) -> Message.NoticeContext.Place
-    {
-        switch channel?.kind {
-        case .dm?: return .dm
-        case .groupDm?: return .groupDM
-        case .publicThread?, .privateThread?, .newsThread?:
-            let parent = channel?.parentId.flatMap { store.channel(id: $0)?.kind }
-            return parent == .guildForum || parent == .guildMedia ? .forumPost : .thread
-        default: return .channel
         }
     }
 }

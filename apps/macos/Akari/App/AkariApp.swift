@@ -13,11 +13,7 @@ struct AkariApp: App {
     var body: some Scene {
         Window("Akari", id: "main") {
             RootView(launch: launch)
-                .onAppear {
-                    if let app = launch.app {
-                        delegate.quit = { limit in await app.prepareToQuit(limit: limit) }
-                    }
-                }
+                .background(WindowOpener { delegate.attach(launch.app, showWindow: $0) })
         }
         .defaultSize(width: 1280, height: 800)
         .windowResizability(.contentMinSize)
@@ -30,6 +26,18 @@ struct AkariApp: App {
             PinsCommands(app: launch.app)
             ThemeCommands()
             FullScreenCommands()
+        }
+    }
+}
+
+// The window's own `openWindow` brings it forward, also out of the Dock when minimized.
+private struct WindowOpener: View {
+    let attach: (@escaping @MainActor () -> Void) -> Void
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Color.clear.onAppear {
+            attach { openWindow(id: "main") }
         }
     }
 }

@@ -61,6 +61,9 @@ final class FakeStore: Store, @unchecked Sendable {
         var quickReactions: [ChannelId: [PickerEmoji]] = [:]
         // What a search finds for a query as typed.
         var emojiSearch: @Sendable (String) -> [PickerEmoji] = { _ in [] }
+        var appBadge = AppBadge(count: 0, dot: false)
+        // Each channel's notifications as the core keeps them, oldest first.
+        var notifications: [ChannelId: [NotificationRecord]] = [:]
 
         mutating func add(_ guilds: Guild...) {
             for guild in guilds {
@@ -89,6 +92,15 @@ final class FakeStore: Store, @unchecked Sendable {
         mutating func show(_ messages: Message...) {
             for message in messages {
                 self.messages[message.id] = message
+            }
+        }
+
+        // As the core keeps a notification: twenty per channel, the oldest dropped.
+        mutating func notify(_ records: NotificationRecord...) {
+            for record in records {
+                var kept = notifications[record.channelId] ?? []
+                kept.append(record)
+                notifications[record.channelId] = Array(kept.suffix(20))
             }
         }
     }
@@ -378,6 +390,20 @@ final class FakeStore: Store, @unchecked Sendable {
     override func quickReactions(channelId: ChannelId, newest: EmojiVersion) -> [PickerEmoji] {
         read(.quickReactions(channelId, newest)) { state in
             state.quickReactions[channelId] ?? ["💯", "😆", "💖"].map(pickerEmoji)
+        }
+    }
+
+    override func appBadge() -> AppBadge {
+        read(.appBadge) { $0.appBadge }
+    }
+
+    override func notificationIds(channelId: ChannelId) -> [MessageId] {
+        read(.notificationIds(channelId)) { $0.notifications[channelId]?.map(\.messageId) ?? [] }
+    }
+
+    override func notification(channelId: ChannelId, messageId: MessageId) -> NotificationRecord? {
+        read(.notification(channelId, messageId)) { state in
+            state.notifications[channelId]?.first { $0.messageId == messageId }
         }
     }
 

@@ -65,6 +65,9 @@ app can mirror it and Discord users can switch with zero relearning.
   they were matched to the official client
 - [composer.md](composer.md): the composer, sending, failed messages, slowmode and the length
   limit
+- [notifications.md](notifications.md): banners (title, body, avatar, sound, grouping), when they
+  show, taking them back, the click, permission, the device preferences, the Dock's badge, and
+  the window that closes without quitting
 - [shortcuts.md](shortcuts.md): keyboard shortcuts and which ones Akari has
 - [login.md](login.md): the login screen
 

@@ -42,7 +42,7 @@ pub enum NotificationBody {
     Poll { question: String },
     /// "The poll {question} has closed".
     PollResult { question: String },
-    /// A system message: its line as the message list words it.
+    /// A system message: the host words it as the official client's notification does.
     System,
     /// The content by Discord's notification rules, its offsets into `text.text`: the host joins
     /// the spans as the official client writes them (see the README).

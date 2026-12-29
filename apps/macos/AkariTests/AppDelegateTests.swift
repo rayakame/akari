@@ -1,3 +1,4 @@
+import AkariKit
 import AppKit
 import Testing
 
@@ -83,5 +84,116 @@ struct AppDelegateTests {
 
         #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateNow)
         #expect(replies.all.isEmpty)
+    }
+
+    // The centre hands a click that launched Akari to the delegate it has once launching ends.
+    @Test
+    func theCentreIsHeardFromLaunchOnUnlessTesting() {
+        let delegate = AppDelegate()
+        var heard: [NotificationDelegate] = []
+
+        delegate.launching(testing: false) { heard.append($0) }
+
+        #expect(heard.count == 1)
+        #expect(heard.first === delegate.notifications)
+    }
+
+    // The window only hides, but a window closed some other way still leaves the session on.
+    @Test
+    func closingTheLastWindowKeepsAkariRunning() {
+        #expect(!AppDelegate().applicationShouldTerminateAfterLastWindowClosed(NSApp))
+    }
+
+    @Test
+    func theDockShowsTheWindowOnlyWhenNoneShows() {
+        let delegate = AppDelegate()
+        var shown = 0
+        delegate.attach(nil) { shown += 1 }
+
+        #expect(delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: true))
+        #expect(shown == 0)
+        #expect(!delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
+        #expect(shown == 1)
+    }
+
+    // Before the window's content attached, SwiftUI's own reopen shows the window.
+    @Test
+    func theDockLeavesTheReopenToSwiftUIUntilTheWindowAttached() {
+        #expect(AppDelegate().applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
+    }
+
+    // The window's opener, a click and the quit reach the attached app's session.
+    @Test
+    func theAppQuitsReopensAndOpensClicksThroughTheDelegate() async throws {
+        let account = CrowdedAccount()
+        let memory = AccountMemory(defaults: MemoryDefaults())
+        memory.lastAccount = UserId(rawValue: 42)
+        let app = AppModel(client: SessionClient(account: account), memory: memory)
+        await app.start()
+        guard case .session(let session) = app.screen else {
+            Issue.record("the account wasn't restored")
+            return
+        }
+        defer { session.close() }
+        let delegate = AppDelegate()
+        var shown = 0
+
+        delegate.attach(app) { shown += 1 }
+
+        app.bringForward()
+        #expect(shown == 1)
+        let open = try #require(delegate.notifications.open)
+        open(
+            NotificationRoute(
+                account: UserId(rawValue: 42), channel: ChannelId(rawValue: 1001),
+                guild: GuildId(rawValue: 1), message: MessageId(rawValue: 500)))
+        #expect(shown == 2, "the click brings the window forward")
+        #expect(session.messages?.channelId == ChannelId(rawValue: 1001), "and opens its channel")
+        let quit = try #require(delegate.quit)
+        await quit(.seconds(1))
+        #expect(account.cacheFlushes.withLock { $0 } == 1, "quitting writes the session's cache")
+    }
+
+    @Test
+    func withoutAnAppOnlyTheWindowIsAttached() {
+        let delegate = AppDelegate()
+        var shown = 0
+
+        delegate.attach(nil) { shown += 1 }
+
+        #expect(delegate.quit == nil)
+        #expect(delegate.notifications.open == nil)
+        _ = delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+        #expect(shown == 1)
+    }
+
+}
+
+// Restores account 42 with the given account.
+nonisolated private final class SessionClient: DiscordClient, @unchecked Sendable {
+    private let restored: Account
+
+    init(account: Account) {
+        restored = account
+        super.init(noHandle: NoHandle())
+    }
+
+    required init(unsafeFromHandle handle: UInt64) {
+        fatalError("a fake has no Rust object")
+    }
+
+    override func warmUp() {}
+    override func preload(userId: UserId) {}
+    override func loadToken(account: UserId) async throws -> Token? { StoredToken() }
+    override func account(token: Token, userId: UserId) throws -> Account { restored }
+}
+
+nonisolated private final class StoredToken: Token, @unchecked Sendable {
+    init() {
+        super.init(noHandle: NoHandle())
+    }
+
+    required init(unsafeFromHandle handle: UInt64) {
+        fatalError("a fake has no Rust object")
     }
 }

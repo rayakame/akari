@@ -47,10 +47,14 @@ public final class SessionModel {
     /// Whether animations play: the display settings, read again when they change, and the
     /// system's Reduce Motion (`setReduceMotion`).
     public private(set) var motion = MotionPolicy.default
-    /// The window is key and the app active: what every animation needs besides its own rule.
+    /// The window is key and the app active: what every animation needs besides its own rule,
+    /// and the focus the core hears (`setWindowFocused`).
     public private(set) var focused = false
     public let servers: ServerListModel
     public let directMessages: DirectMessageListModel
+    /// The core's notifications on the system's centre.
+    public let notifications: NotificationsModel
+    let appBadge: AppBadgeModel
     /// Collapsed categories, Akari's own: Discord's clients don't sync them.
     public let collapsed: CollapsedCategories
     public private(set) var place: Place = .home
@@ -236,9 +240,12 @@ public final class SessionModel {
     @ObservationIgnored private(set) var escaping: Task<Void, Never>?
     @ObservationIgnored private(set) var jumping: Task<Void, Never>?
     @ObservationIgnored private var spotToRestore: AccountMemory.Spot?
+    // A launch or pre-READY click whose channel isn't in the store yet; READY fetches it if needed.
+    @ObservationIgnored private var pendingNotification: NotificationRoute?
     @ObservationIgnored private var ended = false
     @ObservationIgnored private var appActive = false
     @ObservationIgnored private var windowKey = false
+    @ObservationIgnored private var toldFocus: Bool?
     @ObservationIgnored private var windowVisible = false
     // The official client acks after a break only once the user clicks or types (D88).
     @ObservationIgnored private var engaged = false
@@ -262,18 +269,21 @@ public final class SessionModel {
 
     /// `onClosed` runs once when the session ends without `close()`; `AuthenticationFailed`
     /// means the user has to log in again. The first READY reopens the place and channel
-    /// `memory` holds for the account.
+    /// `memory` holds for the account. Notifications go to `presenter`, the app badge to
+    /// `dockTile`.
     public convenience init(
         userId: UserId, account: Account, memory: AccountMemory = AccountMemory(),
+        presenter: NotificationPresenter = SilentPresenter(), dockTile: DockTile? = nil,
         onClosed: @escaping @MainActor (GatewayError?) -> Void
     ) {
         self.init(
             userId: userId, account: account, memory: memory, drafts: Drafts(),
-            onClosed: onClosed)
+            presenter: presenter, dockTile: dockTile, onClosed: onClosed)
     }
 
     init(
         userId: UserId, account: Account, memory: AccountMemory, drafts: Drafts,
+        presenter: NotificationPresenter = SilentPresenter(), dockTile: DockTile? = nil,
         onClosed: @escaping @MainActor (GatewayError?) -> Void
     ) {
         self.userId = userId
@@ -284,9 +294,16 @@ public final class SessionModel {
         spotToRestore = memory.lastSpot(of: userId)
         splits = memory.splits(of: userId)
         store = account.store()
-        images = ImageCache(source: account)
+        let images = ImageCache(source: account)
+        self.images = images
         servers = ServerListModel(store: store, account: userId, memory: memory)
         directMessages = DirectMessageListModel(store: store)
+        notifications = NotificationsModel(
+            accountId: userId, store: store, presenter: presenter,
+            preferences: { memory.notificationPreferences },
+            avatar: { key in await NotificationAvatar.file(for: key, in: images) })
+        appBadge = AppBadgeModel(
+            store: store, tile: dockTile, preferences: { memory.notificationPreferences })
         collapsed = memory.collapsedCategories()
         drafts.refusalWaits = { [weak self] channel in
             for list in [self?.messages, self?.split].compactMap({ $0 }) where list.channelId == channel {
@@ -313,10 +330,15 @@ public final class SessionModel {
         readMotion()
         servers.reload()
         directMessages.reload()
+        appBadge.reload()
         // Restored before this subscription, so no event will say so.
         if currentUser != nil {
             restoreFromCache()
+        } else if let pending = pendingNotification, store.channel(id: pending.channel) != nil {
+            openNotified(pending)
         }
+        // Before Identify, which tells Discord whether the window has focus.
+        tellFocus()
         do {
             try account.connect()
         } catch {
@@ -459,6 +481,24 @@ public final class SessionModel {
             }
             engage()
             show(channel: channel)
+        }
+    }
+
+    // A channel without a page, a voice or stage chat, opens its server: Akari doesn't open
+    // those chats yet.
+    func openNotified(_ route: NotificationRoute) {
+        // Before start or before the cache/READY knows the channel: wait without loading the old place.
+        if subscription == nil || (store.channel(id: route.channel) == nil && !sawReady) {
+            spotToRestore = nil
+            pendingNotification = route
+            return
+        }
+        pendingNotification = nil
+        spotToRestore = nil
+        if let found = store.channel(id: route.channel), !found.opensPage, let guild = found.guildId {
+            open(.guild(guild))
+        } else {
+            go(to: route.channel)
         }
     }
 
@@ -1259,7 +1299,11 @@ public final class SessionModel {
         defer { updateReading() }
         guard place != self.place else {
             // The session starts at home, so choosing home before READY cancels a server restore.
-            if case .guild = spotToRestore?.place {
+            if pendingNotification != nil {
+                pendingNotification = nil
+                closePage()
+                rememberSpot()
+            } else if case .guild = spotToRestore?.place {
                 spotToRestore = nil
                 closePage()
                 rememberSpot()
@@ -1267,6 +1311,7 @@ public final class SessionModel {
             return
         }
         // Where the user went before the first READY wins over where they were last time.
+        pendingNotification = nil
         spotToRestore = nil
         self.place = place
         defer { rememberSpot() }
@@ -1359,6 +1404,16 @@ public final class SessionModel {
         if next != focused {
             focused = next
         }
+        tellFocus()
+    }
+
+    // The core hears the window's focus from the start on: what notifies, and what Discord hears.
+    private func tellFocus() {
+        guard subscription != nil, !accountClosed, toldFocus != focused else {
+            return
+        }
+        toldFocus = focused
+        account.setWindowFocused(focused: focused)
     }
 
     public func setWindowVisible(_ visible: Bool) {
@@ -1465,6 +1520,7 @@ public final class SessionModel {
                 }
                 if cameOnline {
                     images.retryFailed()
+                    notifications.askPermissionOnce()
                 }
             }
         }
@@ -1501,6 +1557,8 @@ public final class SessionModel {
         let parentWasListed = parent.flatMap(listed) != nil
         servers.apply(batch)
         directMessages.apply(batch)
+        notifications.apply(batch)
+        appBadge.apply(batch)
         channels?.apply(batch)
         if batch.ready {
             forgetSplitsOfLeftServers(removed: batch.removedChannels)
@@ -1558,9 +1616,14 @@ public final class SessionModel {
         if batch.ready {
             LaunchLog.mark("READY in the app")
         }
-        if batch.ready, let spot = spotToRestore {
-            spotToRestore = nil
-            restore(spot)
+        if batch.ready {
+            if let pending = pendingNotification {
+                pendingNotification = nil
+                openNotified(pending)
+            } else if let spot = spotToRestore {
+                spotToRestore = nil
+                restore(spot)
+            }
         }
         syncSplit(onItsOwn: onItsOwn)
         if let thread = split?.channelId,
@@ -1757,6 +1820,12 @@ public final class SessionModel {
     // Once per session: the cache's state shows the last place before READY.
     private func restoreFromCache() {
         LaunchLog.mark("cache restored")
+        if let pending = pendingNotification {
+            if store.channel(id: pending.channel) != nil {
+                openNotified(pending)
+            }
+            return
+        }
         // A place the cache doesn't have, e.g. a guild unavailable at the last write, is READY's.
         guard let spot = spotToRestore, isCached(spot) else {
             return
@@ -1845,6 +1914,7 @@ public final class SessionModel {
     private func show(channel id: ChannelId) {
         navigations += 1
         defer { navigated() }
+        pendingNotification = nil
         spotToRestore = nil
         goingTo = nil
         switch place {

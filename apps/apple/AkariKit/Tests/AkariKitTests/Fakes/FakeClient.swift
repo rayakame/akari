@@ -79,6 +79,8 @@ final class FakeClient: DiscordClient, @unchecked Sendable {
     }
 
     let accountError = Locked<GatewayError?>(nil)
+    // Runs on each new account before `account(token:)` returns it, e.g. to fill its store.
+    let prepare = Locked<(@Sendable (FakeAccount) -> Void)?>(nil)
 
     override func account(token: Token, userId: UserId) throws -> Account {
         record(.account(token: (token as? FakeToken)?.value ?? "?"))
@@ -86,6 +88,7 @@ final class FakeClient: DiscordClient, @unchecked Sendable {
             throw error
         }
         let account = FakeAccount()
+        prepare.current?(account)
         accounts.withLock { $0.append(account) }
         return account
     }

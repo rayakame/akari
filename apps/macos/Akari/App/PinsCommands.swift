@@ -31,13 +31,14 @@ struct PinsCommands: Commands {
         return session.pinsChannel != nil && !session.pinsDisabled && !session.showsModal
     }
 
-    // AppKit still hands ⌘P to the menu under a sheet, and the views' own sheets (a form's
-    // question, a link's confirmation) are nothing the session knows of.
+    // AppKit still hands ⌘P to the menu under a sheet the session doesn't know of (a form's
+    // question, a link's confirmation) and with the window in the Dock, which the client's skips.
     static func toggle(
         _ session: SessionModel?,
-        keyWindow: () -> NSWindow? = { NSApp.keyWindow }
+        keyWindow: () -> NSWindow? = { NSApp.keyWindow },
+        mainWindowShown: () -> Bool = { MainWindowClose.shows(NSApp.windows) }
     ) {
-        guard NSApp.modalWindow == nil,
+        guard mainWindowShown(), NSApp.modalWindow == nil,
             !NSApp.windows.contains(where: { $0.attachedSheet != nil }),
             !(keyWindow()?.contentView is ViewerView)
         else {

@@ -1076,6 +1076,28 @@ struct PinsCommandsTests {
         #expect(session.pins != nil)
     }
 
+    // The official client's shortcuts reach only a window that shows; a minimized one doesn't.
+    @Test
+    func theShortcutsDoNothingWhileTheMainWindowIsInTheDock() throws {
+        let fake = FakeBrowserStore()
+        fake.lines = true
+        fake.pins = 1
+        fake.creation = ThreadCreation(public: true, private: true)
+        let session = fake.session()
+        defer { session.close() }
+        session.open(channel: FakeBrowserStore.parent)
+
+        PinsCommands.toggle(session, keyWindow: { nil }, mainWindowShown: { false })
+        ThreadCommands.create(session, keyWindow: { nil }, mainWindowShown: { false })
+        #expect(session.pins == nil)
+        #expect(session.threadForm == nil)
+
+        PinsCommands.toggle(session, keyWindow: { nil }, mainWindowShown: { true })
+        #expect(session.pins != nil)
+        ThreadCommands.create(session, keyWindow: { nil }, mainWindowShown: { true })
+        #expect(session.threadForm?.parentId == FakeBrowserStore.parent)
+    }
+
     @Test
     func threadCommandsRespectModalsSheetsAndViewerKeyWindow() throws {
         #expect(!ThreadCommands.enabled(nil))

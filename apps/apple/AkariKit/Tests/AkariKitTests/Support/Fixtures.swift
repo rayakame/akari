@@ -165,6 +165,19 @@ func reply(
     return reply
 }
 
+/// A notification as the core keeps it, of Ray's message in channel 10 of guild 1 unless told.
+func notification(
+    _ raw: UInt64, in channelRaw: UInt64 = 10, guild: UInt64? = 1, body: NotificationBody? = nil,
+    by author: User = user(2, name: "Ray"), of shown: Message? = nil,
+    kind: NotificationKind = .message
+) -> NotificationRecord {
+    let row = shown ?? message(raw, in: channelRaw, by: author)
+    let rule = body ?? .content(text: RichText(text: row.content, formatted: row.formatted))
+    return NotificationRecord(
+        channelId: id(channelRaw), messageId: id(raw), guildId: guild.map(id), kind: kind,
+        title: "\u{2068}\(author.displayName)\u{2069}", body: rule, author: author, message: row)
+}
+
 // A session on its own defaults: UserDefaults.standard would carry one test's place into the next.
 @MainActor
 func testSession(

@@ -2,14 +2,14 @@ import AppKit
 import SwiftUI
 
 extension NSWindow {
-    /// This window or one attached above it, as the browser's panel is to the session's.
+    /// This window or one attached above it, as the browser's panel or a sheet is to the session's.
     func isFamily(of window: NSWindow) -> Bool {
         var current: NSWindow? = self
         while let next = current {
             if next === window {
                 return true
             }
-            current = next.parent
+            current = next.parent ?? next.sheetParent
         }
         return false
     }

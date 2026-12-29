@@ -44,6 +44,17 @@ extension Message {
             case forumPost
             case groupDM
             case dm
+
+            init(_ channel: Channel?, in store: Store) {
+                switch channel?.kind {
+                case .dm?: self = .dm
+                case .groupDm?: self = .groupDM
+                case .publicThread?, .privateThread?, .newsThread?:
+                    let parent = channel?.parentId.flatMap { store.channel(id: $0)?.kind }
+                    self = parent == .guildForum || parent == .guildMedia ? .forumPost : .thread
+                default: self = .channel
+                }
+            }
         }
 
         public var currentUserId: UserId?
@@ -72,6 +83,50 @@ extension Message {
 
         func name(of user: User) -> String {
             names[user.id] ?? user.displayName
+        }
+
+        // Reads only what the kind's line needs: most messages are people's.
+        static func reading(
+            _ message: Message, by reader: UserId, in place: Place, guild guildId: GuildId?,
+            store: Store, name: (User) -> String
+        ) -> Self {
+            var context = Self(currentUserId: reader, place: place)
+            context.guildId = guildId
+            if message.noticeParts(in: context) != nil {
+                for user in [message.author] + message.mentions + [message.actor].compactMap({ $0 }) {
+                    context.names[user.id] = name(user)
+                }
+            }
+            switch message.kind {
+            case .premiumGuildSubscriptionTier1, .premiumGuildSubscriptionTier2,
+                .premiumGuildSubscriptionTier3, .guildDiscoveryDisqualified,
+                .guildDiscoveryGracePeriodInitialWarning, .guildDiscoveryGracePeriodFinalWarning,
+                .roleSubscriptionPurchase, .guildIncidentReportRaid:
+                context.guildName = guildId.flatMap { store.guild(id: $0)?.name }
+            case .threadCreated:
+                context.threadName = message.reference?.channelId.flatMap {
+                    store.channel(id: $0)?.name
+                }
+            case .autoModerationAction:
+                let field = message.embedFields.first { $0.name == "channel_id" }
+                if let alerted = field.flatMap({ UInt64($0.value) }).map(ChannelId.init(rawValue:)) {
+                    context.alertChannelName = store.channel(id: alerted)?.name
+                    // Discord links it only while the user can see it.
+                    if store.permissions(channelId: alerted)?.contains(.viewChannel) == true {
+                        context.alertChannelId = alerted
+                    }
+                }
+            case .friendRequestAccepted:
+                context.recipientName = store.channel(id: message.channelId)?.recipientIds.first
+                    .flatMap { store.user(id: $0)?.displayName }
+            case .voiceSession:
+                context.participantNames = (message.call?.participants ?? [])
+                    .filter { $0 != message.author.id }
+                    .compactMap { store.user(id: $0).map(name) }
+            default:
+                break
+            }
+            return context
         }
     }
 
@@ -412,7 +467,7 @@ extension Message {
             style.month(.twoDigits).day(.twoDigits).year().hour().minute(.twoDigits))
     }
 
-    private static func isoDate(_ text: String) -> Date? {
+    static func isoDate(_ text: String) -> Date? {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let date = formatter.date(from: text) {

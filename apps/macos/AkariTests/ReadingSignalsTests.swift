@@ -6,6 +6,7 @@ import Testing
 
 @MainActor
 final class ReadingSignalsTests {
+    let account: CrowdedAccount
     let session: SessionModel
     let window: NSWindow
     private let windowLifetime: WindowLifetime
@@ -18,8 +19,10 @@ final class ReadingSignalsTests {
 
     init() {
         window = TestWindow.make(size: NSSize(width: 400, height: 300))
+        let account = CrowdedAccount()
+        self.account = account
         let session = SessionModel(
-            userId: UserId(rawValue: 1), account: CrowdedAccount(),
+            userId: UserId(rawValue: 1), account: account,
             memory: AccountMemory(defaults: MemoryDefaults())
         ) { _ in }
         self.session = session
@@ -164,6 +167,19 @@ final class ReadingSignalsTests {
         #expect(session.reading == [channel])
     }
 
+    @Test
+    func fastUserSwitchingUnfocusesTheWindowUntilTheSessionReturns() {
+        let signals = signals()
+        _ = signals
+        #expect(account.windowFocused.withLock { $0 } == [false, true])
+
+        workspace.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        #expect(account.windowFocused.withLock { $0 } == [false, true, false])
+
+        workspace.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        #expect(account.windowFocused.withLock { $0 } == [false, true, false, true])
+    }
+
     // Events the app dispatches reach the monitor before any window.
     @Test
     func theMonitorSeesClicksAndKeysInTheSessionsWindowOnly() throws {
@@ -237,6 +253,31 @@ final class ReadingSignalsTests {
         disengage()
         NSApp.sendEvent(try rightClick(in: window))
         #expect(session.reading.isEmpty)
+    }
+
+    // A link's confirmation, a Save panel or an alert leaves the window focused and read.
+    @Test
+    func aSheetCountsAsTheWindowAndItsEndKeepsReading() throws {
+        window.orderFrontRegardless()
+        let sheet = TestWindow.make(size: NSSize(width: 200, height: 120))
+        window.beginSheet(sheet)
+        defer {
+            window.endSheet(sheet)
+            sheet.close()
+        }
+        #expect(sheet.parent == nil && sheet.sheetParent === window)
+        #expect(sheet.isFamily(of: window))
+        let signals = signals()
+        _ = signals
+        let channel = try #require(session.messages?.channelId)
+
+        // A sheet's end resigns it while no window is key; the window takes the key in the same turn.
+        key = false
+        center.post(name: NSWindow.didResignKeyNotification, object: sheet)
+        key = true
+        center.post(name: NSWindow.didBecomeKeyNotification, object: window)
+
+        #expect(session.reading == [channel])
     }
 }
 
