@@ -24,6 +24,7 @@ struct AkariApp: App {
             AccountCommands(app: launch.app)
             ThreadCommands(app: launch.app)
             PinsCommands(app: launch.app)
+            InboxCommands(app: launch.app)
             ThemeCommands()
             FullScreenCommands()
         }

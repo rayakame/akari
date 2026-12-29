@@ -56,6 +56,7 @@ struct EventBatch {
     // Channels whose notifications were added or cleared: read `notificationIds` for each.
     var notificationChannels: Set<ChannelId> = []
     var appBadgeChanged = false
+    var mentionsChanged = false
 
     // Read everything again: a new session, or the disk cache's state before the first one.
     var everythingChanged: Bool { ready || restored }
@@ -151,6 +152,8 @@ struct EventBatch {
                 notificationChannels.insert(channel)
             case .appBadgeChanged:
                 appBadgeChanged = true
+            case .mentionsChanged:
+                mentionsChanged = true
             }
         }
     }

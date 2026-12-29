@@ -132,6 +132,16 @@ func loadReport(
 
 let noBadge = Badge(unread: false, mentions: 0)
 
+let allMentions = MentionsFilter(everyone: true, roles: true, guildId: nil)
+
+/// The inbox's list as the core gives it, the newest first.
+func mentioned(
+    _ messages: [Message], more: Bool = false, state: MentionsState = .loaded,
+    filter: MentionsFilter = allMentions
+) -> MentionsPage {
+    MentionsPage(items: messages, hasMore: more, state: state, filter: filter)
+}
+
 func badge(unread: Bool = true, mentions: UInt32 = 0) -> Badge {
     Badge(unread: unread, mentions: mentions)
 }

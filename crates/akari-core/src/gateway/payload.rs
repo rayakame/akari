@@ -5,8 +5,8 @@ use serde_json::value::RawValue;
 use super::dispatch::{
     ChannelDelete, ForumUnreads, GuildDelete, GuildEmojisUpdate, GuildRoleDelete, GuildRoleEvent,
     MessageDelete, MessageDeleteBulk, MessageReaction, MessageReactionAddMany,
-    MessageReactionRemoveAll, MessageReactionRemoveEmoji, ReadySupplemental, ThreadListSync,
-    ThreadMemberUpdate, ThreadMembersUpdate,
+    MessageReactionRemoveAll, MessageReactionRemoveEmoji, ReadySupplemental, RecentMentionDelete,
+    ThreadListSync, ThreadMemberUpdate, ThreadMembersUpdate,
 };
 use super::guild::GatewayGuild;
 use super::hello::Hello;
@@ -92,6 +92,8 @@ pub enum DispatchEvent {
     RelationshipAdd(Relationship),
     RelationshipUpdate(RelationshipUpdate),
     RelationshipRemove(RelationshipRemove),
+    /// A recent mention removed, here or on another device.
+    RecentMentionDelete(RecentMentionDelete),
     /// An event Akari doesn't parse yet, by name.
     Other(String),
 }
@@ -141,6 +143,7 @@ impl DispatchEvent {
             Self::RelationshipAdd(_) => "RELATIONSHIP_ADD",
             Self::RelationshipUpdate(_) => "RELATIONSHIP_UPDATE",
             Self::RelationshipRemove(_) => "RELATIONSHIP_REMOVE",
+            Self::RecentMentionDelete(_) => "RECENT_MENTION_DELETE",
             Self::Other(_) => "other",
         }
     }
@@ -299,6 +302,7 @@ fn decode_dispatch(seq: u64, name: String, data: &RawValue) -> Result<DispatchEv
         "RELATIONSHIP_ADD" => parse(json).map(E::RelationshipAdd),
         "RELATIONSHIP_UPDATE" => parse(json).map(E::RelationshipUpdate),
         "RELATIONSHIP_REMOVE" => parse(json).map(E::RelationshipRemove),
+        "RECENT_MENTION_DELETE" => parse(json).map(E::RecentMentionDelete),
         _ => return Ok(E::Other(name)),
     };
     event.map_err(|source| DecodeError::Dispatch {

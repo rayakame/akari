@@ -833,6 +833,129 @@ final class FakeAccount: Account, @unchecked Sendable {
         fakeStore.update { _ = $0.unreadPins.remove(channelId) }
     }
 
+    // As the core: a first page only while the list isn't loaded or its first page failed, none
+    // while a page loads; `.loading` at once, then `mentionsAfterLoad` (`mentionsAfterMore`) as
+    // held when the call began, under the list's filter, else the list as it was; `.failed` with
+    // it after `mentionLoadError`. An answer after the list left `.loading` changes nothing, and
+    // no later page while the inbox is closed.
+    let mentionsAfterLoad = Locked<MentionsPage?>(nil)
+    let mentionsAfterMore = Locked<MentionsPage?>(nil)
+    let mentionLoadError = Locked<RequestError?>(nil)
+    // While set, each mentions load waits for a reply before its answer.
+    let holdMentionLoads = Locked(false)
+    // While set, a load that asks nothing waits for a reply too, as the core's answer still crosses
+    // Akari's runtime.
+    let holdUnaskedMentionLoads = Locked(false)
+    let mentionLoadReplies = AsyncQueue<Void>()
+    // The ✓'s answer from Discord, after the row went.
+    let mentionRemovalError = Locked<RequestError?>(nil)
+    let holdMentionRemovals = Locked(false)
+    let mentionRemovalReplies = AsyncQueue<Void>()
+    private let firstMentionsFailed = Locked(false)
+    private let mentionTicket = Locked(0)
+    private let inboxOpen = Locked(false)
+
+    override func setInboxOpen(open: Bool) {
+        log.append(.setInboxOpen(open))
+        inboxOpen.withLock { $0 = open }
+        guard !open else {
+            return
+        }
+        fakeStore.update { state in
+            if state.mentions.items.count > 25 {
+                state.mentions.items = Array(state.mentions.items.prefix(25))
+                state.mentions.hasMore = true
+            }
+        }
+    }
+
+    // As the core: a server's filter takes out other places' rows at once.
+    override func setMentionsFilter(filter: MentionsFilter) {
+        log.append(.setMentionsFilter(filter))
+        fakeStore.update { state in
+            if state.mentions.filter != filter {
+                if let guild = filter.guildId, guild != state.mentions.filter.guildId {
+                    state.mentions.items.removeAll { state.channels[$0.channelId]?.guildId != guild }
+                }
+                state.mentions.filter = filter
+                state.mentions.state = .notLoaded
+            }
+        }
+    }
+
+    override func loadMentions() async throws {
+        log.append(.loadMentions)
+        try await loadMentionsPage(first: true, after: mentionsAfterLoad.current)
+    }
+
+    override func loadMoreMentions() async throws {
+        log.append(.loadMoreMentions)
+        try await loadMentionsPage(first: false, after: mentionsAfterMore.current)
+    }
+
+    private func loadMentionsPage(first: Bool, after page: MentionsPage?) async throws {
+        var before: MentionsPage?
+        let failedFirst = firstMentionsFailed.current
+        let open = inboxOpen.current
+        fakeStore.update { state in
+            let shown = state.mentions
+            let asks =
+                first
+                ? shown.state == .notLoaded || (shown.state == .failed && failedFirst)
+                : shown.hasMore && shown.state != .loading && open
+            if asks {
+                before = shown
+                state.mentions.state = .loading
+            }
+        }
+        guard let before else {
+            if holdUnaskedMentionLoads.current {
+                _ = await mentionLoadReplies.next()
+            }
+            return
+        }
+        let ticket = mentionTicket.withLock {
+            $0 += 1
+            return $0
+        }
+        if holdMentionLoads.current {
+            _ = await mentionLoadReplies.next()
+        }
+        var stale = mentionTicket.current != ticket
+        fakeStore.update { stale = stale || $0.mentions.state != .loading }
+        if let error = mentionLoadError.current {
+            if !stale {
+                firstMentionsFailed.withLock { $0 = first }
+                fakeStore.update { $0.mentions.state = .failed }
+            }
+            throw error
+        }
+        guard !stale else {
+            return
+        }
+        firstMentionsFailed.withLock { $0 = false }
+        fakeStore.update { state in
+            var answer = page ?? before
+            answer.filter = state.mentions.filter
+            if page == nil {
+                answer.state = .loaded
+            }
+            state.mentions = answer
+        }
+    }
+
+    // As the core: the row goes at once, and a refusal brings nothing back.
+    override func removeMention(messageId: MessageId) async throws {
+        log.append(.removeMention(messageId))
+        fakeStore.update { $0.mentions.items.removeAll { $0.id == messageId } }
+        if holdMentionRemovals.current {
+            _ = await mentionRemovalReplies.next()
+        }
+        if let error = mentionRemovalError.current {
+            throw error
+        }
+    }
+
     // While set, each cache flush waits for one value here.
     let holdFlushes = Locked(false)
     let flushes = AsyncQueue<Void>()

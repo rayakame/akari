@@ -131,6 +131,12 @@ pub struct MessageDelete {
     pub guild_id: Option<GuildId>,
 }
 
+/// A recent mention removed, here or on another device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct RecentMentionDelete {
+    pub message_id: MessageId,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct MessageDeleteBulk {
     pub ids: Vec<MessageId>,

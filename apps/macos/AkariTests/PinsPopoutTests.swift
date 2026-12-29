@@ -121,9 +121,9 @@ struct PinsLayoutTests {
     @Test
     func pinHeightCacheReusesMeasurementsInvalidatesEditsAndSeparatesWidths() throws {
         var measurements = 0
-        let cache = PinHeightCache { shown, reply, width in
+        let cache = PinHeightCache { row, width in
             measurements += 1
-            return MessagePreview.height(of: shown, reply: reply, spaced: false, width: width)
+            return MessagePreview.height(of: row, width: width)
         }
         let pins = try pins(2)
         let first = try #require(pins.rows.first)
@@ -167,6 +167,19 @@ struct PinsLayoutTests {
         cache.clear()
         _ = PinsLayout.previewHeight(second, width: PinsLayout.previewWidth, heights: cache)
         #expect(measurements == 6)
+
+        // A system line worded otherwise, its message the same, invalidates the row.
+        let line = row(7, by: author(2, "Ray"), at: first.message.timestamp, kind: .channelPinnedMessage, content: "")
+        var renamed = Message.NoticeContext()
+        renamed.names[author(2, "Ray").id] = "Raymond with a much longer name than before"
+        let longer = MessageListModel.Row(id: line.id, message: line.message, noticeContext: renamed)
+        let height = PinsLayout.previewHeight(line, width: PinsLayout.previewWidth, heights: cache)
+        #expect(height == NoticeCell.height(
+            line.message, notice: try #require(line.noticeParts),
+            time: MessageFormat.groupTime(line.message.timestamp, now: Date(), calendar: .current, locale: .current),
+            followsLine: true, width: PinsLayout.previewWidth))
+        _ = PinsLayout.previewHeight(longer, width: PinsLayout.previewWidth, heights: cache)
+        #expect(measurements == 8)
     }
 }
 

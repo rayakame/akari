@@ -43,7 +43,7 @@ struct MessagePreview: NSViewRepresentable {
     /// leaves out the space a list keeps before a group.
     static func configure(
         _ cell: MessageCell, with message: Message, reply: ReplyLine? = nil, authorName: String? = nil,
-        menu: Bool = true, spaced: Bool = true, now: Date
+        menu: Bool = true, spaced: Bool = true, highlightsMention: Bool = true, now: Date
     ) {
         cell.menuItems = { menu ? MessageMenu.copyText(message) : [] }
         let calendar = Calendar.current
@@ -60,7 +60,7 @@ struct MessagePreview: NSViewRepresentable {
                 let times = TimestampText(
                     locale: locale, timeZone: calendar.timeZone, calendar: calendar)
                 return (line, ReplyLineView.text(of: line, now: now, times: times))
-            }, replyJumps: false)
+            }, replyJumps: false, highlightsMention: highlightsMention)
     }
 
     // As the list shows them, nothing revealed.
@@ -85,6 +85,16 @@ struct MessagePreview: NSViewRepresentable {
         return CGSize(width: width, height: Self.height(of: message, reply: reply, width: width))
     }
 
+    /// As `MessagePreviewView.show` draws `row`.
+    static func height(of row: MessageListModel.Row, width: CGFloat, now: Date = Date()) -> CGFloat {
+        if let notice = row.noticeParts {
+            let time = MessageFormat.groupTime(
+                row.shown.timestamp, now: now, calendar: .current, locale: .current)
+            return NoticeCell.height(row.shown, notice: notice, time: time, followsLine: true, width: width)
+        }
+        return height(of: row.shown, reply: row.reply, spaced: false, width: width)
+    }
+
     static func height(
         of message: Message, reply: ReplyLine? = nil, spaced: Bool = true, width: CGFloat
     ) -> CGFloat {
@@ -105,6 +115,7 @@ struct MessagePreview: NSViewRepresentable {
 // No list tracks its pointer, so it sets its own cursors.
 final class MessagePreviewView: NSView, CursorAuthority {
     let cell = MessageCell()
+    private var noticeCell: NoticeCell?
     let interactive: Bool
     private var tracking: NSTrackingArea?
 
@@ -137,10 +148,44 @@ final class MessagePreviewView: NSView, CursorAuthority {
         guard bounds.width > 0, bounds.height > 0 else {
             return
         }
-        cell.frame = bounds
-        if cell.superview == nil {
-            addSubview(cell)
+        for shown in [cell, noticeCell].compactMap({ $0 }) {
+            shown.frame = bounds
+            if shown.superview == nil {
+                addSubview(shown)
+            }
         }
+    }
+
+    /// A system message as the list's line, else the message without the space before a group.
+    func show(
+        _ row: MessageListModel.Row, images: ImageCache?, highlightsMention: Bool = true, now: Date
+    ) {
+        guard let notice = row.noticeParts else {
+            noticeCell?.isHidden = true
+            cell.isHidden = false
+            cell.images = images
+            MessagePreview.configure(
+                cell, with: row.shown, reply: row.reply, authorName: row.authorName, menu: false,
+                spaced: false, highlightsMention: highlightsMention, now: now)
+            return
+        }
+        cell.isHidden = true
+        let line = noticeCell ?? NoticeCell()
+        if noticeCell == nil {
+            noticeCell = line
+            place()
+        }
+        line.isHidden = false
+        line.images = images
+        line.menuItems = { [] }
+        let calendar = Calendar.current
+        let locale = Locale.current
+        line.configure(
+            row.shown, notice: notice,
+            time: MessageFormat.groupTime(row.shown.timestamp, now: now, calendar: calendar, locale: locale),
+            followsLine: true,
+            fullDate: MessageFormat.fullDate(row.shown.timestamp, calendar: calendar, locale: locale),
+            reader: row.noticeContext.currentUserId)
     }
 
     override func updateTrackingAreas() {
@@ -190,48 +235,11 @@ final class MessagePreviewView: NSView, CursorAuthority {
     }
 }
 
-private final class NoticePreviewView: NSView {
-    let cell = NoticeCell()
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-    }
-
-    required init?(coder: NSCoder) {
-        nil
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
-    }
-
-    override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        place()
-    }
-
-    override func layout() {
-        super.layout()
-        place()
-    }
-
-    private func place() {
-        guard bounds.width > 0, bounds.height > 0 else {
-            return
-        }
-        cell.frame = bounds
-        if cell.superview == nil {
-            addSubview(cell)
-        }
-    }
-}
-
 final class MessagePreviewBox: NSView {
     static let padding: CGFloat = 10
     static let radius: CGFloat = 3
 
     let preview = MessagePreviewView(interactive: false)
-    private var noticePreview: NoticePreviewView?
     private let scroll = NSScrollView()
     private let document = FlippedView()
     private var shown: MessageListModel.Row?
@@ -274,57 +282,12 @@ final class MessagePreviewBox: NSView {
         shown = row
         shownImages = images
         measuredRow = nil
-        if let notice = row.noticeParts {
-            preview.isHidden = true
-            let noticeView = noticePreviewView()
-            noticeView.isHidden = false
-            noticeView.cell.images = images
-            noticeView.cell.menuItems = { [] }
-            let calendar = Calendar.current
-            let locale = Locale.current
-            noticeView.cell.configure(
-                row.shown, notice: notice,
-                time: MessageFormat.groupTime(
-                    row.shown.timestamp, now: now, calendar: calendar, locale: locale),
-                followsLine: true,
-                fullDate: MessageFormat.fullDate(
-                    row.shown.timestamp, calendar: calendar, locale: locale),
-                reader: row.noticeContext.currentUserId)
-        } else {
-            noticePreview?.isHidden = true
-            preview.isHidden = false
-            preview.cell.images = images
-            MessagePreview.configure(
-                preview.cell, with: row.shown, reply: row.reply, authorName: row.authorName, menu: false,
-                spaced: false, now: now)
-        }
+        preview.show(row, images: images, now: now)
         needsLayout = true
     }
 
-    private func noticePreviewView() -> NoticePreviewView {
-        if let noticePreview {
-            return noticePreview
-        }
-        let view = NoticePreviewView()
-        document.addSubview(view)
-        noticePreview = view
-        return view
-    }
-
-    private static func rowHeight(
-        of row: MessageListModel.Row, width: CGFloat, now: Date = Date()
-    ) -> CGFloat {
-        if let notice = row.noticeParts {
-            let time = MessageFormat.groupTime(
-                row.shown.timestamp, now: now, calendar: .current, locale: .current)
-            return NoticeCell.height(
-                row.shown, notice: notice, time: time, followsLine: true, width: width)
-        }
-        return MessagePreview.height(of: row.shown, reply: row.reply, spaced: false, width: width)
-    }
-
     static func height(of row: MessageListModel.Row, width: CGFloat) -> CGFloat {
-        2 * padding + rowHeight(of: row, width: width)
+        2 * padding + MessagePreview.height(of: row, width: width)
     }
 
     override func layout() {
@@ -347,17 +310,12 @@ final class MessagePreviewBox: NSView {
         if let cached = measuredRow, cached.row == shown, cached.width == width {
             row = cached.height
         } else {
-            let measured = Self.rowHeight(of: shown, width: width)
+            let measured = MessagePreview.height(of: shown, width: width)
             measuredRow = (shown, width, measured)
             row = measured
         }
         document.frame = NSRect(x: 0, y: 0, width: width, height: row + 2 * Self.padding)
-        let frame = NSRect(x: 0, y: Self.padding, width: width, height: row)
-        if shown.noticeParts != nil {
-            noticePreview?.frame = frame
-        } else {
-            preview.frame = frame
-        }
+        preview.frame = NSRect(x: 0, y: Self.padding, width: width, height: row)
     }
 
     override func updateLayer() {

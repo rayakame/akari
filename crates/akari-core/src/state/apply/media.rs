@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{Entities, State};
@@ -6,7 +6,7 @@ use crate::model::{ChannelId, ChannelType, GuildId, MessageId, UserId};
 use crate::state::embeds::{self, ShownEmbed};
 use crate::state::events::StoreEvent;
 use crate::state::media::{self, AgeGate, Covered, MediaCover, Scan, ShownAttachment};
-use crate::state::types::{Message, StarterMessage};
+use crate::state::types::{Channel, Message, StarterMessage};
 
 const HIDE_MEDIA_DOWNLOAD_OPTIONS: u64 = 1 << 15;
 
@@ -71,6 +71,17 @@ impl State {
         let Some(guild) = channel.guild_id else {
             return AgeGate::Open;
         };
+        let (restricted, server) = self.age_restricted(channel);
+        media::age_gate(
+            restricted,
+            server,
+            self.nsfw_allowed(),
+            self.entities.settings.age_agreements.contains(&guild),
+        )
+    }
+
+    // Whether the channel and whether its server are age-restricted (module 874850's `Gc`).
+    pub(super) fn age_restricted(&self, channel: &Channel) -> (bool, bool) {
         // Threads and forum posts are as their parent (the client's ChannelStore, 734057).
         let restricted = channel.nsfw
             || channel
@@ -78,17 +89,11 @@ impl State {
                 .filter(|_| channel.thread.is_some())
                 .and_then(|parent| self.entities.channels.get(&parent))
                 .is_some_and(|parent| parent.nsfw);
-        let server = self
-            .entities
-            .guilds
-            .get(&guild)
+        let server = channel
+            .guild_id
+            .and_then(|guild| self.entities.guilds.get(&guild))
             .is_some_and(|guild| guild.age_restricted);
-        media::age_gate(
-            restricted,
-            server,
-            self.nsfw_allowed(),
-            self.entities.settings.age_agreements.contains(&guild),
-        )
+        (restricted, server)
     }
 
     // Module 207133 reads the flag for a forum post (a forum or media channel's thread) from its
@@ -129,13 +134,13 @@ impl State {
         }
     }
 
-    /// Per channel, the messages of viewed windows, threads' starters and pins lists whose media
-    /// waits for a scan nobody asked for yet; with `retry`, also those whose ask failed and that Discord
-    /// still hasn't scanned.
+    /// Per channel, the messages of viewed windows, threads' starters, pins lists and the recent
+    /// mentions whose media waits for a scan nobody asked for yet; with `retry`, also those whose
+    /// ask failed and that Discord still hasn't scanned.
     pub(crate) fn scans_due(&self, retry: bool) -> Vec<(ChannelId, Vec<MessageId>)> {
         let mut due: BTreeMap<ChannelId, BTreeSet<MessageId>> = BTreeMap::new();
-        let mut consider = |message: &Message| {
-            let wanted = if self.scans.asked.contains(&message.id) {
+        let wanted = |message: &Message| {
+            if self.scans.asked.contains(&message.id) {
                 retry
                     && self.scans.failed.contains(&message.id)
                     && self.waits(
@@ -147,8 +152,10 @@ impl State {
                     )
             } else {
                 self.waits(message, self.scan(message.id))
-            };
-            if wanted {
+            }
+        };
+        let mut consider = |message: &Message| {
+            if wanted(message) {
                 due.entry(message.channel_id)
                     .or_default()
                     .insert(message.id);
@@ -164,6 +171,16 @@ impl State {
         }
         for message in self.windows.pinned_messages() {
             consider(message);
+        }
+        let mut visible = HashMap::new();
+        for row in self.windows.mention_messages() {
+            if wanted(row)
+                && *visible
+                    .entry(row.channel_id)
+                    .or_insert_with(|| self.shows_mention(row))
+            {
+                due.entry(row.channel_id).or_default().insert(row.id);
+            }
         }
         due.into_iter()
             .map(|(channel, ids)| (channel, ids.into_iter().collect()))
@@ -190,6 +207,7 @@ impl State {
         events: &mut Vec<StoreEvent>,
     ) {
         let mut pins_changed = false;
+        let mut mentions_changed = false;
         for id in ids {
             if !self.scans.settled.insert(*id) {
                 continue;
@@ -210,15 +228,23 @@ impl State {
             {
                 pins_changed = true;
             }
+            if let Some(listed) = self.windows.listed_mention(channel, *id)
+                && self.waits(&listed, unsettled)
+            {
+                mentions_changed = true;
+            }
         }
         if pins_changed {
             events.push(StoreEvent::PinsChanged {
                 channel_id: channel,
             });
         }
+        if mentions_changed {
+            events.push(StoreEvent::MentionsChanged);
+        }
     }
 
-    // A READY: the scans of messages no window, starter or pins list shows any more go.
+    // A READY: the scans of messages no window, starter, pins list or the mentions show any more go.
     pub(crate) fn forget_gone_scans(&mut self) {
         let mut shown = HashSet::new();
         for channel in self.windows.channels() {
@@ -232,7 +258,12 @@ impl State {
                 shown.insert(starter.id);
             }
         }
-        shown.extend(self.windows.pinned_messages().map(|message| message.id));
+        shown.extend(
+            self.windows
+                .pinned_messages()
+                .chain(self.windows.mention_messages())
+                .map(|message| message.id),
+        );
         let scans = &mut self.scans;
         for ids in [&mut scans.asked, &mut scans.settled, &mut scans.failed] {
             ids.retain(|id| shown.contains(id));
@@ -279,6 +310,13 @@ impl State {
         for channel_id in pin_channels {
             events.push(StoreEvent::PinsChanged { channel_id });
         }
+        if self
+            .windows
+            .mention_messages()
+            .any(|message| is_private(message.channel_id) && has_media(message))
+        {
+            events.push(StoreEvent::MentionsChanged);
+        }
     }
 
     // The user's own messages, pending and failed ones among them, never wait.
@@ -323,7 +361,7 @@ impl State {
         }
     }
 
-    fn nsfw_allowed(&self) -> Option<bool> {
+    pub(super) fn nsfw_allowed(&self) -> Option<bool> {
         self.entities
             .current_user
             .as_ref()

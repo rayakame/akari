@@ -106,6 +106,11 @@ pub enum SessionCommand {
         #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u16).range(1..=500))]
         limit: u16,
     },
+    /// Your recent mentions, as the inbox lists them.
+    Mentions {
+        #[command(subcommand)]
+        command: crate::mentions::MentionsCommand,
+    },
     /// Print a channel's latest messages, then new, edited and deleted ones, reaction changes
     /// and changes to messages that replies answer, until Ctrl+C.
     Tail {
@@ -231,6 +236,9 @@ pub async fn run<S: Accounts>(
                 limit: usize::from(limit),
             };
             crate::emoji::run(&session, Snowflake::new(channel_id), &args)
+        }
+        SessionCommand::Mentions { command } => {
+            crate::mentions::run(&session.account, command).await
         }
         SessionCommand::Tail {
             flags_only,
@@ -1479,6 +1487,202 @@ mod tests {
         let code = run(&client, &Arc::new(OneAccount), command).await;
 
         assert!(!succeeded(code));
+    }
+
+    fn mentions_page(newest: u64, count: u64) -> ResponseTemplate {
+        let page: Vec<Value> = (0..count)
+            .map(|n| {
+                let mut message = answered(newest - n, 0);
+                message["mentions"] = json!([{"id": "100000000000000001", "username": "me"}]);
+                message
+            })
+            .collect();
+        ResponseTemplate::new(200).set_body_json(page)
+    }
+
+    async fn mention_lines(
+        server: &MockServer,
+        filter: akari_core::state::MentionsFilter,
+        before: Option<u64>,
+    ) -> Result<Vec<String>, String> {
+        let client = online(server).await;
+        let Ok(session) = session::open(&client, &Arc::new(OneAccount), false).await else {
+            panic!("no session");
+        };
+        let result =
+            crate::mentions::lines(&session.account, filter, before.map(Snowflake::new)).await;
+        session.account.close();
+        result
+    }
+
+    fn mention_queries(requests: &[wiremock::Request]) -> Vec<String> {
+        requests
+            .iter()
+            .filter(|request| request.url.path() == "/api/v9/users/@me/mentions")
+            .map(|request| request.url.query().unwrap_or_default().to_owned())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn mentions_list_asks_with_the_filter_and_prints_ids_and_counts() {
+        let server = MockServer::builder().start().await;
+        let mut page: Vec<Value> = [
+            (9, GENERAL),
+            (8, 300_000_000_000_000_020),
+            (7, 300_000_000_000_000_011),
+            (6, 300_000_000_000_000_010),
+        ]
+        .into_iter()
+        .map(|(id, channel)| {
+            let mut message = answered(id, 0);
+            message["channel_id"] = channel.to_string().into();
+            message
+        })
+        .collect();
+        page[1]["guild_id"] = "200000000000000001".into();
+        Mock::given(method("GET"))
+            .and(path("/api/v9/users/@me/mentions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(page))
+            .mount(&server)
+            .await;
+        let filter = akari_core::state::MentionsFilter::new(
+            false,
+            true,
+            Some(Snowflake::new(200_000_000_000_000_001)),
+        );
+
+        let lines = mention_lines(&server, filter, None).await.unwrap();
+
+        assert_eq!(
+            lines,
+            [
+                format!("9  {GENERAL}  channel in 200000000000000001"),
+                "8  300000000000000020  thread in 200000000000000001".to_owned(),
+                "7  300000000000000011  group DM".to_owned(),
+                "6  300000000000000010  DM".to_owned(),
+                "4 mentions, more: no".to_owned(),
+            ]
+        );
+        assert_eq!(
+            mention_queries(&server.received_requests().await.unwrap()),
+            ["limit=25&guild_id=200000000000000001&roles=true&everyone=false"]
+        );
+    }
+
+    #[tokio::test]
+    async fn mentions_before_walks_the_pages_up_to_it() {
+        let server = MockServer::builder().start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v9/users/@me/mentions"))
+            .and(query_param_is_missing("before"))
+            .respond_with(mentions_page(299, 25))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v9/users/@me/mentions"))
+            .and(query_param("before", "275"))
+            .respond_with(mentions_page(274, 25))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v9/users/@me/mentions"))
+            .and(query_param("before", "250"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+
+        let lines = mention_lines(
+            &server,
+            akari_core::state::MentionsFilter::default(),
+            Some(270),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(lines.len(), 21);
+        assert_eq!(
+            lines[0],
+            format!("269  {GENERAL}  channel in 200000000000000001")
+        );
+        assert_eq!(lines[20], "20 mentions, more: no");
+        assert_eq!(
+            mention_queries(&server.received_requests().await.unwrap()).len(),
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn mentions_before_print_one_page_and_say_more_come() {
+        let server = MockServer::builder().start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v9/users/@me/mentions"))
+            .and(query_param_is_missing("before"))
+            .respond_with(mentions_page(299, 25))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v9/users/@me/mentions"))
+            .and(query_param("before", "275"))
+            .respond_with(mentions_page(274, 24))
+            .mount(&server)
+            .await;
+
+        let lines = mention_lines(
+            &server,
+            akari_core::state::MentionsFilter::default(),
+            Some(280),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(lines.len(), 26);
+        assert_eq!(
+            lines[0],
+            format!("279  {GENERAL}  channel in 200000000000000001")
+        );
+        assert_eq!(lines[25], "25 mentions, more: yes");
+    }
+
+    #[tokio::test]
+    async fn mentions_that_fail_to_load_say_so() {
+        let server = MockServer::builder().start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v9/users/@me/mentions"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+
+        let failed =
+            mention_lines(&server, akari_core::state::MentionsFilter::default(), None).await;
+
+        assert!(
+            failed
+                .as_ref()
+                .is_err_and(|message| message.starts_with("Couldn't load the mentions")),
+            "{failed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn mentions_remove_deletes_the_mention_and_says_whether_discord_took_it() {
+        let server = MockServer::builder().start().await;
+        for (status, took) in [(204, true), (403, false)] {
+            server.reset().await;
+            Mock::given(method("DELETE"))
+                .and(path("/api/v9/users/@me/mentions/7"))
+                .respond_with(ResponseTemplate::new(status))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let client = online(&server).await;
+            let command = SessionCommand::Mentions {
+                command: crate::mentions::MentionsCommand::Remove { message_id: 7 },
+            };
+
+            let code = run(&client, &Arc::new(OneAccount), command).await;
+
+            assert_eq!(succeeded(code), took, "{status}");
+        }
     }
 
     async fn pins_answered(

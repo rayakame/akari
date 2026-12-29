@@ -1303,6 +1303,7 @@ mod embeds;
 mod expressions;
 mod forum;
 mod media;
+mod mention_list;
 mod notify;
 mod notify_posts;
 mod notify_replay;

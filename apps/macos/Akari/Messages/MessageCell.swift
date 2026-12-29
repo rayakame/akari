@@ -223,7 +223,8 @@ final class MessageCell: NSTableCellView, MessageMenuRow, FlashableRow {
         threadBox: (box: ThreadBox, content: NSAttributedString?, time: String?)? = nil,
         media: MediaState = MediaState(), embeds: [EmbedView.Shown] = [],
         reply: (line: ReplyLine, text: NSAttributedString)? = nil, replyJumps: Bool = true,
-        replyRefused: Bool = false, reactions: ReactionRow? = nil, editor: MessageEditorView? = nil
+        replyRefused: Bool = false, reactions: ReactionRow? = nil, editor: MessageEditorView? = nil,
+        highlightsMention: Bool = true
     ) {
         configureAllButTheBody(
             message, authorName: authorName, startsGroup: startsGroup, followsDay: followsDay,
@@ -244,7 +245,7 @@ final class MessageCell: NSTableCellView, MessageMenuRow, FlashableRow {
         }
         let same = self.message?.id == message.id
         self.message = message
-        mentioned = message.mentionsMe
+        mentioned = highlightsMention && message.mentionsMe
         content.show(body, keepingSelection: same)
     }
 

@@ -27,6 +27,7 @@ final class FakeStore: Store, @unchecked Sendable {
         var unreadPins: Set<ChannelId> = []
         // None: not asked for in this connection.
         var pins: [ChannelId: PinsPage] = [:]
+        var mentions = MentionsPage(items: [], hasMore: false, state: .notLoaded, filter: allMentions)
         // By the channel and message asked with. None: nothing is allowed.
         var messageActions: [MessageKey: MessageActions] = [:]
         var lengthLimit: UInt32 = 2000
@@ -248,6 +249,10 @@ final class FakeStore: Store, @unchecked Sendable {
 
     override func pins(channelId: ChannelId) -> PinsPage {
         read(.pins(channelId)) { $0.pins[channelId] ?? PinsPage(items: [], hasMore: false, state: .notLoaded) }
+    }
+
+    override func mentions() -> MentionsPage {
+        read(.mentions) { $0.mentions }
     }
 
     override func messageActions(channelId: ChannelId, messageId: MessageId) -> MessageActions {

@@ -44,6 +44,8 @@ app can mirror it and Discord users can switch with zero relearning.
 - [pins.md](pins.md): pinned messages: the header's button and its dot, the popout with its
   cards, Jump and ✕, paging and the empty state, ⌘P and a pin line's link, pinning and unpinning
   with their questions and Discord's alerts
+- [inbox.md](inbox.md): the title bar's Inbox button, ⌘I, and the inbox popout's Mentions tab:
+  the filter menu, the cards with their channel, Jump and ✓, paging and the empty state
 - [message-actions.md](message-actions.md): what the user may do with a message: reply, edit,
   delete, pin, react, mark unread, copy its link, create or view its thread, and by which rule;
   the hover bar (size, place, buttons in order, with Shift), the message menu's groups, Mark

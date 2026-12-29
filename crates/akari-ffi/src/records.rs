@@ -1020,6 +1020,70 @@ impl From<state::PinsState> for PinsState {
     }
 }
 
+/// The user's recent mentions as loaded: see `Store::mentions`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MentionsPage {
+    /// The newest first, each formatted like a list's row; only those of channels the store has.
+    pub items: Vec<Message>,
+    /// Discord has more after `items`: `Account::load_more_mentions` asks.
+    pub has_more: bool,
+    pub state: MentionsState,
+    /// The filter the list was asked or kept with.
+    pub filter: MentionsFilter,
+}
+
+/// Where the recent mentions list stands in this connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MentionsState {
+    /// Not asked for in this connection or under this filter: `Account::load_mentions` asks.
+    /// Items shown are kept until the answer replaces them.
+    NotLoaded,
+    /// A page is on its way.
+    Loading,
+    /// As Discord listed them, kept current by the gateway.
+    Loaded,
+    /// The last page failed. Without items it isn't an empty list: nothing it shows is known.
+    Failed,
+}
+
+impl From<state::MentionsState> for MentionsState {
+    fn from(state: state::MentionsState) -> Self {
+        match state {
+            state::MentionsState::Loading => Self::Loading,
+            state::MentionsState::Loaded => Self::Loaded,
+            state::MentionsState::Failed => Self::Failed,
+            _ => Self::NotLoaded,
+        }
+    }
+}
+
+/// The inbox's filter menu, which the host keeps on the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct MentionsFilter {
+    /// "Include @everyone mentions".
+    pub everyone: bool,
+    /// "Include @role mentions".
+    pub roles: bool,
+    /// "Include all servers" off: only this server's mentions; `None` for all.
+    pub guild_id: Option<GuildId>,
+}
+
+impl From<state::MentionsFilter> for MentionsFilter {
+    fn from(filter: state::MentionsFilter) -> Self {
+        Self {
+            everyone: filter.everyone,
+            roles: filter.roles,
+            guild_id: filter.guild,
+        }
+    }
+}
+
+impl From<MentionsFilter> for state::MentionsFilter {
+    fn from(filter: MentionsFilter) -> Self {
+        Self::new(filter.everyone, filter.roles, filter.guild_id)
+    }
+}
+
 /// A forum post's first message, for its card: see `Store::post_preview`.
 // Copied across once per read; UniFFI can't lower a boxed record.
 #[allow(clippy::large_enum_variant)]

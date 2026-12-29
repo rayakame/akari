@@ -60,6 +60,9 @@ pub(crate) use store::{deadline_reads, deadline_reads_reset};
 pub use types::*;
 pub(crate) use windows::{
     CachedMessages, CachedTargets, CachedWindow, Cursor, DEFAULT_LIMITS, LoadKind, LoadTicket,
-    Outgoing, PINS_PAGE, PinsAsk, PinsLoad, StarterFetch, WindowLimits,
+    MENTIONS_PAGE, MentionsAsk, MentionsLoad, Outgoing, PINS_PAGE, PinsAsk, PinsLoad, StarterFetch,
+    WindowLimits,
 };
-pub use windows::{MessageWindow, PinnedMessage, PinsPage, PinsState};
+pub use windows::{
+    MentionsFilter, MentionsPage, MentionsState, MessageWindow, PinnedMessage, PinsPage, PinsState,
+};

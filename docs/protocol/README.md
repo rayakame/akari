@@ -33,7 +33,8 @@ surprises we found.
 - [read-states.md](read-states.md): read states, the unread rule, mention counting and the
   badges on channels, servers, folders and DMs
 - [notifications.md](notifications.md): which messages notify and in which words, the records
-  and their events, window focus, a resume's replay, and the app badge
+  and their events, window focus, a resume's replay, the app badge, and the inbox's recent
+  mentions
 - [cache.md](cache.md): the SQLite disk cache per account, the cold start from it, and when
   it's written and deleted
 - [cdn.md](cdn.md): images from Discord's CDN and media proxy: URLs, sizes and forms, signed

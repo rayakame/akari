@@ -90,3 +90,4 @@ These keep the values Akari had; each needs an official screenshot that shows it
 | Message formatting: headings 1–3, subtext, code blocks, jumbo emoji | 24/32, 20/28, 16/22 bold; 13/18; 14/18 mono; 48/56 | not shown |
 | Login screen | title 24 semibold, QR title 20 semibold, field label 12 bold, button 16 medium, notes 14 | not shown |
 | A thread's starter row's Jump | 12 medium on a 16 line | the official text variant, body-xs/medium (build 686755); its stylesheet isn't in the copy read |
+| The inbox: title, tab, a card's channel and its place, the empty state's title, "Protip:" and tip | 20 semibold on 24, 14 semibold on 20, 16 semibold on 20, 12 on 16, 24 semibold on 32, 14 medium, 12 on 16 | the official text variants and stylesheets (0.0.427), not a screenshot |

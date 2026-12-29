@@ -1,6 +1,7 @@
 # Notifications
 
-Which messages Akari tells the user about, in which words, and the number on the app's icon.
+Which messages Akari tells the user about, in which words, the number on the app's icon, and the
+inbox's recent mentions.
 The core decides all of it and keeps what it decided as records; a host only presents them
 ([ui/notifications.md](../ui/notifications.md)).
 The rules are the official desktop client's, read from its code (desktop 0.0.427, web build
@@ -270,6 +271,97 @@ so a request that is both spam and ignored counts once less there; it also adds 
 friend requests (module 800828), which Akari doesn't keep. Akari counts each pending incoming
 request that is neither.
 
+## Recent mentions
+
+The inbox's Mentions tab, as the official client keeps it (`RecentMentionsStore`, module 849171,
+and its actions, module 378939). `Store::mentions` is the list, the newest first;
+`MentionsChanged` says to read it again. The host keeps the filter on the device, as the client
+keeps `recentMentionFilterSettings` in its local storage, and sets it with
+`Account::set_mentions_filter`.
+
+- **A page:** `GET /users/@me/mentions?before={message}&limit=25&guild_id={guild}&roles={bool}&everyone={bool}`,
+  the client's query in its order: `before`, the oldest message the pages listed, only for a
+  later page (*Akari:* also one a page left out, which the client's list keeps);
+  `guild_id` only with "Include all servers" off; `roles` and `everyone` false when "Include
+  @role mentions" or "Include @everyone mentions" is off. The client's request library writes
+  the booleans as `true` and `false`, as read in its code and not seen on the wire: module
+  378939 puts them in the query (lines 24 and 29), module 620632 drops the null values and hands
+  it to superagent (lines 133-141), whose module 333405 writes each with `encodeURIComponent`
+  (line 119). The answer is a list of messages, the newest first. One that doesn't decode is
+  skipped and still counts: 25 entries mean more (the client's `length >= 25`). *Akari:* a later
+  page that goes back no further ends the list, so it never asks for the same rows again.
+- **Pages:** `Account::load_mentions` asks for the first page when the list reads `NotLoaded` or
+  its first page failed, and returns at once otherwise; the first page replaces the list.
+  `load_more_mentions` asks for the next one while the inbox is open and `has_more` says so,
+  also after a failed one, and merges it in by ID, each message once; while closed it asks
+  nothing, since closing keeps 25 rows. A failed first page reads `Failed` and keeps the rows
+  the list showed (those a new session or a wider filter left); without rows it isn't an empty
+  list. A failed later page keeps the rows and `has_more`.
+- **The ✓:** `DELETE /users/@me/mentions/{message}` (`Account::remove_mention`). The row goes at
+  once and nothing comes back on a refusal, as in the client; the call returns Discord's answer.
+  Nothing is acked.
+- **RECENT_MENTION_DELETE** (`message_id`) takes the row out, whether this device's ✓ or another's
+  removed it.
+- **Live mentions** join once per message where their ID puts them (*Akari:* the client puts each
+  on top, though the gateway's order across channels isn't the IDs'), from the first page the host
+  asks for on (*Akari:* the client keeps them from the session's start, but its first page replaces
+  them anyway), by the client's rule `G`: a MESSAGE_CREATE in a channel the store has that mentions
+  the user directly, by @everyone or @here unless that filter is off, or by one of their roles
+  unless that one is off. The guild's suppress settings and mutes play no part. Left out: 1:1 DMs
+  (group DMs stay), another server's while the filter names one, the user's own messages, system
+  messages (a poll's result stays, even the user's own poll's), and a blocked or ignored author's
+  or an app's message such a user ran.
+- **Copies:** edits, reactions and deletes reach the rows as they reach every copy of a message;
+  a reply's row keeps the message it answers known, a message that started a thread brings the
+  thread into the store as a history page's does (*Akari:* the client's ChannelStore, module
+  734057, takes no channel from a mentions page), and a row's media that waits for its
+  explicit content scan is asked for ([cdn.md](cdn.md)). A row's reactions and actions are read
+  by its IDs, and reacting works on it as on any copy, also where only the list has the message:
+  the client's inbox draws its reactions live (module 713024 renders module 636922, whose 699352
+  leaves them interactive).
+- **Rows go** with the ✓, RECENT_MENTION_DELETE, MESSAGE_DELETE and MESSAGE_DELETE_BULK, the
+  deletion of their channel or thread, leaving their guild, and a block or an ignore of their
+  author: every RELATIONSHIP_ADD, RELATIONSHIP_UPDATE and RELATIONSHIP_REMOVE takes the rows of
+  the users blocked or ignored then, as the client filters its list on each. *Akari:* a guild's
+  outage only hides its rows until it is back, where the client drops them; but GUILD_CREATE
+  lists only the threads the user joined, so the rows of the others go when it comes back.
+  *Akari:* a row keeps no app command's runner, so a block and a narrower filter check its
+  author only, where the client's `isBlockedOrIgnoredForMessage` checks the runner too; live
+  mentions and pages check both.
+- **Only rows the client draws:** the client draws no row for a channel it doesn't know, nor for
+  an age-restricted channel (a thread by its parent) or one of an age-restricted server while the
+  user's `nsfw_allowed` isn't true (module 874850's `$v`). Akari keeps such a row hidden, so it
+  shows once the channel is known or the user may see it (`MentionsChanged` says so, as when a
+  server's outage hides its rows and its return shows them), and the next page still goes on
+  from it. A row it draws behind the age gate the user hasn't agreed to for that server shows
+  only its text, without its attachments, embeds, stickers and reactions (`hideAccessories`),
+  which the host decides by `Store::age_gate`. *Akari:* the client also hides every
+  age-restricted row from a user it hasn't verified or inferred to be an adult (module 323073's
+  `Jm`, by `ageVerificationStatus`), which Akari doesn't keep.
+- **Only channels the user may view:** a server channel's rows hide, and its live mentions stay
+  out, while the user lacks `VIEW_CHANNEL` there; DMs and groups always show. *Akari:* the
+  client's row (module 713024's `sS`) checks no permission.
+- **A new filter:** narrowing it (@everyone or roles off, a server named or changed) takes out
+  the rows it refuses; widening keeps them (*Akari:* the client empties the list). Either way
+  the list reads `NotLoaded` until the next first page, and a page on its way is dropped.
+- **The inbox closed** (`Account::set_inbox_open`): closing keeps the newest 25 rows and, when it
+  cut rows, says more (the client's `truncateMentions(25)`, module 849171's TRUNCATE_MENTIONS);
+  while closed, live mentions keep it at 25 (*Akari:* the client's list grows), and a later page
+  on its way when closing cut rows is dropped.
+- **A new session** reads `NotLoaded` and keeps the rows until the first page replaces them,
+  with the threads they're in that READY doesn't list (an archived one the user never joined),
+  but for those of authors READY names as blocked or ignored (*Akari:* the client empties the
+  list at CONNECTION_OPEN); an answer to a page asked before it is dropped.
+- **While a page loads**, the edits, reactions, deletes and ✓ heard meanwhile reach its rows, a
+  channel deleted, a server left and an author blocked or ignored meanwhile keep theirs out of
+  it, and live mentions newer than a first page stay above it. Past 65,536 such changes the page
+  fails rather than hold them all. A page also leaves out the messages of authors blocked or
+  ignored before it, and they still count toward a full page (*Akari:* the client keeps them
+  until the next relationship dispatch).
+- The list isn't cached, as the client's isn't. *Akari:* no new first page when a row's
+  attachment link is about to expire, as the client asks on opening; Akari renews signed links
+  itself ([cdn.md](cdn.md)).
+
 ## Checking with akari-cli
 
 `akari-cli notifications [--focused] [--open <channel_id>]...` connects as `tail` does, after
@@ -295,6 +387,24 @@ The body is the client's English (a system message shows its type, since the CLI
 system lines), titles lose their isolates, times are UTC and a line break shows as `\n`. It
 never prints the token.
 
+`akari-cli mentions list [--no-everyone] [--no-roles] [--guild <guild_id>] [--before <message_id>]`
+asks for the first page with the filter as the inbox would and prints a line per row: the
+message's ID, its channel's ID and where the channel is (`DM`, `group DM`, `message request`,
+`spam`, `channel in <guild_id>`, `thread in <guild_id>`), then how many and whether more come.
+With `--before` it asks for the newer pages first, as the inbox pages, until a full page lies
+before that message or the list ends, and prints that page. IDs and counts only: no names, no
+content. Rows of channels the store lacks or behind the age gate aren't counted, as the inbox
+doesn't draw them; `RUST_LOG=akari_core::load=debug` logs each page's entries (`mentions`) and how
+many carry a `guild_id` (`with_guild`). `akari-cli mentions remove <message_id>` takes a mention
+off the list and says whether Discord took it.
+
+```text
+400000000000000299  300000000000000002  channel in 200000000000000001
+400000000000000298  300000000000000020  thread in 200000000000000001
+400000000000000297  300000000000000011  group DM
+3 mentions, more: no
+```
+
 ## Open points
 
 - **A category at "nothing" or muted, with a thread at "all messages":** the thread notifies,
@@ -302,3 +412,5 @@ never prints the token.
   (**unverified**).
 - **Mentions in threads the user never joined:** no notification, by the client's rule. Whether
   the client joins the user to such a thread first, and then notifies, is to be observed.
+- **The recent mentions' answer:** whether its messages carry `guild_id`, whether it lists 1:1 DMs
+  and message requests, and whether the ✓ changes the channel's badge (**unverified**).

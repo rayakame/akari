@@ -32,6 +32,9 @@ their 429s are reported to the caller.
   the order they were made; a retry keeps its place, so a send retried after a 429 still
   goes out before the sends made after it. Different keys run in parallel: a slow history
   load (`GET`) never holds up a send (`POST`) in the same channel.
+- **Routes without a resource ID**, such as `GET users/@me/mentions` and `DELETE
+  users/@me/mentions/{}`, have one key each for the account (top-level ID `0`): the removals of
+  different mentions go out one at a time.
 - **Buckets** are learned: once a response names its `X-RateLimit-Bucket`, routes with the
   same hash and top-level ID share `Remaining` and `Reset-After`. With `Remaining: 0` the
   next request waits for the reset, counted from when the response's headers arrived (Discord
@@ -57,8 +60,9 @@ their 429s are reported to the caller.
   429 is waited out like any other; longer, the send fails with `RateLimited`.
 - **502 and 504** are retried once after 1 s.
 - **Calls that may be repeated** (the reaction routes, [reactions.md](reactions.md#retries),
-  a message's edit and delete, [messages.md](messages.md#editing-and-deleting), and a channel's
-  pins list, a pin and an unpin, [messages.md](messages.md#pins)) retry a 429
+  a message's edit and delete, [messages.md](messages.md#editing-and-deleting), a channel's
+  pins list, a pin and an unpin, [messages.md](messages.md#pins), and the recent mentions and
+  their removal, [notifications.md](notifications.md#recent-mentions)) retry a 429
   once instead of 3 times, and once more after a 502, a 504 or a connection that broke before an
   answer; every other request fails on a broken connection at once.
 - **A published message edited too often** (429, code 20022) answers at once with its wait and

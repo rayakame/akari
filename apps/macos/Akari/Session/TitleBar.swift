@@ -44,10 +44,17 @@ struct TitleBar: View {
     private static let margin: CGFloat = 80
 
     let title: WindowTitle?
+    var inbox: InboxButton?
 
     var body: some View {
         ZStack {
             Color(nsColor: Palette.frame)
+            if let inbox {
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    inbox.padding(.trailing, InboxButton.trailing)
+                }
+            }
             if let title {
                 HStack(spacing: Self.gap) {
                     icon(title.icon)

@@ -3,8 +3,9 @@ use akari_core::gateway::{
     DebouncedReaction, DecodeError, DispatchEvent, GatewayEvent, GatewayGuild, GuildDelete,
     GuildRoleDelete, Hello, MessageAck, MessageDelete, MessageDeleteBulk, MessageReaction,
     MessageReactionAddMany, MessageReactionRemoveAll, MessageReactionRemoveEmoji, MuteConfig,
-    NotificationSettings, PassiveUpdateV2, ReadStateEntry, Ready, Relationship, RelationshipRemove,
-    RelationshipUpdate, SettingsProto, SettingsProtoUpdate, UnavailableGuild, Versioned, decode,
+    NotificationSettings, PassiveUpdateV2, ReadStateEntry, Ready, RecentMentionDelete,
+    Relationship, RelationshipRemove, RelationshipUpdate, SettingsProto, SettingsProtoUpdate,
+    UnavailableGuild, Versioned, decode,
 };
 use akari_core::model::{
     ChannelType, GuildEmoji, MessageNotificationLevel, NsfwLevel, PartialEmoji, Permissions,
@@ -2124,6 +2125,19 @@ fn channel_pins_update_decodes() {
         assert_eq!(update.last_pin_timestamp, None, "{time}");
         assert_eq!(update.guild_id, None, "{time}");
     }
+}
+
+#[test]
+fn recent_mention_delete_decodes() {
+    assert_eq!(
+        dispatch(
+            "RECENT_MENTION_DELETE",
+            r#"{"message_id": "400000000000000003"}"#
+        ),
+        DispatchEvent::RecentMentionDelete(RecentMentionDelete {
+            message_id: Snowflake::new(400_000_000_000_000_003),
+        })
+    );
 }
 
 #[test]

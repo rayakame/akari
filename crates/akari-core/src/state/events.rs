@@ -79,6 +79,11 @@ pub enum StoreEvent {
     PinsChanged {
         channel_id: ChannelId,
     },
+    /// The recent mentions list changed (a page began, came or failed, a mention came or went,
+    /// a listed message changed, a row showed or hid with its channel or the age gate, the
+    /// filter or a new session), at most once per change: read
+    /// [`Store::mentions`](super::Store::mentions) again.
+    MentionsChanged,
     /// A notification for the message arrived: read
     /// [`Store::notification`](super::Store::notification), and
     /// [`Store::notification_ids`](super::Store::notification_ids) for the channel's others,

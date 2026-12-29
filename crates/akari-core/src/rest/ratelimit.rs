@@ -287,4 +287,16 @@ impl Permit<'_> {
 }
 
 #[cfg(test)]
+impl RateLimiter {
+    // The requests that hold the route's lane or wait for it.
+    pub(crate) fn on_lane(&self, route: &RouteKey) -> usize {
+        self.lanes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(route)
+            .map_or(0, |lane| Arc::strong_count(lane) - 1)
+    }
+}
+
+#[cfg(test)]
 mod tests;

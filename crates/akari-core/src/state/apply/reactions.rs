@@ -399,6 +399,7 @@ impl State {
                         .cloned()
                 })
                 .or_else(|| self.windows.pinned(channel, id))
+                .or_else(|| self.windows.listed_mention(channel, id))
         };
         message
             // The client draws a thread's starter row without reactions (module 875282).
@@ -763,6 +764,28 @@ impl State {
         );
         for (message, changes) in reapply {
             self.windows.react_pins(channel, message, &changes, events);
+        }
+    }
+
+    // As `reconcile_reacting_after_pins`, on the recent mentions' copies of one channel.
+    pub(super) fn reconcile_reacting_after_mentions(
+        &mut self,
+        channel: ChannelId,
+        wire_page: &[WireReactions],
+        took_reactions: &[(MessageId, Option<ReactionEmoji>)],
+        events: &mut Vec<StoreEvent>,
+    ) {
+        let windows = &self.windows;
+        let reapply = collect_reacting_reapply(
+            &mut self.reacting,
+            channel,
+            wire_page,
+            took_reactions,
+            |id| windows.listed_mention(channel, id),
+        );
+        for (message, changes) in reapply {
+            self.windows
+                .react_mentions(channel, message, &changes, events);
         }
     }
 

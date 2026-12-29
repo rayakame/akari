@@ -44,8 +44,10 @@ view on the right instead ([below](#split-view)).
   rail's home symbol at home without one.
 - Nothing scrolls under it or the traffic lights: the rail, the channel or DM list and the
   message list all stop at its lower edge or below.
-- Discord also puts back/forward buttons and an Inbox button there. Akari leaves those out
-  until it has navigation history and an inbox.
+- At its right edge, 12 from the window's, the Inbox button ([inbox.md](inbox.md)). Discord also
+  puts back/forward buttons and a help button there; Akari leaves those out until it has
+  navigation history and help to show. The title bar is transparent, so the button takes
+  clicks like any view under it.
 
 Akari keeps the native macOS title bar and makes it transparent over a 32 pt strip, so
 dragging, double-click to zoom, full screen and the traffic lights behave like every other Mac

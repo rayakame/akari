@@ -23,7 +23,8 @@ pub use dispatch::{
     ChannelDelete, DebouncedReaction, ForumUnread, ForumUnreads, GuildDelete, GuildEmojisUpdate,
     GuildRoleDelete, GuildRoleEvent, MessageDelete, MessageDeleteBulk, MessageReaction,
     MessageReactionAddMany, MessageReactionRemoveAll, MessageReactionRemoveEmoji,
-    ReadySupplemental, SupplementalGuild, ThreadListSync, ThreadMemberUpdate, ThreadMembersUpdate,
+    ReadySupplemental, RecentMentionDelete, SupplementalGuild, ThreadListSync, ThreadMemberUpdate,
+    ThreadMembersUpdate,
 };
 pub use guild::{AvailableGuild, GatewayGuild, UnavailableGuild};
 pub use hello::Hello;
