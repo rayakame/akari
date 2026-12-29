@@ -119,7 +119,7 @@ async fn connecting_fills_the_store_from_ready() {
 
     assert_eq!(
         events_until(&subscription, "Online").await,
-        ["Connecting", "Ready", "Online"]
+        ["Connecting", "Ready", "AppBadgeChanged", "Online"]
     );
     assert_eq!(account.store().guilds().len(), 1);
 }
@@ -1224,11 +1224,12 @@ async fn the_echo_first_replaces_the_pending_message() {
     assert_eq!(sent.unwrap().get(), 400_000_000_000_000_050);
     let events = sync(&mut connection, &subscription, 3).await;
     // The user's own message reads the unread channel, so its badges change too.
-    assert_eq!(events.len(), 4, "{events:?}");
+    assert_eq!(events.len(), 5, "{events:?}");
     assert!(events[0].starts_with("MessageInserted("), "{events:?}");
     assert_eq!(events[1], "MessageReplaced(400000000000000050)");
     assert!(events[2].starts_with("BadgeChanged {"), "{events:?}");
     assert!(events[3].starts_with("GuildBadgeChanged {"), "{events:?}");
+    assert_eq!(events[4], "AppBadgeChanged");
     assert_eq!(ids(&account), [400_000_000_000_000_050]);
     assert!(outbox(&account).is_empty());
 }
@@ -1254,10 +1255,11 @@ async fn a_late_echo_after_the_response_changes_nothing() {
         .await;
 
     let events = sync(&mut connection, &subscription, 4).await;
-    assert_eq!(events.len(), 4, "{events:?}");
+    assert_eq!(events.len(), 5, "{events:?}");
     assert_eq!(events[1], "MessageReplaced(400000000000000050)");
     assert!(events[2].starts_with("BadgeChanged {"), "{events:?}");
     assert!(events[3].starts_with("GuildBadgeChanged {"), "{events:?}");
+    assert_eq!(events[4], "AppBadgeChanged");
     assert_eq!(ids(&account), [400_000_000_000_000_050]);
 }
 
@@ -1643,6 +1645,74 @@ async fn set_status_while_offline_waits_for_the_next_session() {
 }
 
 #[tokio::test]
+async fn the_window_focus_reaches_the_store_and_discord() {
+    let fake = FakeGateway::start().await;
+    let account = start(&fake);
+    let app_state = |account: &Account| {
+        account
+            .shared
+            .rest
+            .client()
+            .identify_properties()
+            .client_app_state
+    };
+    assert!(account.store().window_focused());
+    assert_eq!(app_state(&account), "focused");
+
+    account.set_window_focused(false);
+    assert!(!account.store().window_focused());
+    assert_eq!(app_state(&account), "unfocused");
+
+    account.set_window_focused(true);
+    assert!(account.store().window_focused());
+    assert_eq!(app_state(&account), "focused");
+}
+
+#[tokio::test]
+async fn the_store_starts_from_the_focus_discord_hears() {
+    let fake = FakeGateway::start().await;
+    let unfocused = client(&fake);
+    unfocused.set_app_focused(false);
+
+    let account = Account::start(
+        unfocused,
+        Token::new(TOKEN.to_owned()),
+        timing(),
+        DEFAULT_LIMITS,
+    )
+    .unwrap();
+
+    assert!(!account.store().window_focused());
+    assert_eq!(
+        account
+            .shared
+            .rest
+            .client()
+            .identify_properties()
+            .client_app_state,
+        "unfocused"
+    );
+}
+
+#[tokio::test]
+async fn a_chosen_status_silences_at_once_whether_online_or_not() {
+    let mut fake = FakeGateway::start().await;
+    let account = start(&fake);
+
+    account.set_status(PresenceStatus::Idle).await.unwrap();
+    assert_eq!(account.store().status(), PresenceStatus::Idle);
+    let subscription = account.store().subscribe();
+    let _connection = online(&mut fake, &account).await;
+    events_until(&subscription, "Online").await;
+    account
+        .set_status(PresenceStatus::DoNotDisturb)
+        .await
+        .unwrap();
+
+    assert_eq!(account.store().status(), PresenceStatus::DoNotDisturb);
+}
+
+#[tokio::test]
 async fn the_status_is_sent_again_after_a_new_session_but_not_after_a_resume() {
     let mut fake = FakeGateway::start().await;
     let account = start(&fake);
@@ -1668,6 +1738,99 @@ async fn the_status_is_sent_again_after_a_new_session_but_not_after_a_resume() {
     assert!(
         next_command(&mut resumed).await.is_none(),
         "a resume sent the status again"
+    );
+}
+
+// The commands the connection sends before it stays quiet for half a second.
+async fn commands(connection: &mut FakeConnection) -> Vec<Value> {
+    let mut sent = Vec::new();
+    while let Some(command) = next_command(connection).await {
+        sent.push(command);
+    }
+    sent
+}
+
+// Synced settings that name "idle", as another device's pick sends them.
+fn idle_elsewhere() -> String {
+    use crate::gateway::settings_proto::encode::{Wire, field};
+    use base64::Engine as _;
+
+    let status = field(1, Wire::Bytes(field(1, Wire::Bytes(b"idle".to_vec()))));
+    base64::engine::general_purpose::STANDARD.encode(field(11, Wire::Bytes(status)))
+}
+
+// Online with Do Not Disturb sent, then another device's "idle" applied.
+async fn dnd_replaced_by_idle(
+    fake: &mut FakeGateway,
+    account: &Account,
+    subscription: &Subscription,
+) -> FakeConnection {
+    let mut connection = online(fake, account).await;
+    events_until(subscription, "Online").await;
+    account
+        .set_status(PresenceStatus::DoNotDisturb)
+        .await
+        .unwrap();
+    assert_eq!(next_command(&mut connection).await.unwrap()["op"], 3);
+    connection
+        .send(
+            json!({"op": 0, "s": 2, "t": "USER_SETTINGS_PROTO_UPDATE", "d": {
+                "settings": {"type": 1, "proto": idle_elsewhere()},
+                "partial": true,
+            }}),
+        )
+        .await;
+    connection.send(rename(3, "after the settings")).await;
+    events_until(subscription, &format!("ChannelUpdated({GENERAL})")).await;
+    assert_eq!(account.store().status(), PresenceStatus::Idle);
+    connection
+}
+
+#[tokio::test]
+async fn a_status_the_synced_settings_replaced_isnt_sent_again() {
+    let mut fake = FakeGateway::start().await;
+    let account = start(&fake);
+    let subscription = account.store().subscribe();
+    let mut connection = dnd_replaced_by_idle(&mut fake, &account, &subscription).await;
+
+    connection.send(json!({"op": 9, "d": false})).await;
+    let mut fresh = fake.accept().await;
+    assert_eq!(fresh.handshake(60_000).await["op"], 2);
+    fresh
+        .send(ready_payload(1, &fake, |ready| {
+            ready["user_settings_proto"] = idle_elsewhere().into();
+        }))
+        .await;
+    events_until(&subscription, "Online").await;
+
+    let sent = commands(&mut fresh).await;
+    assert!(sent.iter().all(|command| command["op"] != 3), "{sent:?}");
+    assert_eq!(account.store().status(), PresenceStatus::Idle);
+}
+
+#[tokio::test]
+async fn the_replaced_status_chosen_again_goes_out_at_the_resume() {
+    let mut fake = FakeGateway::start().await;
+    let account = start(&fake);
+    let subscription = account.store().subscribe();
+    let mut connection = dnd_replaced_by_idle(&mut fake, &account, &subscription).await;
+
+    connection.close(4000).await;
+    events_until(&subscription, "Connecting").await;
+    account
+        .set_status(PresenceStatus::DoNotDisturb)
+        .await
+        .unwrap();
+    let mut resumed = fake.accept().await;
+    assert_eq!(resumed.handshake(60_000).await["op"], 6);
+    resumed.dispatch(4, "RESUMED").await;
+
+    let sent = next_command(&mut resumed)
+        .await
+        .expect("no presence update");
+    assert_eq!(
+        (&sent["op"], &sent["d"]["status"]),
+        (&json!(3), &json!("dnd"))
     );
 }
 
@@ -2982,6 +3145,8 @@ mod cache {
     async fn restored(account: &Account) -> Subscription {
         let subscription = account.store().subscribe();
         events_until(&subscription, "Restored").await;
+        // The cached mentions move the app badge in the same write.
+        events_until(&subscription, "AppBadgeChanged").await;
         subscription
     }
 
@@ -3525,7 +3690,7 @@ mod cache {
 
         assert_eq!(
             events_until(&subscription, "Online").await,
-            ["Connecting", "Ready", "Online"]
+            ["Connecting", "Ready", "AppBadgeChanged", "Online"]
         );
         release.send(()).unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -4360,6 +4525,7 @@ mod expressions;
 mod forum_posts;
 mod forum_unreads;
 mod images;
+mod notifications;
 mod pins;
 mod post_create;
 mod reactions;

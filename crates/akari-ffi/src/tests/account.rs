@@ -39,6 +39,7 @@ async fn ready_crosses_as_ids_in_order() {
                 state: ConnectionState::Connecting
             },
             StoreEvent::Ready,
+            StoreEvent::AppBadgeChanged,
             StoreEvent::Connection {
                 state: ConnectionState::Online
             },

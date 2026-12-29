@@ -1361,6 +1361,7 @@ impl GuildSettingsRow {
                             level: channel.level.map(level),
                             unreads: channel.unreads.map(unreads),
                             opted_in: channel.opted_in,
+                            new_forum_threads: None,
                         };
                         (Snowflake::new(channel.id), settings)
                     })
@@ -1524,6 +1525,8 @@ pub(super) struct ReadStateRow {
     mentions: u32,
     #[serde(default, skip_serializing_if = "is_false")]
     estimated: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    low_importance: bool,
 }
 
 impl From<&ReadState> for ReadStateRow {
@@ -1532,6 +1535,7 @@ impl From<&ReadState> for ReadStateRow {
             acked: id(state.acked),
             mentions: state.mentions,
             estimated: state.estimated,
+            low_importance: state.low_importance,
         }
     }
 }
@@ -1542,6 +1546,7 @@ impl ReadStateRow {
             acked: snowflake(self.acked),
             mentions: self.mentions,
             estimated: self.estimated,
+            low_importance: self.low_importance,
         }
     }
 }

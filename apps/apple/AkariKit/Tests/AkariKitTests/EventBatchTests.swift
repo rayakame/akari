@@ -165,6 +165,23 @@ struct EventBatchTests {
     }
 
     @Test
+    func notificationsAndTheAppBadgeAreCollectedApartFromTheirChannels() {
+        let batch = EventBatch([
+            .notificationAdded(channelId: id(20), messageId: id(100)),
+            .notificationAdded(channelId: id(20), messageId: id(101)),
+            .notificationsCleared(channelId: id(21)),
+            .appBadgeChanged,
+        ])
+
+        #expect(batch.notificationChannels == [id(20), id(21)])
+        #expect(batch.appBadgeChanged)
+        #expect(batch.channelsChanged.isEmpty && batch.badgesChanged.isEmpty)
+        #expect(batch.windowsChanged.isEmpty && batch.updatedMessages.isEmpty)
+        let badge = EventBatch([.badgeChanged(channelId: id(20), guildId: nil)])
+        #expect(badge.notificationChannels.isEmpty && !badge.appBadgeChanged)
+    }
+
+    @Test
     func theLastConnectionStateWins() {
         let batch = EventBatch([
             .connection(state: .connecting), .ready, .connection(state: .online),

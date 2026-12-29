@@ -12,6 +12,7 @@ mod images;
 mod logging;
 mod login;
 mod names;
+mod notifications;
 mod records;
 mod runtime;
 mod store;
@@ -50,6 +51,9 @@ pub use logging::enable_logging;
 pub use login::{
     CaptchaChallenge, LoginStep, LoginSuccess, MfaChallenge, MfaMethod, NewLocation, PasswordLogin,
     QrEvent, QrLogin, ScannedUser,
+};
+pub use notifications::{
+    AppBadge, NotificationBody, NotificationKind, NotificationRecord, PresenceStatus,
 };
 pub use records::{
     AgeGate, Attachment, AttachmentDisplay, AttachmentKind, Channel, ConnectionState, ContentStats,

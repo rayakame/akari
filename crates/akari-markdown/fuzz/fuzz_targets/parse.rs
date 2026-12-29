@@ -1,8 +1,8 @@
 #![no_main]
 
 use akari_markdown::{
-    BlockKind, InlineKind, STEPS_PER_BYTE, Span, line_text, parse_inline_reply_with_steps,
-    parse_with_steps, source_range,
+    BlockKind, InlineKind, STEPS_PER_BYTE, Span, Style, line_text, parse_inline_reply_with_steps,
+    parse_notification_with_steps, parse_with_steps, source_range,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -44,6 +44,23 @@ fuzz_target!(|source: &str| {
             }
             if let Some(link) = inline.link {
                 assert!(usize::from(link.0) < reply.links().len());
+            }
+        }
+    }
+
+    let (notification, notification_steps) = parse_notification_with_steps(source);
+    assert!(notification_steps <= bound, "{notification_steps} notification steps");
+    assert!(notification.blocks().len() <= 1);
+    assert!(notification.links().is_empty());
+    for block in notification.blocks() {
+        assert_eq!(block.kind, BlockKind::Paragraph);
+        assert!(block.containers.is_empty());
+        check(source, "notification block", block.source);
+        for inline in block.inlines.iter() {
+            assert_eq!(inline.style, Style::default());
+            check(source, "notification inline", inline.source);
+            if let InlineKind::Text(span) | InlineKind::Code(span) = inline.kind {
+                check(source, "notification shown", span);
             }
         }
     }

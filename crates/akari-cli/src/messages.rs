@@ -844,7 +844,7 @@ pub(crate) fn utc_minute(unix_millis: i64) -> String {
 mod tests {
     use akari_core::emoji::EmojiVersion;
     use akari_core::model::UserId;
-    use akari_core::{Account, Token, TokenStore, TokenStoreError};
+    use akari_core::{Account, Token};
     use serde_json::{Value, json};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -852,6 +852,7 @@ mod tests {
     use wiremock::{Mock, MockServer, Respond, ResponseTemplate};
 
     use super::*;
+    use crate::tests::{ME, OneAccount};
 
     const GENERAL: u64 = 300_000_000_000_000_002;
     // message_reply.json: the user's reply and the message of Mira's it answers.
@@ -1123,38 +1124,6 @@ mod tests {
                 mention: false
             })
         );
-    }
-
-    const ME: u64 = 100_000_000_000_000_001;
-
-    struct OneAccount;
-
-    impl TokenStore for OneAccount {
-        fn load(&self, _: UserId) -> Result<Option<Token>, TokenStoreError> {
-            Ok(Some(Token::new("t".to_owned())))
-        }
-
-        fn save(&self, _: UserId, _: &Token) -> Result<(), TokenStoreError> {
-            Ok(())
-        }
-
-        fn delete(&self, _: UserId) -> Result<(), TokenStoreError> {
-            Ok(())
-        }
-    }
-
-    impl Accounts for OneAccount {
-        fn current_account(&self) -> Result<Option<UserId>, TokenStoreError> {
-            Ok(Some(UserId::new(ME)))
-        }
-
-        fn set_current_account(&self, _: UserId) -> Result<(), TokenStoreError> {
-            Ok(())
-        }
-
-        fn clear_current_account(&self) -> Result<(), TokenStoreError> {
-            Ok(())
-        }
     }
 
     // A gateway that answers one login with the READY fixture, and a client for it and `api`.

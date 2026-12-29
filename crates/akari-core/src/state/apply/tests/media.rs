@@ -436,6 +436,58 @@ fn a_friendship_updates_the_covers_of_the_authors_dm_media() {
     assert_eq!(cover(&state, DM, 10), Some(MediaCover::Pending));
 }
 
+// Module 994500 takes an update's type as ADD's (`P(t.id, t.type)`).
+#[test]
+fn an_update_that_changes_the_type_moves_the_user() {
+    let mut state = viewing(DM);
+    apply(
+        &mut state,
+        "MESSAGE_CREATE",
+        with_image(dm_message(10, DM), MIRA, image(0, None)),
+    );
+    apply(
+        &mut state,
+        "RELATIONSHIP_ADD",
+        json!({"id": MIRA.to_string(), "type": 3, "user_ignored": false}),
+    );
+    let mira = Snowflake::new(MIRA);
+    let read_states = |state: &State| {
+        let read_states = &state.entities.read_states;
+        (
+            read_states.pending_requests(),
+            read_states.is_friend(mira),
+            read_states.ignores(mira),
+        )
+    };
+    assert_eq!(read_states(&state), (1, false, false), "a request");
+
+    let events = apply(
+        &mut state,
+        "RELATIONSHIP_UPDATE",
+        json!({"id": MIRA.to_string(), "type": 1}),
+    );
+    assert_eq!(events, ["MessageUpdated(10)"]);
+    assert_eq!(read_states(&state), (0, true, false), "accepted");
+    assert_eq!(cover(&state, DM, 10), None, "a friend's");
+
+    let events = apply(
+        &mut state,
+        "RELATIONSHIP_UPDATE",
+        json!({"id": MIRA.to_string(), "nickname": "pal"}),
+    );
+    assert!(events.is_empty(), "{events:?}");
+    assert_eq!(read_states(&state), (0, true, false), "no type, no change");
+
+    let events = apply(
+        &mut state,
+        "RELATIONSHIP_UPDATE",
+        json!({"id": MIRA.to_string(), "type": 2}),
+    );
+    assert_eq!(events, ["MessageUpdated(10)"]);
+    assert_eq!(read_states(&state), (0, false, true), "blocked");
+    assert_eq!(cover(&state, DM, 10), Some(MediaCover::Pending));
+}
+
 // Module 207133: HIDE_MEDIA_DOWNLOAD_OPTIONS (1 << 15) on a forum or media channel; Discord reads
 // it for the channel's posts, from their parent, and for nothing else.
 #[test]

@@ -670,6 +670,49 @@ fn malformed_system_data_leaves_the_message() {
 }
 
 #[test]
+fn a_poll_parses_its_question_and_a_malformed_one_leaves_the_message() {
+    let poll = system_message(
+        0,
+        "poll",
+        json!({"question": {"text": "Lunch?"}, "answers": [], "allow_multiselect": false}),
+    );
+    let textless = system_message(0, "poll", json!({"question": {"emoji": null}}));
+    let malformed = system_message(0, "poll", json!(5));
+
+    assert_eq!(
+        poll.poll.and_then(|poll| poll.question.text).as_deref(),
+        Some("Lunch?")
+    );
+    assert_eq!(textless.poll.map(|poll| poll.question.text), Some(None));
+    assert_eq!(malformed.poll, None);
+    assert_eq!(malformed.kind, MessageType::Default);
+}
+
+#[test]
+fn an_apps_message_says_who_ran_it_and_a_malformed_one_leaves_the_message() {
+    let ran = system_message(
+        20,
+        "interaction_metadata",
+        json!({
+            "id": "900000000000000001",
+            "type": 2,
+            "user": {"id": "100000000000000004", "username": "jun", "avatar": null},
+            "authorizing_integration_owners": {"0": "200000000000000001"},
+            "name": "roll"
+        }),
+    );
+    let malformed = system_message(20, "interaction_metadata", json!({"user": 5}));
+
+    assert_eq!(
+        ran.interaction_metadata
+            .map(|metadata| metadata.user.id.get()),
+        Some(100_000_000_000_000_004)
+    );
+    assert_eq!(malformed.interaction_metadata, None);
+    assert_eq!(malformed.kind, MessageType::ChatInputCommand);
+}
+
+#[test]
 fn a_role_subscription_parses() {
     let message = system_message(
         25,

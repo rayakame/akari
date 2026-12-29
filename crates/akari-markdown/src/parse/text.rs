@@ -19,7 +19,7 @@ impl Parser {
         }
         let text = &input.text[..];
         let bytes = text.as_bytes();
-        let escapes = ctx.escapes();
+        let escapes = self.rules.escapes && ctx.escapes();
         let mut pieces = Vec::new();
         let mut plain_from = range.start;
         let mut at = range.start;

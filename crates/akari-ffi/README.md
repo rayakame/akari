@@ -58,6 +58,55 @@ sent none is `estimated`, and its `acked` isn't a message the user read.
 for the rail. `BadgeChanged { channel_id, guild_id }` says to reread that channel's badge or
 read state, and `GuildBadgeChanged { guild_id }` that guild's badge and its folder's.
 
+## Notifications and the app badge
+
+The core decides which messages notify and words them as the official client does
+([notifications.md](../../docs/protocol/notifications.md)); a host presents them.
+`NotificationAdded { channel_id, message_id }` says one arrived: `Store.notification(channel_id,
+message_id)` reads it as a `NotificationRecord` (`None` once its channel was cleared), with the
+channel's, message's and guild's IDs (a new post's are the post's), its `kind` (`Message` or
+`ForumPost`), the `title` (its parts in Unicode isolates), the `body`, the `author` (whose
+`avatar` is the icon) and the `message` as a list's row has it. A channel keeps twenty, the oldest
+dropped: on `NotificationAdded` and on `NotificationsCleared { channel_id }` (opened, read here or
+elsewhere, focus regained with it open) a host reads `notification_ids(channel_id)`, oldest first,
+and withdraws what it shows that isn't listed. The records last for the session.
+
+`NotificationBody` is the client's rule; the host supplies the words: `Forwarded` ("Forwarded a
+message"), `Sticker { name }` ("Sent a sticker: {name}"), `Poll { question }` ("[poll]
+{question}"), `PollResult { question }` ("The poll {question} has closed"), `System` (the line the
+message list shows for `message`), `Content { text }`, `Embed { text }` (as is), `VoiceMessage`
+("Sent a voice message"), `Upload { file_name }` ("Uploaded {file_name}"), `Empty` (no body) and
+`ForumPost { post_name, author_name }` ("{post_name} - Posted by {author_name}", the client's en-US string).
+
+`Content`'s `text` is a `RichText` of the content parsed by the notification rules
+(akari-markdown's `parse_notification`) on each read, its names resolved as a list's are. It is
+one paragraph at most, without styles or links; the host joins its spans into the body as the
+client writes them:
+
+- `Text` and `Break` as `text[start..end]`: markdown other than the spans below stays literal;
+- `Code` as the span's own `start..end`, which keeps the backticks (the kind's range is the code
+  alone), in isolates (U+2068 … U+2069);
+- `User` as "@" and the `Known` name, `Role` as "@" and its name, `Channel` as `#name` (`#"name"`
+  for threads, voice channels and categories, with `\` and `"` escaped; "@name" for a DM, a group
+  DM's name bare); one whose name isn't `Known` as its source, but a `Channel` of `NoAccess` as
+  "No Access" (`/YzI63`); each in isolates, known or not, as the client wraps every mention. Here
+  a channel the user can't view is `Known` as the client names it; only one Discord sent
+  obfuscated is `NoAccess`;
+- `Emoji` as `:name:`, `Timestamp` formatted (`LongDateShortTime` when the source has no style),
+  `Navigation` as `<id:name>` read from the source (a linked role's ID left out);
+- the spans of one spoiler as one "<spoiler>".
+
+`app_badge()` is the official client's Dock number as an `AppBadge`: `count` (the rail's
+mentions, muted ones included, but not those that count only because every message does, the
+DMs' unread messages and pending friend requests) and `dot`
+(no count, and an unmuted server is unread); `AppBadgeChanged` says to read it again.
+`status()` (`PresenceStatus`: one this session chose until the synced settings name another,
+else the synced one until it ends, else `Online`) and `quiet_mode()` are what silence
+notifications; no event reports them. `Account.set_window_focused(focused)` is whether the main
+window has focus (focused until the host says otherwise): the open channels
+(`set_open_channels`) don't notify while it has, regaining it clears their notifications, and
+Discord hears `client_app_state` in every later request and the next Identify.
+
 ## Threads
 
 `channel_list(guild_id)` puts each channel's listed threads right after it, the last joined
@@ -306,8 +355,8 @@ read.
   `StoreSubscription.next`) are polled directly.
 - Sync methods are cheap. A store read takes one read lock, and akari-core warns when a
   write holds the lock for more than 4 ms. `connect`, `disconnect`, `close` and
-  `view_channel`, `set_open_channels`, `set_reading`, `set_browsing`, `mark_read` and
-  `mark_guilds_read` only signal.
+  `view_channel`, `set_open_channels`, `set_window_focused`, `set_reading`, `set_browsing`,
+  `mark_read` and `mark_guilds_read` only signal.
 - The host's `TokenStore` runs on a blocking thread, never on the main thread or a runtime
   worker, so it may block or show a dialog.
 - Markdown is parsed on the runtime where it can be: each account registers its documents as
@@ -320,6 +369,9 @@ read.
   `reply_targets` parse it on the reader's thread the first time and after each change of its
   content, about a millisecond for the longest message, then read it from a cache of its own
   (message documents, embed texts and reply previews are three caches of 4096 entries each).
+  A notification's content comes from the gateway, which no preparer sees: `notification`
+  parses it with the notification rules on the reader's thread on every read, uncached, since
+  a host reads each record about once.
 - **Swift task cancellation doesn't reach Rust** (UniFFI 0.32's Swift glue awaits without a
   cancellation handler and never cancels the Rust future). A request runs to completion; a
   send that the host stopped waiting for still resolves through the store. Waits end through

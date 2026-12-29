@@ -1,10 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
 use super::types::Channel;
-use crate::gateway::{MessageAck, ReadStateEntry, Relationship, RelationshipUpdate, Versioned};
+use crate::gateway::{
+    MessageAck, ReadStateEntry, Relationship, RelationshipRemove, RelationshipUpdate, Versioned,
+};
 use crate::model::{ChannelId, MessageId, RelationshipType, Snowflake, Timestamp, UserId};
 
 const CHANNEL: u8 = 0;
+const MENTION_LOW_IMPORTANCE: u64 = 1 << 2;
 
 /// Where the user stopped reading a channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +21,16 @@ pub struct ReadState {
     /// Discord sent no read state, so Akari started one: `acked` is then the user's join or
     /// the message before the first one it saw, not a message the user read.
     pub estimated: bool,
+    // The mentions count only because every message counts here (READY's flag 4).
+    pub(crate) low_importance: bool,
+}
+
+impl ReadState {
+    // Module 217366's setter: low only from a count of 0, and a mention makes it high.
+    pub(crate) fn count(&mut self, mentions: u32, low_importance: bool) {
+        self.low_importance = low_importance && (self.mentions == 0 || self.low_importance);
+        self.mentions = self.mentions.saturating_add(mentions);
+    }
 }
 
 // A channel the store just marked read, for the account to tell Discord.
@@ -66,6 +79,8 @@ pub(crate) struct ReadStates {
     blocked: HashSet<UserId>,
     ignored: HashSet<UserId>,
     friends: HashSet<UserId>,
+    incoming: HashSet<UserId>,
+    spam_requests: HashSet<UserId>,
 }
 
 impl ReadStates {
@@ -91,6 +106,7 @@ impl ReadStates {
                         acked: entry.last_message_id.map(Snowflake::cast),
                         mentions: entry.mention_count,
                         estimated: false,
+                        low_importance: entry.flags & MENTION_LOW_IMPORTANCE != 0,
                     };
                     (entry.id.cast(), state)
                 })
@@ -164,18 +180,63 @@ impl ReadStates {
             relationship.id,
             relationship.user_ignored,
         );
+        set(
+            &mut self.incoming,
+            relationship.id,
+            relationship.kind == RelationshipType::IncomingRequest,
+        );
+        set(
+            &mut self.spam_requests,
+            relationship.id,
+            relationship.is_spam_request,
+        );
     }
 
     pub(crate) fn update_relationship(&mut self, update: RelationshipUpdate) {
-        if let Some(ignored) = update.user_ignored {
-            set(&mut self.ignored, update.id, ignored);
+        // The official client reads an update as the whole relationship (module 35425).
+        if let Some(kind) = update.kind {
+            set(
+                &mut self.blocked,
+                update.id,
+                kind == RelationshipType::Blocked,
+            );
+            set(
+                &mut self.friends,
+                update.id,
+                kind == RelationshipType::Friend,
+            );
+            set(
+                &mut self.incoming,
+                update.id,
+                kind == RelationshipType::IncomingRequest,
+            );
         }
+        set(
+            &mut self.ignored,
+            update.id,
+            update.user_ignored.unwrap_or(false),
+        );
+        let spam = update.is_spam_request.unwrap_or(false);
+        set(&mut self.spam_requests, update.id, spam);
     }
 
-    pub(crate) fn unrelate(&mut self, user: UserId) {
+    pub(crate) fn unrelate(&mut self, removed: RelationshipRemove) {
+        let user = removed.id;
         self.blocked.remove(&user);
-        self.ignored.remove(&user);
+        set(&mut self.ignored, user, removed.user_ignored);
         self.friends.remove(&user);
+        self.incoming.remove(&user);
+        self.spam_requests.remove(&user);
+    }
+
+    // The official client's `isUnfilteredPendingIncoming` (module 994500).
+    pub(crate) fn pending_requests(&self) -> u32 {
+        let pending = self
+            .incoming
+            .iter()
+            .filter(|user| !self.spam_requests.contains(user) && !self.ignored.contains(user))
+            .count();
+        u32::try_from(pending).unwrap_or(u32::MAX)
     }
 
     pub(crate) fn is_friend(&self, user: UserId) -> bool {
@@ -211,6 +272,9 @@ impl ReadStates {
                 acked: Some(Snowflake::new(position)),
                 mentions,
                 estimated: false,
+                low_importance: ack.manual
+                    && mentions > 0
+                    && known.is_some_and(|state| state.low_importance),
             },
         )
     }
@@ -229,6 +293,7 @@ impl ReadStates {
                 acked: Some(message),
                 mentions: 0,
                 estimated: false,
+                low_importance: false,
             },
         )
     }
@@ -242,6 +307,7 @@ impl ReadStates {
                 acked,
                 mentions: 0,
                 estimated: false,
+                low_importance: false,
             },
         )
     }
@@ -259,13 +325,19 @@ impl ReadStates {
             acked,
             mentions: 0,
             estimated: true,
+            low_importance: false,
         });
     }
 
-    pub(crate) fn mention(&mut self, channel: ChannelId, start: Option<MessageId>) {
+    pub(crate) fn mention(
+        &mut self,
+        channel: ChannelId,
+        start: Option<MessageId>,
+        low_importance: bool,
+    ) {
         self.start(channel, start);
         if let Some(state) = self.channels.get_mut(&channel) {
-            state.mentions = state.mentions.saturating_add(1);
+            state.count(1, low_importance);
         }
     }
 

@@ -9,6 +9,7 @@ mod image;
 mod keychain;
 mod login;
 mod messages;
+mod notifications;
 mod pins;
 mod reactions;
 mod read_state;
@@ -53,6 +54,10 @@ enum Command {
     /// Get one image as the app would for a box of the given size, and say where it came
     /// from: its file, its pixels, and whether it was on disk already.
     Image(image::ImageArgs),
+    /// Stay connected and print each notification Akari would show, worded as Discord words it
+    /// (titles without their Unicode isolates, times in UTC), each channel's notifications
+    /// going, and the Dock badge, until Ctrl+C.
+    Notifications(notifications::NotificationsArgs),
     #[command(flatten)]
     Session(SessionCommand),
 }
@@ -133,6 +138,7 @@ async fn main() -> ExitCode {
             read_state::run(&client, &store, options).await
         }
         Command::Image(args) => image::run(&client, &store, args).await,
+        Command::Notifications(args) => notifications::run(&client, &store, args).await,
         Command::Session(command) => messages::run(&client, &store, command).await,
     }
 }
@@ -207,11 +213,46 @@ mod tests {
     use std::io;
     use std::sync::Mutex;
 
+    use akari_core::model::UserId;
     use akari_core::properties::{Arch, ClientBuild, ClientProperties, DesktopOs, HostInfo};
-    use akari_core::{DiscordClient, Endpoints, TokenStore};
+    use akari_core::{DiscordClient, Endpoints, Token, TokenStore, TokenStoreError};
     use clap::CommandFactory as _;
 
     use super::*;
+    use crate::keychain::Accounts;
+
+    pub(crate) const ME: u64 = 100_000_000_000_000_001;
+
+    // The keychain of a machine logged in to the READY fixture's user.
+    pub(crate) struct OneAccount;
+
+    impl TokenStore for OneAccount {
+        fn load(&self, _: UserId) -> Result<Option<Token>, TokenStoreError> {
+            Ok(Some(Token::new("t".to_owned())))
+        }
+
+        fn save(&self, _: UserId, _: &Token) -> Result<(), TokenStoreError> {
+            Ok(())
+        }
+
+        fn delete(&self, _: UserId) -> Result<(), TokenStoreError> {
+            Ok(())
+        }
+    }
+
+    impl Accounts for OneAccount {
+        fn current_account(&self) -> Result<Option<UserId>, TokenStoreError> {
+            Ok(Some(UserId::new(ME)))
+        }
+
+        fn set_current_account(&self, _: UserId) -> Result<(), TokenStoreError> {
+            Ok(())
+        }
+
+        fn clear_current_account(&self) -> Result<(), TokenStoreError> {
+            Ok(())
+        }
+    }
 
     pub(crate) fn client(
         api_root: &str,
@@ -356,6 +397,31 @@ mod tests {
         assert!(flags_only);
         assert_eq!(channel_id, 1);
         assert!(!help.contains("flags"), "{help}");
+    }
+
+    #[test]
+    fn notifications_take_the_focus_and_any_number_of_open_channels() {
+        let parsed = |args: &[&str]| {
+            let Command::Notifications(args) = Cli::try_parse_from(args).unwrap().command else {
+                panic!("expected notifications");
+            };
+            (args.focused, args.open)
+        };
+
+        assert_eq!(parsed(&["akari-cli", "notifications"]), (false, Vec::new()));
+        assert_eq!(
+            parsed(&[
+                "akari-cli",
+                "notifications",
+                "--focused",
+                "--open",
+                "1",
+                "--open",
+                "2"
+            ]),
+            (true, vec![1, 2])
+        );
+        assert!(Cli::try_parse_from(["akari-cli", "notifications", "--open", "x"]).is_err());
     }
 
     #[test]

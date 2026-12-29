@@ -230,8 +230,14 @@ Sources: [message object](https://docs.discord.food/resources/message#message-st
 - `nonce` is an integer or a string; Discord echoes it to the sender's sessions
   ([messages.md](messages.md#sending)).
 - `thread` is the thread started from the message, with the user's thread member when joined.
-- Not modeled: `message_snapshots`, `components`, `poll`, `activity`, `interaction_metadata`,
-  `resolved`, `stickers`, `mention_channels`, `potions`, `shared_client_theme`.
+- `interaction_metadata` keeps only `user`, who ran the command or component an app's message
+  answers: a blocked or ignored one silences the message as its author would
+  ([notifications.md](notifications.md#when-a-message-notifies)). It is `None` when it doesn't
+  parse.
+- `poll` keeps only `question.text`, which a notification's body names
+  ([notifications.md](notifications.md#title-and-body)). It is `None` when it doesn't parse.
+- Not modeled: `message_snapshots`, `components`, `activity`, `resolved`, `stickers`,
+  `mention_channels`, `potions`, `shared_client_theme`.
 
 ## Open points
 

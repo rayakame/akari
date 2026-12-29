@@ -17,7 +17,7 @@ With the `USER_SETTINGS_PROTO` capability (bit 9, which Akari sends), READY has 
 the docs give the field order, and the field numbers come from the proto definitions they
 link (discord-userdoccers/discord-protos, `PreloadedUserSettings.proto`).
 
-Akari reads three fields with its own small reader (`gateway::settings_proto`, no protobuf
+Akari reads five fields with its own small reader (`gateway::settings_proto`, no protobuf
 dependency) and skips everything else unread:
 
 | Field | Number | Contents |
@@ -25,6 +25,8 @@ dependency) and skips everything else unread:
 | `versions` | 1 | `Versions`: `data_version = 3` (uint32) |
 | `guild_folders` | 14 | `GuildFolders`: `repeated GuildFolder folders = 1`, `repeated fixed64 guild_positions = 2` (deprecated, not read) |
 | `text_and_images` | 6 | `TextAndImagesSettings` (below) |
+| `notifications` | 7 | `NotificationSettings`: `BoolValue quiet_mode = 5`, `fixed64 focus_mode_expires_at_ms = 6` ([below](#status-and-quiet-mode)) |
+| `status` | 11 | `StatusSettings`: `StringValue status = 1`, `fixed64 status_expires_at_ms = 4` |
 | `GuildFolder` | | `repeated fixed64 guild_ids = 1` (packed or not), `Int64Value id = 2`, `StringValue name = 3`, `UInt64Value color = 4` |
 
 A wrapper that is present but empty means 0 or "", an absent one `None`. Input that doesn't
@@ -125,13 +127,37 @@ reads the same tone.
 - **A proto that doesn't decode** changes nothing: READY keeps the folders and display
   settings the store had (from the last session or the disk cache), an update is skipped. Both
   log a warning with the byte offset, never the bytes.
-- **Status.** The chosen status lives here too (field 11), so another device's status
-  survives Akari connecting (see [gateway.md](gateway.md#presence)). Not read yet.
+- **Status and quiet mode** (fields 11 and 7) are read as [below](#status-and-quiet-mode).
 - **Writes** (`PATCH /users/@me/settings-proto/1`) must send the whole top-level field they
   change, or its other subfields reset to their defaults
   ([Modify User Settings Proto](https://docs.discord.food/resources/user-settings-proto#modify-user-settings-proto)).
   Akari writes only the skin tone, with the whole of `text_and_images`
   ([The skin tone](#the-skin-tone)).
+
+### Status and quiet mode
+
+The status the user chose and quiet mode (Focus mode) live in the proto, so another device's
+choice reaches Akari (field numbers from the official client's descriptors, desktop 0.0.427,
+module 873298). Notifications read both
+([notifications.md](notifications.md#status-and-quiet-mode)).
+
+- `status.status` is `online`, `idle`, `dnd` or `invisible`; any other word, or none, reads as
+  no status. `status_expires_at_ms` is its end, `0` for none. `quiet_mode` is on until
+  `focus_mode_expires_at_ms`, `0` for no end. An end past the year 9999, which Akari's time
+  can't hold, reads as no end too. A wrong wire type for either field makes the proto
+  unreadable, as for the other fields.
+- READY sets both. An update replaces each of the two it carries; a full update without one
+  resets it (no status, quiet mode off), a partial one keeps it. A READY whose proto doesn't
+  decode keeps both.
+- `Store::status` is a status chosen with `Account::set_status` at once, until a READY or an
+  update names another synced status than the one stored (a changed status or end); the first
+  READY of a store only sets the baseline, so a status chosen before it outlasts it. Else the
+  synced status until its end, else online, as the official client sets an expired status back
+  (module 562518). `Store::quiet_mode` is on until its end.
+- *Akari:* the ends are read when asked, when a message arrives; nothing waits for them, no event
+  says the status changed, and nothing writes the expired status or quiet mode back to the
+  settings, as the official client does at the end (module 562518).
+- Neither is cached: READY brings both before any message.
 
 ## User guild settings
 
@@ -149,9 +175,16 @@ changed those ([User Guild Settings](https://docs.discord.food/resources/user-se
   only: in the official client a muted category's channels look normal, and a muted server's
   icon isn't dimmed (observed 2026-10-14).
 - **Levels:** `message_notifications` 0 all messages, 1 only mentions, 2 nothing, 3 inherit.
-  `Store::notification_level` walks the channel's override, its category's (a thread's: its
-  channel's, then the category's), the guild's, then the guild's
-  `default_message_notifications`. A guild without an entry has Discord's defaults.
+  `Store::notification_level`, the badges' level, walks the channel's override, its category's
+  (a thread's: its channel's, then the category's), the guild's, then the guild's
+  `default_message_notifications`. A guild without an entry has Discord's defaults. The
+  notification rule's gate walks the official client's way, the channel's override, its direct
+  parent's, the guild's, the default, so for a thread it skips the category; a thread's own
+  level is its member's flags ([notifications.md](notifications.md#when-a-message-notifies)).
+- **New forum posts:** a forum's or media channel's override flags `NEW_FORUM_THREADS_ON`
+  (1 << 14) and `NEW_FORUM_THREADS_OFF` (1 << 13), on before off, say whether its new posts
+  notify; without either, only where all messages notify
+  ([notifications.md](notifications.md#new-forum-and-media-posts)). Not cached.
 - **Unreads:** the `UNREADS_ALL_MESSAGES` and `UNREADS_ONLY_MENTIONS` flags (guild 1 << 11 and
   1 << 12, channel 1 << 10 and 1 << 9) become `unreads`.
 - `suppress_everyone`, `suppress_roles` and `hide_muted_channels` are kept as sent. The

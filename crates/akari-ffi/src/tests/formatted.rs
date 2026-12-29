@@ -24,7 +24,7 @@ use crate::records::{
 
 const MESSAGES: &str = "/api/v9/channels/300000000000000002/messages";
 const MIRA: UserId = UserId::new(100_000_000_000_000_002);
-const SECRET: ChannelId = ChannelId::new(300_000_000_000_000_004);
+pub(super) const SECRET: ChannelId = ChannelId::new(300_000_000_000_000_004);
 const MODERATORS: RoleId = RoleId::new(500_000_000_000_000_002);
 
 fn shown(content: &str, start: u32, end: u32) -> String {
@@ -262,7 +262,7 @@ fn mentioned(id: u64, username: &str, global_name: Option<&str>) -> Value {
 
 // The fixture's user owns guild 1 and holds an administrator role; here they're a plain member
 // who can't see #secret.
-fn with_a_secret_channel(ready: &mut Value) {
+pub(super) fn with_a_secret_channel(ready: &mut Value) {
     let guild = &mut ready["guilds"][0];
     guild["properties"]["owner_id"] = "100000000000000099".into();
     let mut secret = guild["channels"][1].clone();

@@ -1,6 +1,6 @@
 //! The fields Akari reads from Discord's `PreloadedUserSettings` proto: `versions` (1),
-//! `text_and_images` (6) and `guild_folders` (14). Everything else is skipped unread. Akari
-//! writes only the skin tone, inside `text_and_images`.
+//! `text_and_images` (6), `notifications` (7), `status` (11) and `guild_folders` (14). Everything
+//! else is skipped unread. Akari writes only the skin tone, inside `text_and_images`.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -17,6 +17,24 @@ pub(crate) struct PreloadedSettings {
     pub(crate) text_and_images: Option<TextAndImages>,
     /// `text_and_images` as sent, unknown fields too; a repeated field's parts in order.
     pub(crate) text_and_images_bytes: Option<Vec<u8>>,
+    /// `None` when the proto has no `status`.
+    pub(crate) status: Option<StatusProto>,
+    /// `None` when the proto has no `notifications`.
+    pub(crate) notifications: Option<NotificationsProto>,
+}
+
+/// `StatusSettings` (11): StringValue 1, fixed64 4 in milliseconds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StatusProto {
+    pub(crate) status: Option<String>,
+    pub(crate) expires_at_ms: Option<u64>,
+}
+
+/// `NotificationSettings` (7): BoolValue 5, fixed64 6 in milliseconds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct NotificationsProto {
+    pub(crate) quiet_mode: Option<bool>,
+    pub(crate) focus_mode_expires_at_ms: Option<u64>,
 }
 
 /// `text_and_images` (6) as sent: an absent field is `None` and means Discord's default.
@@ -105,7 +123,15 @@ pub(crate) fn decode_preloaded(base64: &str) -> Result<PreloadedSettings, ProtoE
                         .get_or_insert_with(Default::default),
                 )?;
             }
-            (1 | 6 | 14, _) => return Err(ProtoError::Malformed { offset: at }),
+            (7, Wire::Len) => notifications(
+                reader.message()?,
+                settings.notifications.get_or_insert_with(Default::default),
+            )?,
+            (11, Wire::Len) => status(
+                reader.message()?,
+                settings.status.get_or_insert_with(Default::default),
+            )?,
+            (1 | 6 | 7 | 11 | 14, _) => return Err(ProtoError::Malformed { offset: at }),
             (_, wire) => reader.skip(wire)?,
         }
     }
@@ -184,6 +210,33 @@ fn text_and_images(mut reader: Reader<'_>, into: &mut TextAndImages) -> Result<(
             32 => merge_redactions(&mut into.gore, reader.message()?)?,
             35 => merge_redactions(&mut into.self_harm, reader.message()?)?,
             _ => reader.skip(wire)?,
+        }
+    }
+    Ok(())
+}
+
+fn status(mut reader: Reader<'_>, into: &mut StatusProto) -> Result<(), ProtoError> {
+    while let Some((number, wire, at)) = reader.tag()? {
+        match (number, wire) {
+            (1, Wire::Len) => {
+                let prior = into.status.take();
+                into.status = Some(wrapped_string_over(reader.message()?, prior)?);
+            }
+            (4, Wire::Fixed64) => into.expires_at_ms = Some(reader.fixed64()?),
+            (1 | 4, _) => return Err(ProtoError::Malformed { offset: at }),
+            (_, wire) => reader.skip(wire)?,
+        }
+    }
+    Ok(())
+}
+
+fn notifications(mut reader: Reader<'_>, into: &mut NotificationsProto) -> Result<(), ProtoError> {
+    while let Some((number, wire, at)) = reader.tag()? {
+        match (number, wire) {
+            (5, Wire::Len) => merge_bool(&mut into.quiet_mode, reader.message()?)?,
+            (6, Wire::Fixed64) => into.focus_mode_expires_at_ms = Some(reader.fixed64()?),
+            (5 | 6, _) => return Err(ProtoError::Malformed { offset: at }),
+            (_, wire) => reader.skip(wire)?,
         }
     }
     Ok(())
@@ -426,5 +479,7 @@ impl<'a> Reader<'a> {
 
 #[cfg(test)]
 pub(crate) mod encode;
+#[cfg(test)]
+mod status_tests;
 #[cfg(test)]
 mod tests;

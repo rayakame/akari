@@ -146,6 +146,19 @@ pub enum StoreEvent {
     PinsChanged {
         channel_id: ChannelId,
     },
+    /// A notification for the message arrived; the channel's others, whose oldest beyond twenty
+    /// went, are read by their IDs.
+    NotificationAdded {
+        channel_id: ChannelId,
+        message_id: MessageId,
+    },
+    /// The channel's notifications went: it was opened, read, or the window gained focus with it
+    /// open.
+    NotificationsCleared {
+        channel_id: ChannelId,
+    },
+    /// The app icon's badge changed: read `Store::app_badge` again.
+    AppBadgeChanged,
     /// A thread joined or left its guild's `channel_list` without changing itself, e.g. its
     /// inactivity window ended; read the list again.
     ThreadListingChanged {
@@ -289,6 +302,15 @@ impl StoreEvent {
             E::GuildBadgeChanged { guild_id } => Self::GuildBadgeChanged { guild_id },
             E::PinsUnreadChanged { channel_id } => Self::PinsUnreadChanged { channel_id },
             E::PinsChanged { channel_id } => Self::PinsChanged { channel_id },
+            E::NotificationAdded {
+                channel_id,
+                message_id,
+            } => Self::NotificationAdded {
+                channel_id,
+                message_id,
+            },
+            E::NotificationsCleared { channel_id } => Self::NotificationsCleared { channel_id },
+            E::AppBadgeChanged => Self::AppBadgeChanged,
             E::ThreadListingChanged {
                 guild_id,
                 thread_id,

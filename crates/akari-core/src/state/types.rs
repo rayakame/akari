@@ -38,6 +38,14 @@ pub struct User {
 }
 
 impl User {
+    /// Discord's `SPAMMER` flag in `public_flags`.
+    pub const SPAMMER: u64 = 1 << 20;
+
+    /// Discord flagged the user as a likely spammer.
+    pub fn likely_spammer(&self) -> bool {
+        self.public_flags & Self::SPAMMER != 0
+    }
+
     /// The global name, or the username if there is none.
     pub fn display_name(&self) -> &str {
         self.global_name.as_deref().unwrap_or(&self.username)
@@ -445,6 +453,7 @@ pub struct MessageActions {
 const PINNED: u64 = 1 << 1;
 const REQUIRE_TAG: u64 = 1 << 4;
 const IS_GUILD_RESOURCE_CHANNEL: u64 = 1 << 7;
+const OBFUSCATED: u64 = 1 << 17;
 
 impl Channel {
     /// A group DM's icon; `None` without one.
@@ -497,6 +506,12 @@ impl Channel {
 
     pub(crate) fn is_guild_resource(&self) -> bool {
         self.flags & IS_GUILD_RESOURCE_CHANNEL != 0
+    }
+
+    /// Discord sent it without its details (`OBFUSCATED`): the official client names it
+    /// "No Access".
+    pub fn is_obfuscated(&self) -> bool {
+        self.flags & OBFUSCATED != 0
     }
 }
 
@@ -575,7 +590,8 @@ pub struct ThreadMembership {
     pub muted: bool,
     /// `None` for a mute without an end.
     pub mute_ends: Option<Timestamp>,
-    /// The thread's own notification level; `None` follows its channel. No badge depends on it.
+    /// The thread's own notification level; `None` follows its channel. Notifications read it; no
+    /// badge does.
     pub level: Option<NotificationLevel>,
     /// When the user last joined the thread, which orders the list; `None` if Discord didn't say.
     pub joined_at: Option<Timestamp>,
@@ -666,6 +682,8 @@ impl Message {
     pub const HAS_THREAD: u64 = 1 << 5;
     /// Discord's `IS_VOICE_MESSAGE` message flag.
     pub const IS_VOICE_MESSAGE: u64 = 1 << 13;
+    /// Discord's `SUPPRESS_NOTIFICATIONS` message flag: sent with @silent.
+    pub const SUPPRESS_NOTIFICATIONS: u64 = 1 << 12;
 
     /// A thread was started from this message, or it is the line about a thread started without
     /// one; either way the thread has this message's ID.

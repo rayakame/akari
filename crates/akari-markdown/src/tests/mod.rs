@@ -5,6 +5,7 @@ mod cost;
 mod embeds;
 mod emoji;
 mod links;
+mod notification;
 mod outline;
 mod properties;
 mod replies;

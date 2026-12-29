@@ -101,6 +101,7 @@ fn every_input_parses_on_a_256_kb_stack() {
                         padded(0, &mut || {
                             for input in all.iter().skip(worker).step_by(workers) {
                                 crate::parse(input);
+                                crate::parse_notification(input);
                                 crate::source_range(input, 0..input.len());
                             }
                         });

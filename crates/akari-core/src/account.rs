@@ -303,12 +303,11 @@ pub(crate) struct Shared {
     pin_acks: pins::PinAcks,
 }
 
-// A new session starts at `unknown`, so the chosen status is sent after every READY; after
-// RESUMED only if it didn't go out before.
+// What this session sent of the store's chosen status. A new session starts at `unknown`, so
+// the chosen status is sent after every READY; after RESUMED only if it didn't go out before.
 #[derive(Default)]
 struct Status {
-    chosen: Option<PresenceStatus>,
-    sent: bool,
+    sent: Option<PresenceStatus>,
 }
 
 // Like the official client: a snowflake of the current time, strictly increasing, so it
@@ -724,6 +723,7 @@ impl Shared {
                 if let Echo::Own { superseded } = echo
                     && (superseded || self.shows(ack))
                 {
+                    self.store.clear_notifications(ack.channel_id);
                     tracing::debug!(
                         target: "akari_core::acks",
                         channel_id = ack.channel_id.get(),
@@ -733,6 +733,7 @@ impl Shared {
                     return;
                 }
             } else if self.acks.marking(ack.channel_id) {
+                self.store.clear_notifications(ack.channel_id);
                 // The echo of an ack sent before the mark would show the channel read until
                 // the mark's own echo.
                 tracing::debug!(
@@ -1343,21 +1344,21 @@ impl Shared {
     }
 
     async fn send_status(&self, new_session: bool) {
-        let status = {
+        let chosen = self.store.chosen_status();
+        {
             let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
             if new_session {
-                status.sent = false;
+                status.sent = None;
             }
-            if status.sent {
+            if status.sent == chosen {
                 return;
             }
-            status.chosen
-        };
-        let Some(status) = status else {
+        }
+        let Some(chosen) = chosen else {
             return;
         };
-        if self.send_presence(status).await.is_ok() {
-            self.mark_sent(status);
+        if self.send_presence(chosen).await.is_ok() {
+            self.mark_sent(chosen);
         }
     }
 
@@ -1370,10 +1371,10 @@ impl Shared {
     }
 
     fn mark_sent(&self, sent: PresenceStatus) {
-        let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
-        if status.chosen == Some(sent) {
-            status.sent = true;
-        }
+        self.status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sent = Some(sent);
     }
 
     async fn refresh_stale(self: &Arc<Self>) {
@@ -1451,6 +1452,7 @@ impl Account {
             SERVER_ERROR_RETRY,
         ));
         let store = Store::new(limits);
+        store.set_window_focused(client.rest().app_focused());
         let thread = cache
             .as_ref()
             .map(|cache| (cache.thread.clone(), cache.user));
@@ -1630,6 +1632,14 @@ impl Account {
     /// stops being read. Name every open list on each call; an empty slice when none shows.
     pub fn set_open_channels(&self, channels: &[ChannelId]) {
         self.shared.store.set_open_channels(channels);
+    }
+
+    /// Whether the main window has focus (its key window), as the official client tracks it:
+    /// Discord hears "focused" or "unfocused" in every later request and the next Identify.
+    /// Until the host says otherwise, what the client's properties say (focused by default).
+    pub fn set_window_focused(&self, focused: bool) {
+        self.shared.store.set_window_focused(focused);
+        self.shared.rest.client().set_app_focused(focused);
     }
 
     /// The channels the user is reading at their newest messages, at most two (a channel and
@@ -2233,16 +2243,15 @@ impl Account {
         self.shared.images.clear().await;
     }
 
-    /// Sets this session's status now if online, and again after every new session.
+    /// Sets this session's status now if online, and after every new session until the synced
+    /// settings name another; the store's [`status`](crate::state::Store::status) is it at once.
     pub async fn set_status(&self, status: PresenceStatus) -> Result<(), SendError> {
-        *self
-            .shared
+        self.shared.store.choose_status(status);
+        self.shared
             .status
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Status {
-            chosen: Some(status),
-            sent: false,
-        };
+            .unwrap_or_else(PoisonError::into_inner)
+            .sent = None;
         if matches!(self.shared.store.connection(), ConnectionState::Online) {
             self.shared.send_presence(status).await?;
             self.shared.mark_sent(status);

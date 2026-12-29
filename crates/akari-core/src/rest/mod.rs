@@ -20,6 +20,7 @@ pub(crate) use error::{ApiError, RestError};
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -28,7 +29,7 @@ use tokio::time::Instant;
 use connections::{Connections, TimedConnectLayer};
 
 use crate::error::TransportError;
-use crate::properties::ClientProperties;
+use crate::properties::{ClientProperties, app_state};
 use crate::{Secret, Token};
 
 #[derive(Debug, Clone)]
@@ -37,6 +38,9 @@ pub(crate) struct RestClient {
     base: Url,
     connections: Arc<Connections>,
     warming: Arc<watch::Sender<bool>>,
+    // Unfocused and focused, built once: a focus change swaps which one requests carry.
+    super_properties: Arc<[HeaderValue; 2]>,
+    focused: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -130,10 +134,18 @@ impl RestClient {
             Ok(())
         };
         insert("user-agent", &properties.browser_user_agent)?;
-        insert("x-super-properties", &properties.super_properties())?;
         insert("x-discord-locale", &properties.system_locale)?;
         // Chromium's value; reqwest's own would name the same encodings in another order.
         insert("accept-encoding", "gzip, deflate, br, zstd")?;
+
+        let super_properties = |focused: bool| {
+            let mut properties = properties.clone();
+            properties.client_app_state = app_state(focused).to_owned();
+            HeaderValue::from_str(&properties.super_properties())
+                .map_err(|_| BuildError::InvalidHeader("x-super-properties"))
+        };
+        let super_properties = Arc::new([super_properties(false)?, super_properties(true)?]);
+        let focused = properties.client_app_state != app_state(false);
 
         let connections = Arc::new(Connections::default());
         let http = reqwest::Client::builder()
@@ -154,7 +166,17 @@ impl RestClient {
             base,
             connections,
             warming: Arc::new(watch::Sender::new(false)),
+            super_properties,
+            focused: Arc::new(AtomicBool::new(focused)),
         })
+    }
+
+    pub(crate) fn set_app_focused(&self, focused: bool) {
+        self.focused.store(focused, Ordering::Relaxed);
+    }
+
+    pub(crate) fn app_focused(&self) -> bool {
+        self.focused.load(Ordering::Relaxed)
     }
 
     pub(crate) async fn get_json<R: DeserializeOwned>(
@@ -203,7 +225,11 @@ impl RestClient {
             .base
             .join(path)
             .map_err(|_| RestError::InvalidRequest)?;
-        let mut request = self.http.request(method, url);
+        let super_properties = &self.super_properties[usize::from(self.app_focused())];
+        let mut request = self
+            .http
+            .request(method, url)
+            .header("x-super-properties", super_properties.clone());
         if let Some(token) = extras.authorization {
             request = request.header(reqwest::header::AUTHORIZATION, sensitive(token.expose())?);
         }

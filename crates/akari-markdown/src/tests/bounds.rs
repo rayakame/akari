@@ -1,6 +1,6 @@
 // D73, counted in steps so it holds on any machine.
 
-use crate::{parse_inline_reply_with_steps, parse_with_steps};
+use crate::{parse_inline_reply_with_steps, parse_notification_with_steps, parse_with_steps};
 
 use crate::STEPS_PER_BYTE as K;
 
@@ -10,6 +10,10 @@ fn steps(source: &str) -> u64 {
 
 fn reply_steps(source: &str) -> u64 {
     parse_inline_reply_with_steps(source).1
+}
+
+fn notification_steps(source: &str) -> u64 {
+    parse_notification_with_steps(source).1
 }
 
 pub(crate) fn assert_bounded(source: &str) {
@@ -186,6 +190,11 @@ fn steps_grow_linearly_parse() {
 #[test]
 fn steps_grow_linearly_reply() {
     assert_steps_grow_linearly("reply", reply_steps);
+}
+
+#[test]
+fn steps_grow_linearly_notification() {
+    assert_steps_grow_linearly("notification", notification_steps);
 }
 
 #[test]

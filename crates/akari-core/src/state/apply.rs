@@ -4,7 +4,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::badges::{Badge, Badges, Dirty};
+use super::badges::{AppBadge, Badge, Badges, Dirty};
 use super::clock::Clock;
 use super::events::StoreEvent;
 use super::order::{self, guild_order};
@@ -14,7 +14,8 @@ use super::read_states::{Ack, ReadStates};
 use super::replies::{ReplyTarget, ReplyTo};
 use super::send::{Cooldowns, DEFAULT_LENGTH_LIMIT, Slowmode, length_limit};
 use super::settings::{
-    DisplaySettings, GuildSettings, NotificationLevel, ServerListItem, UserSettings, server_list,
+    DisplaySettings, GuildSettings, NotificationLevel, ServerListItem, StatusSetting, UserSettings,
+    server_list,
 };
 use super::threads::ThreadIndex;
 use super::types::{
@@ -27,8 +28,8 @@ use super::windows::{
 };
 use crate::gateway::{
     AvailableGuild, ChannelDelete, ChannelUpdate, DispatchEvent, GatewayGuild, GuildDelete,
-    GuildEmojisUpdate, GuildMemberUpdate, GuildRoleDelete, GuildRoleEvent, GuildUpdate, Ready,
-    ThreadListSync, ThreadMemberUpdate, ThreadMembersUpdate, UserUpdate,
+    GuildEmojisUpdate, GuildMemberUpdate, GuildRoleDelete, GuildRoleEvent, GuildUpdate,
+    PresenceStatus, Ready, ThreadListSync, ThreadMemberUpdate, ThreadMembersUpdate, UserUpdate,
 };
 use crate::load_report::PageOutcome;
 use crate::model::{self, ChannelId, EmojiId, GuildId, MessageId, Permissions, Timestamp, UserId};
@@ -231,7 +232,22 @@ impl Entities {
             }
             next = self.channels.get(&id).and_then(|stored| stored.parent_id);
         }
-        settings
+        self.guild_level(guild)
+    }
+
+    // The official client's `resolvedMessageNotifications` (module 543465): unlike the level
+    // above, a thread's skips its channel's category.
+    pub(crate) fn gate_level(&self, channel: &Channel) -> NotificationLevel {
+        let settings = self.settings.guild(channel.guild_id);
+        let own = |id: ChannelId| settings?.channels.get(&id)?.level;
+        own(channel.id)
+            .or_else(|| channel.parent_id.and_then(own))
+            .unwrap_or_else(|| self.guild_level(channel.guild_id))
+    }
+
+    fn guild_level(&self, guild: Option<GuildId>) -> NotificationLevel {
+        self.settings
+            .guild(guild)
             .and_then(|settings| settings.level)
             .or_else(|| {
                 guild
@@ -395,6 +411,8 @@ pub(crate) struct State {
     reading: Vec<reading::Reading>,
     // The channels whose lists the host shows.
     open: Vec<ChannelId>,
+    // Whether the main window has focus; until the host says otherwise, a launch the user started.
+    focused: bool,
     // Marked unread while open: not read again until the user leaves or marks them read.
     held: Vec<ChannelId>,
     // Their local acks from the latest write, for the account to send.
@@ -444,6 +462,11 @@ pub(crate) struct State {
     // Explicit content scans asked and given up on this session.
     scans: super::media::Scans,
     tone: super::picker::ToneWish,
+    // Chosen through `Account::set_status`, until the synced settings name another status.
+    chosen_status: Option<PresenceStatus>,
+    notifications: super::notifications::Notifications,
+    // The app badge as `AppBadgeChanged` last announced it.
+    announced_badge: AppBadge,
     clock: Arc<Clock>,
 }
 
@@ -475,6 +498,7 @@ impl State {
             thread_cooldowns: Cooldowns::default(),
             reading: Vec::new(),
             open: Vec::new(),
+            focused: true,
             held: Vec::new(),
             due: Vec::new(),
             stale_cursors: HashSet::new(),
@@ -500,6 +524,9 @@ impl State {
             page_tickets: 0,
             scans: super::media::Scans::default(),
             tone: super::picker::ToneWish::default(),
+            chosen_status: None,
+            notifications: super::notifications::Notifications::default(),
+            announced_badge: AppBadge::default(),
             clock,
         }
     }
@@ -518,13 +545,14 @@ impl State {
         self.swap(next, derived, diff, events);
     }
 
-    // A READY whose settings proto didn't decode keeps the folders and display settings the
-    // store had.
+    // A READY whose settings proto didn't decode keeps what the store had from the proto.
     pub(crate) fn keep_unreadable_settings(&self, next: &mut Entities) {
         if std::mem::take(&mut next.settings.unreadable) {
             next.settings.folders = self.entities.settings.folders.clone();
             next.settings.display = self.entities.settings.display;
             next.settings.skin_tone = self.entities.settings.skin_tone;
+            next.settings.status = self.entities.settings.status;
+            next.settings.quiet = self.entities.settings.quiet;
         }
     }
 
@@ -615,6 +643,10 @@ impl State {
             next.settings.age_agreements = self.entities.settings.age_agreements.clone();
             next.settings.reaction_uses = self.entities.settings.reaction_uses.clone();
         }
+        // The first READY has no synced status to tell a change from.
+        if self.ready {
+            self.follow_status(self.entities.settings.status, next.settings.status);
+        }
         self.recounts = match self.journal.take() {
             Some(journal) => self.replay(&journal, &mut next, &mut derived, diff.as_mut()),
             None => HashMap::new(),
@@ -690,6 +722,8 @@ impl State {
         self.place_waiting_threads(events);
         // A guild READY doesn't list won't come in this session.
         self.unplaced_threads.clear();
+        self.notifications
+            .new_session(&self.entities.read_states, events);
         self.refresh_badges(self.now_millis(), events);
         self.forget_gone_scans();
         old
@@ -900,6 +934,7 @@ impl State {
                 self.note_post(parent, id);
                 if newly_created {
                     self.read_own_post(parent, id, owner);
+                    self.await_post(id);
                 }
                 self.forum_post_created(id, parent, owner, newly_created, events);
             }
@@ -927,7 +962,19 @@ impl State {
                 }
                 self.note_first_message(&message, true, events);
                 self.count_post_message(&message);
-                applied.read_by_message = self.read_message(&message);
+                let now = Timestamp::from_unix_millis(self.now_millis());
+                let concern = self
+                    .entities
+                    .channels
+                    .get(&channel)
+                    .and_then(|stored| self.concern(stored, &message, now));
+                let read = self.read_message(&message, concern);
+                applied.read_by_message = read.by_message;
+                // Before the message's own rule, whose notification would have the same IDs.
+                self.notify_post(&message, events);
+                if read.fresh {
+                    self.notify_message(&message, concern, now, events);
+                }
                 self.dirty.channel(channel);
                 let forced = self.forced_through(&message);
                 self.windows.live(message, &self.entities.users, events);
@@ -976,17 +1023,25 @@ impl State {
             }
             E::UserSettingsProtoUpdate(update) => {
                 let shown = self.skin_tone();
+                let status = self.entities.settings.status;
                 self.tracking_server_list(events, |state, events| {
                     if state.entities.settings.apply_proto(*update) {
                         events.push(StoreEvent::DisplaySettingsChanged);
                     }
                 });
                 self.tone_moved(shown, events);
+                self.follow_status(status, self.entities.settings.status);
             }
             E::NotificationSettingsUpdate(settings) => {
                 self.set_notification_flags(settings.flags, None, events);
             }
-            E::MessageAck(ack) => self.apply_ack(&ack),
+            E::MessageAck(ack) => {
+                // From any session, as the official client clears them (module 534765).
+                if ack.ack_type == 0 {
+                    self.notifications.clear(ack.channel_id, events);
+                }
+                self.apply_ack(&ack);
+            }
             E::ChannelUnreadUpdate(update) => {
                 self.note_unreads(update.guild_id, &update.channel_unread_updates, events);
             }
@@ -1000,18 +1055,25 @@ impl State {
                 self.friendship_changed(user, was, events);
             }
             E::RelationshipUpdate(update) => {
+                let user = update.id;
+                let was = self.entities.read_states.is_friend(user);
                 self.entities.read_states.update_relationship(update);
+                self.friendship_changed(user, was, events);
             }
             E::RelationshipRemove(removed) => {
-                let was = self.entities.read_states.is_friend(removed.id);
-                self.entities.read_states.unrelate(removed.id);
-                self.friendship_changed(removed.id, was, events);
+                let user = removed.id;
+                let was = self.entities.read_states.is_friend(user);
+                self.entities.read_states.unrelate(removed);
+                self.friendship_changed(user, was, events);
             }
             E::ThreadMemberUpdate(update) => self.thread_member_update(*update, events),
             E::ThreadMembersUpdate(update) => self.thread_members_update(*update, events),
             E::ThreadListSync(sync) => self.thread_list_sync(*sync, events),
             E::ForumUnreads(unreads) => self.forum_unreads(&unreads),
-            E::Resumed => self.forget_unanswered_forum_unreads(),
+            E::Resumed => {
+                self.forget_unanswered_forum_unreads();
+                self.notify_replayed(events);
+            }
             E::MessageReactionAdd(reaction) => self.reaction_event(*reaction, true, events),
             E::MessageReactionRemove(reaction) => self.reaction_event(*reaction, false, events),
             E::MessageReactionRemoveAll(removal) => self.react(
@@ -1246,8 +1308,12 @@ impl State {
             let id = next.id;
             let behind = self.list_behind(id);
             self.mark_channel(&next);
-            self.threads.remove(&known);
-            self.threads.add(&next);
+            if known.is_thread() {
+                self.threads.remove(&known);
+            }
+            if next.is_thread() {
+                self.threads.add(&next);
+            }
             let stored = next.clone();
             self.changing_pins(id, events, |state| {
                 state.entities.channels.insert(id, stored);
@@ -2099,6 +2165,44 @@ impl State {
         self.entities.settings.display
     }
 
+    // Akari clears every open channel where the official client clears the selected one.
+    pub(crate) fn set_focused(&mut self, focused: bool, events: &mut Vec<StoreEvent>) {
+        if focused && !self.focused {
+            for channel in &self.open {
+                self.notifications.clear(*channel, events);
+            }
+        }
+        self.focused = focused;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn focused(&self) -> bool {
+        self.focused
+    }
+
+    pub(crate) fn choose_status(&mut self, status: PresenceStatus) {
+        self.chosen_status = Some(status);
+    }
+
+    pub(crate) fn chosen_status(&self) -> Option<PresenceStatus> {
+        self.chosen_status
+    }
+
+    fn follow_status(&mut self, before: StatusSetting, after: StatusSetting) {
+        if before != after {
+            self.chosen_status = None;
+        }
+    }
+
+    pub(crate) fn status(&self, now: Timestamp) -> PresenceStatus {
+        self.chosen_status
+            .unwrap_or_else(|| self.entities.settings.status.now(now))
+    }
+
+    pub(crate) fn quiet_mode(&self, now: Timestamp) -> bool {
+        self.entities.settings.quiet.on_now(now)
+    }
+
     pub(crate) fn channel_muted_at(&self, channel: ChannelId, now: Timestamp) -> bool {
         self.entities.channel_muted_at(channel, now)
     }
@@ -2160,6 +2264,19 @@ impl State {
 
     pub(crate) fn guild_badge(&self, guild: GuildId) -> Badge {
         self.badges.guild(guild)
+    }
+
+    pub(crate) fn app_badge(&self) -> AppBadge {
+        self.badges
+            .app_badge(self.entities.read_states.pending_requests())
+    }
+
+    pub(crate) fn note_app_badge(&mut self, events: &mut Vec<StoreEvent>) {
+        let badge = self.app_badge();
+        if badge != self.announced_badge {
+            self.announced_badge = badge;
+            events.push(StoreEvent::AppBadgeChanged);
+        }
     }
 
     pub(crate) fn unread_private_channels(&self) -> Vec<Arc<Channel>> {
@@ -2495,10 +2612,12 @@ pub(crate) fn wall_millis() -> i64 {
 mod actions;
 mod boxes;
 mod browser;
+mod concern;
 mod creating;
 mod edits;
 mod forum;
 mod media;
+mod notify;
 mod picker;
 mod pins;
 mod reactions;

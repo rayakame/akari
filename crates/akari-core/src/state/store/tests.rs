@@ -90,6 +90,7 @@ async fn subscribers_get_events_in_order() {
 
     for subscription in [&first, &second] {
         assert_eq!(next(subscription).await.as_deref(), Some("Ready"));
+        assert_eq!(next(subscription).await.as_deref(), Some("AppBadgeChanged"));
         assert_eq!(
             next(subscription).await,
             Some(format!("GuildUpdated({G1})"))
@@ -1942,6 +1943,20 @@ fn a_mark_read_during_ready_preparation_leaves_later_messages_unread() {
         (Some(Snowflake::new(400_000_000_000_000_003)), 3)
     );
     assert!(store.channel_badge(general()).unread);
+
+    // Mentions of low importance stay so, off the Dock.
+    let store = ready_store();
+    let prepared = store.prepare_ready(ready_where(|ready| {
+        ready["guilds"][0]["channels"][1]["last_message_id"] = "400000000000000009".into();
+        ready["read_state"]["entries"][0]["mention_count"] = 3.into();
+        ready["read_state"]["entries"][0]["flags"] = 5.into();
+    }));
+    store.mark_read(general());
+
+    store.replace(prepared);
+
+    assert_eq!(store.guild_badge(Snowflake::new(G1)).mentions, 3);
+    assert_eq!(store.app_badge().count, 0);
 }
 
 #[test]
@@ -2135,7 +2150,8 @@ fn an_ack_undone_while_ready_is_prepared_still_gets_its_badge_event() {
                 "BadgeChanged {{ channel_id: Snowflake({GENERAL}), guild_id: Some(Snowflake({G1})) }}"
             ),
             format!("GuildBadgeChanged {{ guild_id: Snowflake({G1}) }}"),
-            "Ready".to_owned()
+            "Ready".to_owned(),
+            "AppBadgeChanged".to_owned()
         ]
     );
 }

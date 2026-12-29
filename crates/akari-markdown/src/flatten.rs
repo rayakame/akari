@@ -8,6 +8,18 @@ pub(crate) fn flatten(nodes: &[Node], jumbo: bool) -> Document {
     Document::new(flat.blocks, flat.links, jumbo, flat.spoilers)
 }
 
+// The client's notification shows a spoiler that holds only the final line break (module 451909).
+pub(crate) fn notification(nodes: &[Node]) -> Document {
+    let flat = Flat::run(
+        Flat {
+            spoiled_end: true,
+            ..Flat::default()
+        },
+        nodes,
+    );
+    Document::new(flat.blocks, flat.links, false, flat.spoilers)
+}
+
 // The blocks as one paragraph: a line break, and the line feed between two blocks, is a space.
 pub(crate) fn one_line(nodes: &[Node], source: &str) -> Document {
     let flat = Flat::of(nodes);
@@ -153,7 +165,10 @@ fn between(source: &str, last: &Inline, first: &Inline) -> Option<Inline> {
 
 impl Flat {
     fn of(nodes: &[Node]) -> Self {
-        let mut flat = Flat::default();
+        Self::run(Flat::default(), nodes)
+    }
+
+    fn run(mut flat: Flat, nodes: &[Node]) -> Self {
         let ctx = Context {
             kind: BlockKind::Paragraph,
             style: Style::default(),
@@ -213,6 +228,8 @@ struct Flat {
     containers: Vec<(Container, bool)>,
     open: Option<Open>,
     spoilers: u16,
+    // A block's final line break stays when it is in a spoiler.
+    spoiled_end: bool,
 }
 
 struct Open {
@@ -470,7 +487,7 @@ impl Flat {
         let Some(mut open) = self.open.take() else {
             return;
         };
-        let dropped = if open
+        let mut dropped = if open
             .inlines
             .last()
             .is_some_and(|i| i.kind == InlineKind::Break)
@@ -479,6 +496,11 @@ impl Flat {
         } else {
             None
         };
+        if self.spoiled_end
+            && let Some(end) = dropped.take_if(|end| end.spoiler.is_some())
+        {
+            open.inlines.push(end);
+        }
         let spoiler = match open.inlines.split_first() {
             Some((first, rest)) => first
                 .spoiler

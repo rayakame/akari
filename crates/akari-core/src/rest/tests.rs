@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use reqwest::Url;
 use serde_json::{Value, json};
 use wiremock::matchers::{body_json, header, method, path};
@@ -91,6 +93,50 @@ async fn requests_carry_the_client_headers() {
         expected.browser_user_agent.as_str()
     );
     assert!(requests[0].headers.get("authorization").is_none());
+}
+
+fn app_state(request: &wiremock::Request) -> String {
+    let header = request.headers["x-super-properties"].to_str().unwrap();
+    let properties: Value = serde_json::from_slice(&STANDARD.decode(header).unwrap()).unwrap();
+    properties["client_app_state"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn later_requests_carry_the_app_state_the_host_reported() {
+    let server = MockServer::builder().start().await;
+    Mock::given(path("/api/v9/thing"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let client = client(&server).await;
+    let base = Url::parse(&format!("{}/api/v9/", server.uri())).unwrap();
+    let mut launched = properties();
+    launched.client_app_state = "unfocused".to_owned();
+    let in_the_background = RestClient::new(tls_config(), base, &launched, false).unwrap();
+    let get = |client: &RestClient| {
+        let client = client.clone();
+        async move {
+            client
+                .get_json::<Value>("thing", &RequestExtras::default())
+                .await
+                .unwrap()
+        }
+    };
+
+    get(&client).await;
+    client.set_app_focused(false);
+    get(&client).await;
+    client.set_app_focused(true);
+    get(&client).await;
+    get(&in_the_background).await;
+
+    let requests = server.received_requests().await.unwrap();
+    let states: Vec<String> = requests.iter().map(app_state).collect();
+    assert_eq!(states, ["focused", "unfocused", "focused", "unfocused"]);
+    assert_eq!(
+        requests[1].headers["x-super-properties"],
+        launched.super_properties().as_str()
+    );
 }
 
 #[tokio::test]

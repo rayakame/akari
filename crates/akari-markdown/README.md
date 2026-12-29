@@ -37,6 +37,25 @@ line and a list item give their text without their marker, and a line break is a
 over its line feed, never a `Break`. `line_text` is the content with each line break as a space
 at the same offsets, which is what those spans show.
 
+A notification's body has Discord's notification rules (`parse_notification`, the set the
+official client's `unparseWithMeta` uses for a notification, desktop 0.0.427, module 451909): one
+paragraph at most, without containers, where user, role and channel mentions, custom emoji,
+timestamps, spoilers and `<id:…>` are spans and inline code and code blocks are `Code` whose
+source keeps its backticks and fences (inline code tried first, as the client tries it).
+Everything else stays text: styles, quotes, subtext, headings, lists, links, @everyone and
+@here, slash commands and backslash escapes. Text spans equal their source, and emoji are never
+jumbo. The client's text for each span (a name for a mention, `:name:` for an emoji, one
+"<spoiler>" per spoiler) is the host's to write; the FFI's README lists it.
+`tests/corpus-notification.txt` holds the client's results on the same inputs, as read from its
+code (its parser doesn't load offline, so they weren't run). Its notes mark where Akari parses
+as in a message instead: the client's shortcode match (`:[^\s:]+?:`), which swallows a colon
+before a token, isn't mirrored and known shortcodes stay text; an ID after another name than
+linked roles (`<id:home:3>`) stays text; IDs beyond `u64` stay text; a code block's CRLF keeps
+its carriage return; and the final line break, with the spaces before it, goes, as Discord trims
+it from content anyway, unless it is in a spoiler, which the client shows (`x||\n||` is text
+and a spoiler). The client turns CRLF into LF and tabs into four spaces and drops form feeds
+before it parses (module 478676); Akari parses the content as it is.
+
 ## Which behavior counts
 
 Most of Discord's rules aren't documented. The rules follow

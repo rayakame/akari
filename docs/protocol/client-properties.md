@@ -43,7 +43,7 @@ the keys in its order:
 | `client_build_number` | Web build number |
 | `native_build_number` | Left out. The client sets it only to the new desktop updater's metadata version, which the stable macOS distribution leaves `null`; without one the key is missing, not `null` |
 | `client_event_source` | `null` (the client sends `"OVERLAY"` only from its game overlay) |
-| `client_app_state` | `"focused"`. The client sends `"focused"` or `"unfocused"` by whether its window has focus and adds the key before each request; Akari's hosts don't report focus yet, so it is the state of a launch the user started |
+| `client_app_state` | `"focused"` or `"unfocused"`, by whether the main window has focus, as the client sends it with each request (module 183636). The properties hold the state at launch, `"focused"` for a launch the user started; `Account::set_window_focused` reports each change, every later request carries the new state and so does the next Identify. Both header values are built once with the REST client, and a change only swaps which one goes out |
 
 `<platform>` is `Macintosh; Intel Mac OS X 10_15_7` on macOS, as in every Chromium on a
 Mac, and `X11; Linux x86_64` or `X11; Linux aarch64` on Linux.

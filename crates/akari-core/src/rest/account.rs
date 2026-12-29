@@ -437,7 +437,6 @@ impl AccountRest {
         self.closed.store(true, Ordering::Release);
     }
 
-    #[cfg(test)]
     pub(crate) fn client(&self) -> &DiscordClient {
         &self.client
     }

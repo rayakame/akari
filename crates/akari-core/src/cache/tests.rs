@@ -522,6 +522,7 @@ pub(crate) fn with_settings(mut entities: Entities) -> Entities {
                 level: Some(NotificationLevel::Nothing),
                 unreads: Some(Unreads::OnlyMentions),
                 opted_in: true,
+                new_forum_threads: None,
             },
         ),
         (Snowflake::new(11), ChannelSettings::default()),
@@ -585,6 +586,8 @@ pub(crate) fn with_settings(mut entities: Entities) -> Entities {
         unreadable: false,
         skin_tone: SkinTone::MediumDark,
         text_and_images: None,
+        status: Default::default(),
+        quiet: Default::default(),
         age_agreements: Arc::new([Snowflake::new(100), Snowflake::new(200)].into()),
         reaction_uses: Arc::new(ReactionUses::from_uses(vec![
             ReactionUse {
@@ -1235,6 +1238,63 @@ async fn a_restart_with_the_same_settings_writes_nothing() {
     assert_eq!(flushed, Flushed::default());
 }
 
+// The forums' "New Posts Created" choice isn't cached: the file never holds it.
+#[tokio::test]
+async fn a_restart_with_a_forums_new_posts_choice_writes_nothing() {
+    let dir = TempDir::new();
+    let thread = started(&dir).await;
+    let mut state = with_settings(entities());
+    let guild = Some(Snowflake::new(100));
+    let mut settings = (*state.settings.guilds[&guild]).clone();
+    let mut channels = (*settings.channels).clone();
+    for (channel, posts) in [(10, true), (11, false)] {
+        let channel = channels.get_mut(&Snowflake::new(channel)).unwrap();
+        channel.new_forum_threads = Some(posts);
+    }
+    settings.channels = Arc::new(channels);
+    state.settings.guilds.insert(guild, Arc::new(settings));
+    thread
+        .flush(Snapshot {
+            entities: state.clone(),
+            ..Snapshot::default()
+        })
+        .await
+        .unwrap();
+    drop(thread);
+
+    let thread = started(&dir).await;
+    let flushed = thread
+        .flush(Snapshot {
+            entities: rebuilt(&state),
+            ..Snapshot::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(flushed, Flushed::default());
+
+    let mut next = rebuilt(&state);
+    let mut settings = (*next.settings.guilds[&guild]).clone();
+    let mut channels = (*settings.channels).clone();
+    channels.get_mut(&Snowflake::new(11)).unwrap().muted = true;
+    settings.channels = Arc::new(channels);
+    next.settings.guilds.insert(guild, Arc::new(settings));
+    let flushed = thread
+        .flush(Snapshot {
+            entities: next,
+            ..Snapshot::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        flushed,
+        Flushed {
+            other: 1,
+            ..Flushed::default()
+        },
+        "a channel's mute beside it"
+    );
+}
+
 #[tokio::test]
 async fn a_changed_setting_writes_only_its_row() {
     let dir = TempDir::new();
@@ -1667,6 +1727,7 @@ fn with_read_states(mut entities: Entities) -> Entities {
             acked: Some(Snowflake::new(1_000)),
             mentions: 2,
             estimated: false,
+            low_importance: true,
         },
     );
     entities.read_states.insert(
@@ -1675,6 +1736,7 @@ fn with_read_states(mut entities: Entities) -> Entities {
             acked: None,
             mentions: 1,
             estimated: true,
+            low_importance: false,
         },
     );
     entities
@@ -1753,6 +1815,7 @@ async fn a_changed_read_state_writes_only_its_row() {
             acked: Some(Snowflake::new(1_001)),
             mentions: 0,
             estimated: false,
+            low_importance: false,
         },
     );
     let mut gone = read.clone();

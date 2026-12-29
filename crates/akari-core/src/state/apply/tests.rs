@@ -217,6 +217,17 @@ fn describe(event: &StoreEvent) -> String {
         StoreEvent::OlderThreadsChanged { parent_id } => {
             format!("OlderThreadsChanged({})", parent_id.get())
         }
+        StoreEvent::NotificationAdded {
+            channel_id,
+            message_id,
+        } => format!(
+            "NotificationAdded({}, {})",
+            channel_id.get(),
+            message_id.get()
+        ),
+        StoreEvent::NotificationsCleared { channel_id } => {
+            format!("NotificationsCleared({})", channel_id.get())
+        }
         other => format!("{other:?}"),
     }
 }
@@ -1284,20 +1295,30 @@ fn an_empty_window_opened_before_first_ready_is_not_marked_stale() {
 
 mod acks;
 mod actions;
+mod app_badge;
 mod badges;
+mod concern;
 mod edits;
 mod embeds;
 mod expressions;
 mod forum;
 mod media;
+mod notify;
+mod notify_posts;
+mod notify_replay;
+mod notify_store;
+mod notify_text;
 mod picker;
 mod pin_list;
 mod pins;
 mod reactions;
 mod read_states;
 mod replies;
+mod requests;
+mod status;
 mod thread_boxes;
 mod thread_browser;
 mod thread_create;
+mod thread_levels;
 mod thread_sync;
 mod threads;

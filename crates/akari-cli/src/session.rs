@@ -51,29 +51,48 @@ pub async fn open<S: Accounts>(
     store: &Arc<S>,
     flags_only: bool,
 ) -> Result<Session, ExitCode> {
+    let prepare = |account: &Account| {
+        if flags_only {
+            account.subscribe_flags_only();
+        }
+    };
+    open_with(client, store, prepare, std::future::pending()).await
+}
+
+/// `open`, telling the account what it needs to know before it connects; `stop` (Ctrl+C) ends
+/// the wait for the session with success.
+pub async fn open_with<S: Accounts>(
+    client: &DiscordClient,
+    store: &Arc<S>,
+    prepare: impl FnOnce(&Account),
+    stop: impl Future<Output = ()>,
+) -> Result<Session, ExitCode> {
     let (id, token) = stored_token(client, store).await?;
     let account = client
         .account(token, id)
         .map_err(|err| fail(&closed_message(Some(&err))))?;
-    if flags_only {
-        account.subscribe_flags_only();
-    }
+    prepare(&account);
     let events = account.store().subscribe();
     account
         .connect()
         .map_err(|err| fail(&closed_message(Some(&err))))?;
-    while let Some(event) = events.next().await {
+    let mut stop = std::pin::pin!(stop);
+    loop {
+        let event = tokio::select! {
+            () = &mut stop => return Err(ExitCode::SUCCESS),
+            event = events.next() => event,
+        };
         match event {
-            StoreEvent::Connection(ConnectionState::Online) => {
+            Some(StoreEvent::Connection(ConnectionState::Online)) => {
                 return Ok(Session { account, events });
             }
-            StoreEvent::Connection(ConnectionState::Closed { error }) => {
+            Some(StoreEvent::Connection(ConnectionState::Closed { error })) => {
                 return Err(fail(&closed_message(error.as_deref())));
             }
-            _ => {}
+            Some(_) => {}
+            None => return Err(fail("The connection closed.")),
         }
     }
-    Err(fail("The connection closed."))
 }
 
 impl Session {

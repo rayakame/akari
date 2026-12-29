@@ -37,6 +37,18 @@ pub enum PostCount {
     Unread(u32),
 }
 
+/// The app icon's badge: Discord's Dock number.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AppBadge {
+    /// The rail's mentions (muted ones included) but low-importance ones, the unread messages of
+    /// unmuted DMs and pending friend requests; message requests and spam DMs add nothing.
+    pub count: u32,
+    /// `count` is 0 and an unmuted guild shows unread. A host hides it when the user turned the
+    /// unread badge off; the count always shows.
+    pub dot: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Text,
@@ -70,6 +82,8 @@ struct Slot {
     guild: Option<GuildId>,
     dot: bool,
     mentions: u32,
+    // The mentions the app badge counts: none of low importance (module 458294).
+    docked: u32,
     // A thread its guild's channel list shows.
     listed: bool,
     // A joined, open thread's inactivity window end, and its own timed mute's end.
@@ -87,6 +101,7 @@ fn shown(slot: Option<&Slot>) -> (Badge, Option<ReadState>) {
 struct Sum {
     dots: u32,
     mentions: u32,
+    docked: u32,
     muted: bool,
 }
 
@@ -132,6 +147,8 @@ impl Dirty {
 pub(crate) struct Badges {
     channels: HashMap<ChannelId, Slot>,
     guilds: HashMap<GuildId, Sum>,
+    // The DMs' and group DMs' mentions, without message requests and spam.
+    private_mentions: u32,
     // The slots' ends in order, so the deadline task finds the next ones without a scan.
     window_ends: BTreeSet<(Timestamp, ChannelId)>,
     mute_ends: BTreeSet<(Timestamp, ChannelId)>,
@@ -172,6 +189,20 @@ impl Badges {
         self.guilds
             .get(&guild)
             .map_or_else(Badge::default, |sum| sum.badge())
+    }
+
+    pub(crate) fn app_badge(&self, requests: u32) -> AppBadge {
+        let count = self
+            .guilds
+            .values()
+            .fold(self.private_mentions, |count, sum| {
+                count.saturating_add(sum.docked)
+            })
+            .saturating_add(requests);
+        AppBadge {
+            count,
+            dot: count == 0 && self.guilds.values().any(|sum| sum.badge().unread),
+        }
     }
 
     pub(crate) fn listed(&self, channel: ChannelId) -> bool {
@@ -373,9 +404,15 @@ impl Badges {
     }
 
     fn add(&mut self, channel: ChannelId, slot: Slot) {
-        if let Some(sum) = slot.guild.and_then(|guild| self.guilds.get_mut(&guild)) {
-            sum.dots += u32::from(slot.dot);
-            sum.mentions = sum.mentions.saturating_add(slot.mentions);
+        match slot.guild {
+            Some(guild) => {
+                if let Some(sum) = self.guilds.get_mut(&guild) {
+                    sum.dots += u32::from(slot.dot);
+                    sum.mentions = sum.mentions.saturating_add(slot.mentions);
+                    sum.docked = sum.docked.saturating_add(slot.docked);
+                }
+            }
+            None => self.private_mentions = self.private_mentions.saturating_add(slot.mentions),
         }
         if let Some(end) = slot.window_end {
             self.window_ends.insert((end, channel));
@@ -387,9 +424,15 @@ impl Badges {
     }
 
     fn subtract(&mut self, channel: ChannelId, slot: &Slot) {
-        if let Some(sum) = slot.guild.and_then(|guild| self.guilds.get_mut(&guild)) {
-            sum.dots = sum.dots.saturating_sub(u32::from(slot.dot));
-            sum.mentions = sum.mentions.saturating_sub(slot.mentions);
+        match slot.guild {
+            Some(guild) => {
+                if let Some(sum) = self.guilds.get_mut(&guild) {
+                    sum.dots = sum.dots.saturating_sub(u32::from(slot.dot));
+                    sum.mentions = sum.mentions.saturating_sub(slot.mentions);
+                    sum.docked = sum.docked.saturating_sub(slot.docked);
+                }
+            }
+            None => self.private_mentions = self.private_mentions.saturating_sub(slot.mentions),
         }
         if let Some(end) = slot.window_end {
             self.window_ends.remove(&(end, channel));
@@ -479,7 +522,13 @@ fn compute(
             read_state,
             guild: None,
             dot: false,
-            mentions: 0,
+            // Akari leaves message requests and spam DMs out of the app badge (D176).
+            mentions: if channel.message_request || channel.spam {
+                0
+            } else {
+                mentions
+            },
+            docked: 0,
             listed: false,
             window_end: None,
             mute_end: None,
@@ -491,6 +540,7 @@ fn compute(
         guild: Some(guild),
         dot: false,
         mentions: 0,
+        docked: 0,
         listed: false,
         window_end: None,
         mute_end: None,
@@ -550,6 +600,11 @@ fn compute(
         dot: counted && unread && !parent_muted,
         // A thread's mentions need a row to clear them from, so they wait for the join.
         mentions: if counted { mentions } else { 0 },
+        docked: if counted && !read_state.is_some_and(|state| state.low_importance) {
+            mentions
+        } else {
+            0
+        },
         listed,
         window_end: channel
             .thread
@@ -624,13 +679,18 @@ fn opt_in_enabled(entities: &Entities, guild: GuildId) -> bool {
         .guilds
         .get(&guild)
         .is_some_and(|stored| stored.community)
-        && entities
-            .settings
-            .guild(Some(guild))
-            .is_some_and(|settings| settings.opt_in)
+        && opt_in_chosen(entities, guild)
 }
 
-fn opted_in(entities: &Entities, channel: &Channel) -> bool {
+/// The user's OPT_IN_CHANNELS_ON, whatever the server's features: the notification rule's gate.
+pub(crate) fn opt_in_chosen(entities: &Entities, guild: GuildId) -> bool {
+    entities
+        .settings
+        .guild(Some(guild))
+        .is_some_and(|settings| settings.opt_in)
+}
+
+pub(crate) fn opted_in(entities: &Entities, channel: &Channel) -> bool {
     let Some(settings) = entities.settings.guild(channel.guild_id) else {
         return false;
     };

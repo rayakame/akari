@@ -849,6 +849,33 @@ fn a_mention_before_the_thread_arrives_still_counts() {
     assert_eq!(state.guild_badge(Snowflake::new(G1)).mentions, 1);
 }
 
+// Module 448761 judges the user's own poll's result as anyone's, in a thread not stored yet too.
+#[test]
+fn the_users_own_poll_result_before_the_thread_arrives_counts() {
+    let mut state = ready_where(|ready| {
+        ready["read_state"]["entries"][0]["last_message_id"] = "400000000000000003".into();
+        ready["read_state"]["entries"][0]["mention_count"] = 0.into();
+    });
+    let result = AFTER_JOIN + 5;
+    let mut own = message(result, CREATED);
+    own["author"]["id"] = ME.to_string().into();
+    own["type"] = 46.into();
+    apply(&mut state, "MESSAGE_CREATE", own);
+    apply(
+        &mut state,
+        "THREAD_MEMBERS_UPDATE",
+        members_update(CREATED, vec![member(ME, 1)], &[]),
+    );
+    let mut thread = created_unjoined();
+    thread["last_message_id"] = result.to_string().into();
+
+    apply(&mut state, "THREAD_CREATE", thread);
+
+    let read = state.read_state(Snowflake::new(CREATED)).expect("counted");
+    assert_eq!(read.mentions, 1);
+    assert_eq!(state.guild_badge(Snowflake::new(G1)).mentions, 1);
+}
+
 #[test]
 fn the_next_window_end_follows_the_threads() {
     let mut state = ready_thread(30, |_| {});

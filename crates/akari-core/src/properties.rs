@@ -109,7 +109,8 @@ pub struct ClientProperties {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_build_number: Option<u32>,
     pub client_event_source: Option<String>,
-    /// `focused` or `unfocused`, by whether the app has focus.
+    /// `focused` or `unfocused` at launch;
+    /// [`Account::set_window_focused`](crate::Account::set_window_focused) reports each change.
     pub client_app_state: String,
 }
 
@@ -156,8 +157,8 @@ impl ClientProperties {
             client_build_number: build.client_build_number,
             native_build_number: None,
             client_event_source: None,
-            // Hosts don't report focus yet; "focused" is a launch the user started.
-            client_app_state: "focused".to_owned(),
+            // A launch the user started.
+            client_app_state: app_state(true).to_owned(),
         }
     }
 
@@ -166,6 +167,11 @@ impl ClientProperties {
         let json = serde_json::to_vec(self).unwrap_or_default();
         STANDARD.encode(json)
     }
+}
+
+// The official client's words for whether its window has focus (module 183636).
+pub(crate) fn app_state(focused: bool) -> &'static str {
+    if focused { "focused" } else { "unfocused" }
 }
 
 // Chromium prints the macOS version as major.minor.patch, `26.0.0` included.

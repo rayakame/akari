@@ -53,6 +53,9 @@ struct EventBatch {
     // Channels whose pins dot changed.
     var pinsUnreadChanged: Set<ChannelId> = []
     var pinsChanged: Set<ChannelId> = []
+    // Channels whose notifications were added or cleared: read `notificationIds` for each.
+    var notificationChannels: Set<ChannelId> = []
+    var appBadgeChanged = false
 
     // Read everything again: a new session, or the disk cache's state before the first one.
     var everythingChanged: Bool { ready || restored }
@@ -144,6 +147,10 @@ struct EventBatch {
                 pinsUnreadChanged.insert(channel)
             case .pinsChanged(let channel):
                 pinsChanged.insert(channel)
+            case .notificationAdded(let channel, _), .notificationsCleared(let channel):
+                notificationChannels.insert(channel)
+            case .appBadgeChanged:
+                appBadgeChanged = true
             }
         }
     }

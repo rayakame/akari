@@ -14,16 +14,17 @@ read elsewhere and acknowledges what the user reads in it
 | Source | Model | What it brings |
 |---|---|---|
 | READY `read_state` | `Versioned<ReadStateEntry>` | Per channel the last acknowledged message, the mention count and the flags; whole, since Identify names no version ([ready.md](ready.md#fields-akari-reads)) |
-| READY `relationships` | `Vec<Relationship>` | Blocked users (type 2) and ignored ones (`user_ignored`), whose messages never count |
+| READY `relationships` | `Vec<Relationship>` | Blocked users (type 2) and ignored ones (`user_ignored`), whose messages never count, and incoming friend requests (type 3) with `is_spam_request`, which the app badge counts ([Badges](#badges)) |
 | MESSAGE_ACK | `MessageAck` | The user read a channel, in this session or another |
 | CHANNEL_PINS_UPDATE, CHANNEL_PINS_ACK | `ChannelPinsUpdate`, `ChannelPinsAck` | A channel's newest pin's time, and the pin time the user acknowledged ([dispatches.md](dispatches.md#pins)) |
 | CHANNEL_UNREAD_UPDATE, PASSIVE_UPDATE_V2 | `ChannelUnreadUpdate`, `PassiveUpdateV2` | Newer messages in guilds the session isn't subscribed to ([dispatches.md](dispatches.md#large-guilds)) |
-| RELATIONSHIP_ADD, _UPDATE, _REMOVE | `Relationship`, `RelationshipUpdate`, `RelationshipRemove` | Changes to who is blocked or ignored |
+| RELATIONSHIP_ADD, _UPDATE, _REMOVE | `Relationship`, `RelationshipUpdate`, `RelationshipRemove` | Changes to who is blocked or ignored, and to the incoming friend requests; a REMOVE with `user_ignored` keeps the ignore |
 
 Only channel read states (`read_state_type` 0) are kept. Identify asks for
 `NON_CHANNEL_READ_STATES`, as the official client does, so READY also has the others (guild
-events, the notification center, …); they are skipped. `last_viewed` and the flags aren't kept:
-`last_viewed` only goes out with Akari's own acks.
+events, the notification center, …); they are skipped. `last_viewed` isn't kept: it only goes
+out with Akari's own acks. Of the flags only `IS_MENTION_LOW_IMPORTANCE` (1 << 2) is, for the
+app badge ([Mentions](#mentions)).
 
 ## Pins
 
@@ -400,18 +401,28 @@ Any error but a 429, a 401 or a transient one refuses an ack:
 Discord doesn't send a channel's new mention count; clients count it from MESSAGE_CREATE
 ([read state topic, "Automations"](https://docs.discord.food/topics/read-state)). Akari counts
 a message only when it is past the read position and newer than the last message it counted
-in that channel, so a repeated or old message adds nothing:
+in that channel, so a repeated or old message adds nothing. What the message is to the user (its
+mentions, place, mutes and levels) is classified once per message, and the notification rule
+reads the same classification
+([notifications.md](notifications.md#what-a-message-is-to-the-user)):
 
 | Where | Counts |
 |---|---|
-| DM or group DM | Every message except "recipient removed" (type 2); in a muted one only messages that mention the user |
+| DM or group DM | Every message except "recipient removed" (type 2); in a muted one only a direct mention of the user, or @everyone and @here unless the DM settings suppress them (module 217366 lines 1499-1509, `bG` in module 451919 line 17) |
 | Guild channel the user can see | A direct mention of the user; @everyone and @here unless the guild suppresses them; a role of the user's unless the guild suppresses roles; muted or not |
-| Guild channel, with the account's `MENTION_ON_ALL_MESSAGES` | Every message where the notification level is all messages, unless the channel or guild is muted or it is a voice or stage channel |
+| Guild channel, with the account's `MENTION_ON_ALL_MESSAGES` | Every message where the notification level is all messages, unless the channel or guild is muted or it is a voice or stage channel; of low importance (below) |
 | Thread the user hasn't joined | Only a direct mention of the user, which adds them to the thread. @everyone, roles and "all messages" don't: no source says they reach anyone but the thread's members |
 | The user's own message | Reads the channel up to it and clears its count, except a poll result |
 
+A count is of low importance while all it holds came only through `MENTION_ON_ALL_MESSAGES`,
+as the official client marks it (module 217366): such a message makes the count low only from
+0, a mention makes it high, and an ack ends it; READY gives it as the flag
+`IS_MENTION_LOW_IMPORTANCE`. The rows and the rail show every count; the app badge leaves low
+ones out ([Badges](#badges)).
+
 @silent messages (`SUPPRESS_NOTIFICATIONS`) count like any other; they only skip the
-notification (observed 2026-10-14). Messages of blocked and ignored users never count.
+notification (observed 2026-10-14). Messages of blocked and ignored users never count, nor do
+an app's messages that such a user ran (`interaction_metadata.user`, module 994500).
 Deleting a mentioning message lowers nothing, as in the official client.
 
 Suppress settings decide the count, not the highlighted row: the official client still tints
@@ -454,7 +465,8 @@ over the DMs; none computes permissions.
   whose newest message is over 7 days old shows neither unread nor mentions, and one that
   neither it nor its category is picked in (`OPT_IN_ENABLED`) shows unread only with mentions
   ([user-settings.md](user-settings.md#opt-in-channels-community-onboarding)). Without opt-in
-  the age doesn't matter: an old mention still shows.
+  the age doesn't matter: an old mention still shows. Notifications ask the setting alone
+  ([notifications.md](notifications.md)).
 - **Server Guide resource channels** (the channel flag `IS_GUILD_RESOURCE_CHANNEL`, 1 << 7) show
   neither unread nor mentions and add nothing to their server, in every server: the official
   client tracks no unreads there. Discord still reports them: on 2026-10-15 READY sent one as
@@ -462,6 +474,16 @@ over the DMs; none computes permissions.
 - **DMs and group DMs** show unread unless muted; every message in an unmuted one counts as a
   mention, and `unread_private_channels` lists those with mentions, newest message first,
   leaving out message requests and spam as the official client does.
+- **The app badge** (`Store::app_badge`, the official client's Dock number): every guild's
+  mentions as above but none of low importance, as the client adds only the others (module
+  458294), the DMs' mentions and pending incoming friend requests, else a dot for an
+  unmuted unread guild; `AppBadgeChanged` at most once per write
+  ([notifications.md](notifications.md#the-app-badge)). The DMs' mentions there leave out
+  message requests and spam DMs (*Akari:*). Requests count when incoming (type 3) and neither
+  spam (`is_spam_request`) nor ignored, each by the official client's
+  `isUnfilteredPendingIncoming` (module 994500); the count isn't cached. *Akari:* the client's
+  Dock subtracts the spam and the ignored ones from all pending incoming ones instead, and adds
+  game friend requests ([notifications.md](notifications.md#the-app-badge)).
 
 `BadgeChanged { channel_id, guild_id }` comes when a channel's badge or read state changes,
 `GuildBadgeChanged` when a guild's badge does; a message in a channel that is already unread
@@ -494,8 +516,10 @@ Observed in the official web client on 2026-10-17, with the second account and a
   `HAS_INTERACTED` 1 isn't a level). A muted thread looks like a muted channel: its row isn't
   unread, it adds no dot, and its mentions still count and show. A timed thread mute ends on its
   own, with `GuildSettingsChanged` for its guild. The level changes no badge: with "Only
-  @mentions", plain messages still show the thread unread. Akari keeps the level for
-  notifications.
+  @mentions", plain messages still show the thread unread. Notifications read it
+  ([notifications.md](notifications.md#when-a-message-notifies)); flags with more than one
+  level resolve `ALL_MESSAGES` before `ONLY_MENTIONS` before `NO_MESSAGES`, as the official
+  client reads them (module 607508).
 - **A muted parent** leaves its threads alone: neither a muted channel nor a muted category
   changes their unread state, dots or badges. With "hide muted channels", a thread under a
   hidden muted channel still counts; a thread muted itself adds nothing (**unverified**).
@@ -558,7 +582,7 @@ modules 573163, 435470, 863005, 543465); the sequence on the wire is **unverifie
 The read states are cached per channel ([cache.md](cache.md)), so a cold start shows the
 last session's badges before the gateway connects; READY then reports only what changed.
 Blocked and ignored users aren't cached: they only matter for live messages, which come
-after READY.
+after READY. Neither are the friend requests, so before READY the app badge counts none.
 
 ## Checking one channel
 

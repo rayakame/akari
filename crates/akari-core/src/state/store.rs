@@ -9,12 +9,13 @@ use super::apply::{
     Applied, DeleteStart, Derived, EditAsk, Entities, ForumUnreadsAsk, Learned, OlderPage,
     OwnChange, PageKey, ReactionAsk, ReadyDiff, State, Unread, UnreadNeeds, Wanted, WantedEdit,
 };
-use super::badges::{Badge, Badges};
+use super::badges::{AppBadge, Badge, Badges};
 use super::clock::Clock;
 use super::edits::{EditError, EditOutcome, MessageEdit};
 use super::embeds::ShownEmbed;
 use super::events::{ConnectionState, StoreEvent};
 use super::media::{AgeGate, ShownAttachment};
+use super::notifications::NotificationRecord;
 use super::order;
 use super::picker::{self, EmojiAccess, EmojiSection, PickerEmoji};
 use super::reactions::{Reaction, ReactionEmoji};
@@ -35,7 +36,7 @@ use super::windows::{
 };
 use crate::backlog::Backlog;
 use crate::emoji::{EmojiVersion, Query};
-use crate::gateway::{DispatchEvent, GatewayGuild, Ready};
+use crate::gateway::{DispatchEvent, GatewayGuild, PresenceStatus, Ready};
 use crate::load_report::PageOutcome;
 use crate::model::{self, ChannelId, EmojiId, GuildId, MessageId, Permissions, Timestamp, UserId};
 
@@ -283,6 +284,7 @@ impl Store {
         super::badges::hooks::writing(true);
         let value = write(&mut inner, &mut events);
         let sooner = inner.state.take_sooner_deadline();
+        inner.state.note_app_badge(&mut events);
         #[cfg(test)]
         super::badges::hooks::writing(false);
         self.shared.changes.fetch_add(1, Ordering::Relaxed);
@@ -465,13 +467,20 @@ impl Store {
     ) {
         self.write("connection", |inner, events| {
             let closed = matches!(inner.connection, ConnectionState::Closed { .. });
-            if !closed && !same(&inner.connection, &connection) && allowed() {
-                if matches!(inner.connection, ConnectionState::Online) {
+            if closed || same(&inner.connection, &connection) {
+                return;
+            }
+            if !allowed() {
+                if matches!(connection, ConnectionState::Online) {
                     inner.state.connection_lost();
                 }
-                inner.connection = connection.clone();
-                events.push(StoreEvent::Connection(connection));
+                return;
             }
+            if matches!(inner.connection, ConnectionState::Online) {
+                inner.state.connection_lost();
+            }
+            inner.connection = connection.clone();
+            events.push(StoreEvent::Connection(connection));
         });
     }
 
@@ -770,7 +779,26 @@ impl Store {
     }
 
     pub(crate) fn set_open_channels(&self, channels: &[ChannelId]) {
-        self.write("open", |inner, _| inner.state.set_open(channels));
+        self.write("open", |inner, events| {
+            inner.state.set_open(channels, events)
+        });
+    }
+
+    pub(crate) fn set_window_focused(&self, focused: bool) {
+        self.write("focus", |inner, events| {
+            inner.state.set_focused(focused, events);
+        });
+    }
+
+    pub(crate) fn clear_notifications(&self, channel: ChannelId) {
+        self.write("MESSAGE_ACK", |inner, events| {
+            inner.state.clear_notifications(channel, events);
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn window_focused(&self) -> bool {
+        self.read(|inner| inner.state.focused())
     }
 
     #[cfg(test)]
@@ -1253,6 +1281,44 @@ impl Store {
         self.read(|inner| inner.state.display_settings())
     }
 
+    /// The user's status as notifications see it: one chosen with
+    /// [`Account::set_status`](crate::Account::set_status) until the synced settings name
+    /// another, else the synced one until it expires, else Online.
+    pub fn status(&self) -> PresenceStatus {
+        let now = self.now();
+        self.read(|inner| inner.state.status(now))
+    }
+
+    /// Quiet mode from the synced settings, on until it ends.
+    pub fn quiet_mode(&self) -> bool {
+        let now = self.now();
+        self.read(|inner| inner.state.quiet_mode(now))
+    }
+
+    /// A notification the store keeps, by its IDs; `None` once its channel was cleared or twenty
+    /// newer ones came.
+    pub fn notification(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+    ) -> Option<Arc<NotificationRecord>> {
+        self.read(|inner| inner.state.notification(channel, message))
+    }
+
+    /// The channel's notifications, oldest first, at most twenty.
+    pub fn notification_ids(&self, channel: ChannelId) -> Vec<MessageId> {
+        self.read(|inner| inner.state.notification_ids(channel))
+    }
+
+    pub(crate) fn choose_status(&self, status: PresenceStatus) {
+        self.write("status", |inner, _| inner.state.choose_status(status));
+    }
+
+    // `None` once the synced settings named another status, which Discord then already has.
+    pub(crate) fn chosen_status(&self) -> Option<PresenceStatus> {
+        self.read(|inner| inner.state.chosen_status())
+    }
+
     /// The skin tone the picker applies to emoji of one person: the user's pick at once, else
     /// Discord's synced setting. `SkinToneChanged` says when to read it again.
     pub fn skin_tone(&self) -> crate::emoji::SkinTone {
@@ -1284,8 +1350,9 @@ impl Store {
         self.read(|inner| inner.state.guild_settings(guild).muted_now(now))
     }
 
-    /// The level that decides which messages notify in a channel: its own, else its
-    /// category's, else the guild's, else the guild's default.
+    /// The level the badges read for a channel: its own, else its nearest parent's (a thread's
+    /// channel, then its category), else the guild's, else the guild's default. A thread's
+    /// notifications follow its own [`ThreadMembership::level`](super::ThreadMembership) first.
     pub fn notification_level(&self, channel: ChannelId) -> NotificationLevel {
         self.read(|inner| inner.state.notification_level(channel))
     }
@@ -1348,6 +1415,12 @@ impl Store {
     /// false while the guild is muted; its mentions stay.
     pub fn guild_badge(&self, guild: GuildId) -> Badge {
         self.read(|inner| inner.state.guild_badge(guild))
+    }
+
+    /// The app icon's badge: the rail's mentions, the DMs' unread messages and pending friend
+    /// requests, else a dot for an unread guild.
+    pub fn app_badge(&self) -> AppBadge {
+        self.read(|inner| inner.state.app_badge())
     }
 
     /// DMs and group DMs with unread mentions, the newest message first: the rail's DM

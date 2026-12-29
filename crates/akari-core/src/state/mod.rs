@@ -9,6 +9,7 @@ mod embeds;
 mod events;
 mod expressions;
 mod media;
+pub(crate) mod notifications;
 mod order;
 mod permissions;
 mod picker;
@@ -24,7 +25,7 @@ mod types;
 mod windows;
 
 pub(crate) use apply::{Applied, Learned, OLDER_PAGE, OlderPage, PageKey, Unread, wall_millis};
-pub use badges::{Badge, PostCount};
+pub use badges::{AppBadge, Badge, PostCount};
 pub(crate) use edits::EditOutcome;
 pub use edits::{EditError, MessageEdit};
 pub use embeds::{
@@ -36,6 +37,7 @@ pub use expressions::{
 };
 pub(crate) use media::AgeAgreements;
 pub use media::{AgeGate, AttachmentDisplay, MediaCover, ShownAttachment};
+pub use notifications::{NotificationBody, NotificationKind, NotificationRecord};
 pub use order::display_order;
 pub use picker::{CustomEmoji, EmojiAccess, EmojiSection, PickerEmoji, RECENT_REACTIONS};
 pub(crate) use reactions::shared as shared_reactions;

@@ -52,22 +52,24 @@ impl Parser {
             .or_else(|| self.custom_emoji(input, at, range))
     }
 
-    // Without `mentions` (an embed's title), only slash commands.
     pub(super) fn angle_mention(
         &mut self,
         input: &Input,
         at: usize,
         range: &Range<usize>,
-        mentions: bool,
     ) -> Option<Match> {
         let text = &input.text[..range.end];
         let bytes = text.as_bytes();
         let rest = &text[at..];
-        if !mentions {
-            return rest
-                .starts_with("</")
+        if rest.starts_with("</") {
+            return self
+                .rules
+                .commands
                 .then(|| self.command(input, at, range))
                 .flatten();
+        }
+        if !self.rules.mentions {
+            return None;
         }
         let (prefix, make): (usize, fn(u64) -> InlineKind) = if rest.starts_with("<@!") {
             (3, InlineKind::UserMention)
@@ -77,8 +79,6 @@ impl Parser {
             (2, InlineKind::UserMention)
         } else if rest.starts_with("<#") {
             (2, InlineKind::ChannelMention)
-        } else if rest.starts_with("</") {
-            return self.command(input, at, range);
         } else if rest.starts_with("<id:") {
             return self.navigation(input, at, range);
         } else {
